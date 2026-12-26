@@ -1,7 +1,8 @@
 'use strict';
 const { rows, own } = require('./pack-contract');
 const norm = s => String(s || '').normalize('NFKC').trim().toLowerCase();
-const active = value => value === true || (Number.isFinite(value) && value !== 0) || (typeof value === 'string' && value !== '' && value !== 'off');
+const active = value => value === true || (Number.isFinite(value) && value !== 0) ||
+  (typeof value === 'string' && !['','off','none','0','false'].includes(norm(value)));
 const tokens = values => new Set((Array.isArray(values) ? values : []).flatMap(v => typeof v === 'object' && v ? [norm(v.id), norm(v.name), norm(v.nodeId)] : [norm(v)]).filter(Boolean));
 const contains = (index, values) => (Array.isArray(values) ? values : []).some(v => [v?.id, v?.nodeId, v?.name, typeof v === 'string' ? v : ''].some(x => index.has(norm(x))));
 function mutuallyExclusive(pack, key) {

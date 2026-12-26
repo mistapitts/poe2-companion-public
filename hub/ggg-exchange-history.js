@@ -4,6 +4,7 @@ const USER_AGENT = 'PoE2Companion/' + version + ' (contact: https://github.com/m
 const ROOT = 'https://web.poecdn.com/api/currency-exchange/poe2';
 const UNPUBLISHED_RETRY_MS = 60_000;
 const HOUR = 3600;
+const MAX_FALLBACK_HOURS = 24;
 const finite = Number.isFinite;
 const key = value => String(value || '').trim().toLowerCase().replace(/['’]/g,'').replace(/[\s_]+/g,'-');
 function finishedHour(now=Date.now()) {return Math.floor(now/1000/HOUR)*HOUR-HOUR;}
@@ -19,21 +20,47 @@ const CURRENCY_NAMES=Object.freeze({
   etcher:"Arcanist's Etcher", scrap:"Armourer's Scrap", whetstone:"Blacksmith's Whetstone",
   wisdom:'Scroll of Wisdom', 'lesser-jewellers-orb':"Lesser Jeweller's Orb",
   'greater-jewellers-orb':"Greater Jeweller's Orb", 'perfect-jewellers-orb':"Perfect Jeweller's Orb",
-  'atziris-impatience':"Atziri's Impatience", 'eshs-radiance':"Esh's Radiance",
+  'greater-exalted-orb':'Greater Exalted Orb',
+});
+const OTHER_ITEMS=Object.freeze({
+  'iron-rune':['Iron Rune','Runes'],
+  'serles-triumph':["Serle's Triumph",'Runes'],
+  'jiquanis-thesis':["Jiquani's Thesis",null], // Recognized existing augment; no category is asserted here.
+  'omen-of-whittling':['Omen of Whittling','Ritual'],
+  'lesser-essence-of-the-body':['Lesser Essence of the Body','Essences'],
+  'atziris-impatience':["Atziri's Impatience",'LineageSupportGems'],
+  'eshs-radiance':["Esh's Radiance",'LineageSupportGems'],
+  'carapace-catalyst':['Carapace Catalyst','Breach'],
+  'liquid-greed':['Liquid Greed','Delirium'],
+  'exotic-coinage':['Exotic Coinage','Expedition'],
+  'runic-alloy':['Runic Alloy','Verisium'],
+  'uncut-skill-gem-level-20':['Uncut Skill Gem (Level 20)','UncutGems'],
+  'gnawed-rib':['Gnawed Rib','Abyss'], 'preserved-rib':['Preserved Rib','Abyss'],
+  'ancient-rib':['Ancient Rib','Abyss'], 'preserved-cranium':['Preserved Cranium','Abyss'],
+  'preserved-vertebrae':['Preserved Vertebrae','Abyss'], 'gnawed-collarbone':['Gnawed Collarbone','Abyss'],
+  'ancient-jawbone':['Ancient Jawbone','Abyss'], 'altered-collarbone':['Altered Collarbone','Abyss'],
 });
 const CURRENCY_BASE_IDS=Object.freeze({
   currencymodvalues:'divine', currencyaddmodtorare:'exalted', currencyrerollrare:'chaos',
-  currencyupgradetorare:'regal', currencycorrupt:'vaal', currencyupgraderandomly:'alch',
+  currencyupgradetorare:'alch', currencyupgrademagictorare:'regal', currencycorrupt:'vaal', currencyupgraderandomly:'chance',
   currencyupgradetomagic:'transmute', currencyaddmodtomagic:'aug', currencyduplicate:'mirror',
-  currencyremovemod:'annul', currencychance:'chance', currencygemquality:'gcp',
+  currencyremovemod:'annul', currencygemquality:'gcp',
   currencyflaskquality:'bauble', currencyweaponquality:'whetstone', currencyarmourquality:'scrap',
-  currencyidentification:'wisdom', currencyartificer:'artificers-orb',
+  currencyidentification:'wisdom', currencyaddequipmentsocket:'artificers-orb',
+  currencymagicquality:'etcher', currencyaddskillgemsocket3:'lesser-jewellers-orb',
+  currencyaddskillgemsocket4:'greater-jewellers-orb', currencyaddskillgemsocket5:'perfect-jewellers-orb',
+  currencyaddmodtorare2:'greater-exalted-orb', runeenhance:'iron-rune',
+  omenonchaoslowestlevelmod:'omen-of-whittling', currencylesseressencelife:'lesser-essence-of-the-body',
+  supportgemeshsradiance:'eshs-radiance', supportgematzirisimpatience:'atziris-impatience',
 });
-const LINEAGE_IDS=new Set(['atziris-impatience','eshs-radiance']);
-const classFor = id => LINEAGE_IDS.has(id) ? 'Lineage Support Gems' : undefined;
+const EXCHANGE_ITEMS=Object.freeze({
+  ...Object.fromEntries(Object.entries(CURRENCY_NAMES).map(([id,name])=>[id,[name,'Currency']])),
+  ...OTHER_ITEMS,
+});
 const SHORT_ALIASES=Object.freeze({
   'exalted-orb':'exalted','divine-orb':'divine','chaos-orb':'chaos','regal-orb':'regal','vaal-orb':'vaal',
-  'orb-of-alchemy':'alch','orb-of-chance':'chance','orb-of-transmutation':'transmute',
+  'orb-of-alchemy':'alch','orb-of-chance':'chance','orb-of-transmutation':'transmute',artificers:'artificers-orb',
+  'greater-exalted':'greater-exalted-orb',
   'mirror-of-kalandra':'mirror','orb-of-annulment':'annul','orb-of-augmentation':'aug',augment:'aug',
   'gemcutters-prism':'gcp','glassblowers-bauble':'bauble','arcanists-etcher':'etcher',
   'armourers-scrap':'scrap','blacksmiths-whetstone':'whetstone','scroll-of-wisdom':'wisdom',
@@ -44,34 +71,21 @@ const canonicalShort = raw => {
   const id=key(raw);
   return Object.hasOwn(SHORT_ALIASES,id) ? SHORT_ALIASES[id] : id;
 };
+// Only explicit names are priced. Unknown IDs are never turned into display names.
 function marketItem(raw) {
   if (typeof raw!=='string' || raw.length>200) return null;
-  if (/^[a-z0-9_-]+$/i.test(raw)) {
-    const id=canonicalShort(raw);
-    const lineage=/^lineage[-_](?:support[-_]gem[-_])?/i.test(raw);
-    const nameId=lineage ? id.replace(/^lineage-(?:support-gem-)?/,'') : undefined;
-    return {id,nameId,itemClass:lineage ? 'Lineage Support Gems' : classFor(id)};
+  const meta=/^Metadata\/Items\/(?:[a-z0-9_-]+\/)*([a-z0-9_-]+)$/i.exec(raw);
+  if (!meta && !/^[a-z0-9_-]+$/i.test(raw)) return null;
+  const base=(meta?.[1] || raw).toLowerCase();
+  let id=Object.hasOwn(CURRENCY_BASE_IDS,base) ? CURRENCY_BASE_IDS[base] : null;
+  if (!id && !meta) {
+    const slug=canonicalShort(raw);
+    const lineage=slug.replace(/^lineage-(?:support-gem-)?/,'');
+    id=OTHER_ITEMS[lineage]?.[1] === 'LineageSupportGems' ? lineage : slug;
   }
-  if (!/^Metadata\/Items\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+$/i.test(raw)) return null;
-  const parts=raw.split('/');
-  const leaf=parts.at(-1);
-  const known=leaf.toLowerCase();
-  if (/^Metadata\/Items\/Currency\//i.test(raw) && Object.hasOwn(CURRENCY_BASE_IDS,known)) return {id:CURRENCY_BASE_IDS[known]};
-  const words=leaf.replace(/([A-Z]+)([A-Z][a-z])/g,'$1-$2')
-    .replace(/([a-z0-9])([A-Z])/g,'$1-$2').replace(/([a-zA-Z])(\d)/g,'$1-$2');
-  const lineage=/lineage/i.test(leaf) || parts.slice(2,-1).some(part=>/lineage/i.test(part));
-  const gem=canonicalShort(words.replace(/^(?:lineage-support-gem|support-gem-lineage|support-gem|lineage)-/i,''));
-  const short=lineage || LINEAGE_IDS.has(gem) ? gem : canonicalShort(words);
-  if (Object.hasOwn(CURRENCY_NAMES,short)) return {id:short,itemClass:classFor(short)};
-  // Keep the full identity of unknown items; equal leaf names need not be the same item.
-  return {id:raw.toLowerCase(),nameId:short, ...(lineage ? {itemClass:'Lineage Support Gems'} : {})};
-}
-function displayName(id) {
-  if (Object.hasOwn(CURRENCY_NAMES,id)) return CURRENCY_NAMES[id];
-  const lowerWords = new Set(['of','the','and','for','to','in']);
-  const name = id.split('-').map((word,index) =>
-    index > 0 && lowerWords.has(word) ? word : word.charAt(0).toUpperCase()+word.slice(1)).join(' ');
-  return name.replace(/^(Uncut (?:Skill|Spirit|Support) Gem) Level (\d+)$/i, '$1 (Level $2)');
+  if (!id || !Object.hasOwn(EXCHANGE_ITEMS,id)) return null;
+  const [name,category]=EXCHANGE_ITEMS[id];
+  return {id,name,category};
 }
 function aggregate(markets,league) {
   const sums=new Map(), items=new Map();
@@ -105,7 +119,7 @@ function aggregate(markets,league) {
     const quote=id==='exalted'?1:(direct ?? (divine && inDivine ? inDivine*divine : null));
     if(!finite(quote)||quote<=0)continue; // do not fill in a missing price from a low offer or guess
     const item=items.get(id);
-    rates.push({id,name:displayName(item?.nameId || id),...(item?.itemClass ? {itemClass:item.itemClass} : {}),exaltedValue:quote,exactExaltedValue:quote,
+    rates.push({id,name:item.name,category:item.category,exaltedValue:quote,exactExaltedValue:quote,
       primaryValue:quote,primaryCurrency:'exalted',exactNativeValue:quote,nativeCurrency:'exalted',currency:'exalted',exaltedConversionVerified:true,
       divineValue:divine ? quote/divine : null});
   }
@@ -122,11 +136,20 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     finally { clearTimeout(timer); }
   }
   let saved=null, inFlight=null, unpublished=null;
+  const freshFor=(snapshot,hour)=>Boolean(snapshot && snapshot.hour<=hour && hour-snapshot.hour<=MAX_FALLBACK_HOURS*HOUR);
+  function unpublishedHour(hour) {
+    if (freshFor(saved,finishedHour(now()))) {
+      // A late reply cannot place a newer successful hour on cooldown.
+      if (saved.hour<=hour && (!unpublished || unpublished.hour<=hour)) unpublished={hour,retryAt:now()+UNPUBLISHED_RETRY_MS};
+      return {snapshot:saved,cached:true};
+    }
+    throw new Error('That finished exchange hour has not been published yet.');
+  }
   const output=(snapshot,league,cached)=>({...aggregate(snapshot.markets,league),hour:snapshot.hour,cached,
     possiblyTruncated:snapshot.markets.length>=5000});
   return async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
-    if (saved && saved.hour<=hour && unpublished?.hour===hour && now()<unpublished.retryAt) return output(saved,league,true);
+    if (freshFor(saved,hour) && unpublished?.hour===hour && now()<unpublished.retryAt) return output(saved,league,true);
     if(!saved||saved.hour!==hour||forceRefresh){
       if(inFlight?.hour!==hour) {
         const request={hour};
@@ -134,16 +157,11 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
           const control=new AbortController();
           const response=await deadline(() => fetchImpl(exchangeUrl(hour,now()),
             {headers:{'User-Agent':USER_AGENT,Accept:'application/json'},redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
-          if (response.status===404) {
-            if (saved && saved.hour<=hour) {
-              unpublished={hour,retryAt:now()+UNPUBLISHED_RETRY_MS};
-              return {snapshot:saved,cached:true};
-            }
-            throw new Error('That finished exchange hour has not been published yet.');
-          }
+          if (response.status===404) return unpublishedHour(hour);
           if (!response.ok) throw new Error('Exchange history is temporarily unavailable.');
           const body=await deadline(() => response.json(),downloadTimeoutMs,control);
           if(!Array.isArray(body?.markets)||body.markets.length>10000)throw new Error('Exchange history format was not recognized.');
+          if (!body.markets.length && (body.next_change_id===hour || body.next_change_id===String(hour))) return unpublishedHour(hour);
           if(!saved||saved.hour<=hour)saved={hour,markets:body.markets};
           if (unpublished?.hour===hour) unpublished=null;
           return {snapshot:{hour,markets:body.markets},cached:false};
@@ -151,8 +169,11 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
         inFlight=request;
       }
       const completed=await inFlight.promise;
-      const newer=saved && saved.hour>completed.snapshot.hour ? saved : null;
-      return output(newer || completed.snapshot,league,Boolean(newer) || completed.cached);
+      const currentHour=finishedHour(now());
+      const newer=freshFor(saved,currentHour) && saved.hour>completed.snapshot.hour ? saved : null;
+      const snapshot=newer || completed.snapshot;
+      if (!freshFor(snapshot,currentHour)) throw new Error('Finished exchange prices are not available right now.');
+      return output(snapshot,league,Boolean(newer) || completed.cached);
     }
     return output(saved,league,true);
   };

@@ -51,6 +51,10 @@ async function runSynergySearch(pack, build, options = {}) {
   const receipt = options.receipt || (typeof adapter?.runSynergyScan === 'function'
     ? await adapter.runSynergyScan(build.xml,{ slimMode:options.slimMode === true, budgetMs:limits.budgetMs })
     : null);
+  if (receipt?.stateRestored === false || receipt?.ok === false) return {
+    limits, states, candidates:ranked, wakes:[], pairs:[], stocks, unused, nextPieces:[],
+    truncated:receipt.truncated === true, measured:false,
+  };
   const pairs = (receipt?.pairs || receipt?.synergyPairs || pairIdeas).slice(0,limits.pairs).map(row=>{
     const lift = Number.isFinite(row.lift) ? row.lift : synergyLift(row);
     return { ...row, synergyLift:lift, measured:lift!==null };

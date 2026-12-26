@@ -120,7 +120,8 @@ async function run(options){
       const evidence=row.checks?.breakEven;
       const candidate=list(scan.wokeUp).find(pick=>pick.node===evidence?.candidate && pick.active!==true);
       const alternative=list(lab.nextPassives).find(pick=>pick.name===evidence?.alternative && pick.unconditional===true);
-      const measured=candidate && alternative ? {gA:alternative.dpsDeltaPct,gCOn:candidate.deltaOn?.dps,
+      const gain=Number.isFinite(alternative?.rawDpsDeltaPct) ? alternative.rawDpsDeltaPct : alternative?.dpsDeltaPct;
+      const measured=candidate && alternative ? {gA:gain,gCOn:candidate.deltaOn?.dps,
         gCOff:candidate.deltaOff?.dps,benchmarkCost:alternative.points,candidateCost:candidate.points} : null;
       const analytical=measured && solveBreakEven(measured).breakEvenUptimePct;
       report.cases[i]={...report.cases[i],new:grade.recallAt5,falseWeak:grade.falseWeak,budgetMsUsed:scan.budgetMsUsed,wallMs,

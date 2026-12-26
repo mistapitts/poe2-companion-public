@@ -5754,13 +5754,14 @@ while true do
         local opened = openRequestedBuild(req)
         if not opened.ok then return opened end
         if cmd == "COACH_SYNERGY_SCAN" then
+          local startedAt = os.clock()
           local groups, unapplied, named = resolveTargetSkillGroups(req.selectedSkillGroups, true)
           if not req.socketGroupIndex and #groups == 0 and #unapplied > 0 then return { ok=false, error=table.concat(unapplied, "; ") } end
           local target = tonumber(req.socketGroupIndex) or groups[1]
           local exact
           for i, group in ipairs(groups) do if group == target then exact = named and named[i]; break end end
           local result = _G.__coachSynergyState.module.scan(_G.__coachSynergyState.pack, build, {
-            slimMode=req.slimMode == true, socketGroupIndex=target, exactSkillInstance=exact,
+            startedAt=startedAt, slimMode=req.slimMode == true, socketGroupIndex=target, exactSkillInstance=exact,
             setupScenario=function()
               if req.farmingGoal or req.waystoneTier or req.campaignAct or req.liveCharLevel or req.resistancePenalty then
                 local goal = tostring(req.farmingGoal or "balanced"):lower()

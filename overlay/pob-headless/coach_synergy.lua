@@ -94,8 +94,9 @@ local function profile(out)
   out = out or {}
   local function n(k) return number(out[k]) end
   local dps, average, averageMode = damage(out, out._showAverage == true)
+  local minion = type(out.Minion) == "table" and out.Minion or {}
   if dps <= 0 and not averageMode and type(out.Minion) == "table" then
-    local childDps, childAverage, childAverageMode = damage(out.Minion, out.Minion._showAverage == true)
+    local childDps, childAverage, childAverageMode = damage(minion, minion._showAverage == true)
     if childDps > 0 or average <= 0 then dps, average, averageMode = childDps, childAverage, childAverageMode end
   end
   return {
@@ -105,7 +106,7 @@ local function profile(out)
     avoidance = { evade=n("EvadeChance"), block=n("BlockChance"), spellBlock=n("SpellBlockChance") },
     recovery = { life=n("LifeRegenRecovery"), energyShield=n("EnergyShieldRegenRecovery"), mana=n("ManaRegenRecovery") },
     control = { freeze=n("FreezeDuration"), stun=n("StunDuration"), slow=n("ChillEffect") },
-    minion = { life=n("MinionLife"), limit=n("ActiveMinionLimit") },
+    minion = { life=number(minion.Life) or n("MinionLife"), limit=n("ActiveMinionLimit") or number(minion.ActiveMinionLimit) },
     duration = n("Duration"), cooldown = n("Cooldown")
   }
 end
@@ -166,7 +167,7 @@ function M.scan(pack, build, opts)
   if not pack or not build.configTab or not build.configTab.input or not build.spec then
     return { ok=false, error="This Path of Building setup does not offer synergy checks." }
   end
-  local started = os.clock()
+  local started = opts.startedAt or os.clock()
   local capMs = opts.slimMode and 3000 or 6000
   local reserveMs = opts.slimMode and 750 or 1050 -- cleanup plus one in-flight calculation
   local observedMs = 0
@@ -234,6 +235,7 @@ function M.scan(pack, build, opts)
     local controls = tab.varControls or {}
     local selectedGroup = tonumber(opts.socketGroupIndex)
     if selectedGroup then
+      if expired(0.78) then return {ok=true} end
       local groups = build.skillsTab and build.skillsTab.socketGroupList or {}
       if not groups[selectedGroup] or groups[selectedGroup].enabled == false then
         return { ok=false, error="That skill group is not enabled." }

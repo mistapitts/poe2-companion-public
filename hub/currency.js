@@ -174,6 +174,11 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
   return out;
 }
 
+function officialCategories(row) {
+  return NINJA_CATEGORIES.some(meta=>meta.id===row.category && meta.view==='exchange')
+    ? [row.category] : guessNinjaCategories(row.name,row.itemClass);
+}
+
 class CurrencyRatesClient {
   constructor(cacheDir, { fetchImpl = fetch, configuredPriceFeed = null, now, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
@@ -290,7 +295,7 @@ class CurrencyRatesClient {
       error:'This item is not listed on the Currency Exchange. Open the official trade site to check prices.' };
     try {
       const result=await this.getOfficialExchangeHistory(league,options);
-      const rates=result.rates.filter(row=>guessNinjaCategories(row.name,row.itemClass).includes(category.id) || category.id==='Currency' && / Orb$/.test(row.name));
+      const rates=result.rates.filter(row=>officialCategories(row).includes(category.id));
       return { ...base, ...result, rates, totalItems:rates.length, schemaVersion:CACHE_SCHEMA_VERSION,
         source:'GGG Currency Exchange History', pricePrimaryCurrency:result.rates.length?'exalted':null, exaltedConversionVerified:result.rates.length>0,
         updatedAt:new Date((result.hour+3600)*1000).toISOString(), historyHour:result.hour };
@@ -320,7 +325,7 @@ class CurrencyRatesClient {
     const result = await this.getOfficialExchangeHistory(league);
     const index = { Currency:row.rates };
     for (const rate of result.rates) {
-      for (const category of guessNinjaCategories(rate.name,rate.itemClass)) {
+      for (const category of officialCategories(rate)) {
         if (category === 'Currency') continue;
         (index[category] ||= []).push(rate);
       }
@@ -341,7 +346,7 @@ class CurrencyRatesClient {
       try {
         const val=await this.getOfficialExchangeHistory(league,{forceRefresh});
         const result=val.rates.map(row=>{
-          const category=guessNinjaCategories(row.name,row.itemClass)[0] || 'Currency';
+          const category=officialCategories(row)[0] || 'Currency';
           const meta=NINJA_CATEGORIES.find(x=>x.id===category);
           return {...row,category,categoryLabel:meta?.label||category,categoryIcon:meta?.icon||''};
         }).filter(row=>matchesQuery(row.name+' '+row.categoryLabel))
@@ -486,7 +491,7 @@ class CurrencyRatesClient {
         const matches = targets.map(normalized);
         const row=history.rates.find(rate=>matches.includes(normalized(rate.name))||matches.includes(normalized(rate.id)));
         if (!row) return history.possiblyTruncated ? {unavailable:true,possiblyTruncated:true} : null;
-        const category=guessNinjaCategories(row.name,row.itemClass || itemClass,rarity)[0] || 'Currency';
+        const category=officialCategories(row)[0] || guessNinjaCategories(row.name,itemClass,rarity)[0] || 'Currency';
         return {...row,league,category,categoryLabel:NINJA_CATEGORIES.find(c=>c.id===category)?.label||category,
           divineExaltedRate:history.divineExaltedRate,pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,
           source:'GGG Currency Exchange History',historyHour:history.hour,cached:history.cached,possiblyTruncated:history.possiblyTruncated};

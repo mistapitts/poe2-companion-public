@@ -12,7 +12,10 @@ const {CurrencyRatesClient}=require('../hub/currency');
 const {parsePoe2Item}=require('../hub/item-parser');
 const {normalizeProspectiveItem}=require('../hub/rare-auto-pricer');
 const {compactCoachScan}=require('../hub/coach-scan-receipt');
-const {formatVerifiedCoachSimContext,activeSourcesForBuild}=require('../hub/coach-context');
+const {formatVerifiedCoachSimContext,activeSourcesForBuild,filterLabForHabits}=require('../hub/coach-context');
+const {classifyStates}=require('../hub/coach-core/state-unused-engine');
+const {runSynergySearch}=require('../hub/coach-core/synergy-search');
+const {pack}=require('../hub/coach-packs/poe2-1.0');
 const {planSimPass}=require('../hub/coach-sim-schema');
 const {coachLessonsForPrompt}=require('../hub/kb');
 const {Pob2HeadlessEngine}=require('../overlay/pob-engine');
@@ -54,7 +57,7 @@ test('public GGG completed-hour endpoint matches documented base IDs and short I
       market(id('CurrencyModValues'),id('CurrencyAddModToRare'),2,20),
       market('divine','exalted',1,16),
       market(id('CurrencyRerollRare'),'exalted',3,6),
-      market(id('CurrencyUpgradeToRare'),'exalted',1,7),
+      market(id('CurrencyUpgradeMagicToRare'),'exalted',1,7),
       market(id('CurrencyCorrupt'),'exalted',1,9),
       market('Metadata/Items/Currency/FixtureMoonOre','exalted',1,3),
       market('https://invalid.example/path','exalted',1,999),
@@ -65,7 +68,7 @@ test('public GGG completed-hour endpoint matches documented base IDs and short I
   assert.equal(page.divineExaltedRate,12);
   assert.equal(page.chaosExaltedRate,2);
   for(const name of ['Regal Orb','Vaal Orb','Chaos Orb']) assert.ok(page.rates.some(row=>row.name===name),name);
-  assert.equal((await client.searchAll('Fixture','Fixture Moon Ore')).rates[0].exaltedValue,3);
+  assert.deepEqual((await client.searchAll('Fixture','Fixture Moon Ore')).rates,[]);
   assert.equal((await client.getCategory('Other')).divineExaltedRate,45);
   assert.equal(calls.length,1);
   assert.equal(ROOT,'https://web.poecdn.com/api/currency-exchange/poe2');
@@ -73,15 +76,15 @@ test('public GGG completed-hour endpoint matches documented base IDs and short I
 
 test('both currency ID representations produce exact in-game display names', ()=>{
   const samples=[
-    ['alch','CurrencyUpgradeRandomly','Orb of Alchemy'],['transmute','CurrencyUpgradeToMagic','Orb of Transmutation'],
-    ['chance','CurrencyChance','Orb of Chance'],['aug','CurrencyAddModToMagic','Orb of Augmentation'],
+    ['alch','CurrencyUpgradeToRare','Orb of Alchemy'],['transmute','CurrencyUpgradeToMagic','Orb of Transmutation'],
+    ['chance','CurrencyUpgradeRandomly','Orb of Chance'],['aug','CurrencyAddModToMagic','Orb of Augmentation'],
     ['annul','CurrencyRemoveMod','Orb of Annulment'],['mirror','CurrencyDuplicate','Mirror of Kalandra'],
-    ['artificers-orb','CurrencyArtificer',"Artificer's Orb"],['gcp','CurrencyGemQuality',"Gemcutter's Prism"],
-    ['bauble','CurrencyFlaskQuality',"Glassblower's Bauble"],['etcher',null,"Arcanist's Etcher"],
+    ['artificers-orb','CurrencyAddEquipmentSocket',"Artificer's Orb"],['gcp','CurrencyGemQuality',"Gemcutter's Prism"],
+    ['bauble','CurrencyFlaskQuality',"Glassblower's Bauble"],['etcher','CurrencyMagicQuality',"Arcanist's Etcher"],
     ['scrap','CurrencyArmourQuality',"Armourer's Scrap"],['whetstone','CurrencyWeaponQuality',"Blacksmith's Whetstone"],
     ['wisdom','CurrencyIdentification','Scroll of Wisdom'],
-    ['lesser-jewellers-orb',null,"Lesser Jeweller's Orb"],['greater-jewellers-orb',null,"Greater Jeweller's Orb"],
-    ['perfect-jewellers-orb',null,"Perfect Jeweller's Orb"],
+    ['lesser-jewellers-orb','CurrencyAddSkillGemSocket3',"Lesser Jeweller's Orb"],['greater-jewellers-orb','CurrencyAddSkillGemSocket4',"Greater Jeweller's Orb"],
+    ['perfect-jewellers-orb','CurrencyAddSkillGemSocket5',"Perfect Jeweller's Orb"],
   ];
   for(const [short,base,label] of samples) {
     const worlds=[market(short,'exalted',666,1332)];
@@ -114,7 +117,7 @@ test('404 serves the last valid timestamp, coalesces retries, and recovers after
 test('exchange names feed Whetstone crafting costs, apostrophe-insensitive search and Lineage gems', async t=>{
   const markets=[market(id('CurrencyWeaponQuality'),'exalted',10,1),market('iron-rune','exalted',2,3),
     market('greater-jewellers-orb','exalted',1,6),market('atziris-impatience','exalted',1,12),
-    market('Metadata/Items/Gems/LineageSupportGemEshsRadiance','exalted',1,25)];
+    market('Metadata/Items/Gem/SupportGemEshsRadiance','exalted',1,25)];
   const rates=aggregate(markets,'Fixture').rates;
   const bowRates={rates,exaltedConversionVerified:true};
   assert.equal(normalizeProspectiveItem(bow(),{currencyRates:bowRates}).upgradeCostEx,5);
@@ -248,7 +251,7 @@ test('engine module can be loaded without Coach Hub modules; scan timeouts allow
 test('Lua scan selects the real damage unit and reserves time to restore before the hard cap', ()=>{
   const lua=read('overlay/pob-headless/coach_synergy.lua');
   assert.match(lua,/damage\(out, out\._showAverage == true\)/);
-  assert.match(lua,/damage\(out\.Minion, out\.Minion\._showAverage == true\)/);
+  assert.match(lua,/damage\(minion, minion\._showAverage == true\)/);
   assert.match(lua,/rateDps|realDps[\s\S]*Speed/);
   assert.match(lua,/opts\.slimMode and 3000 or 6000/);
   assert.match(lua,/capMs \* \(margin or 0\.85\)/);
@@ -256,4 +259,134 @@ test('Lua scan selects the real damage unit and reserves time to restore before 
   assert.match(lua,/pcall\(restore\)[\s\S]*if used > capMs then[\s\S]*ok=false/);
   const bench=read('scripts/run-holdout-engine-bench.js');
   assert.match(bench,/cpuWithinBudget && wallWithinBudget/);
+});
+
+test('known real IDs use distinct verified currencies and correct exchange categories', async t=>{
+  const rates=[
+    [id('CurrencyUpgradeToRare'),'Orb of Alchemy','Currency',0.2],
+    [id('CurrencyUpgradeMagicToRare'),'Regal Orb','Currency',0.5],
+    ['CurrencyUpgradeRandomly','Orb of Chance','Currency',7],
+    [id('CurrencyAddEquipmentSocket'),"Artificer's Orb",'Currency',0.3],
+    [id('CurrencyMagicQuality'),"Arcanist's Etcher",'Currency',0.4],
+    [id('CurrencyAddSkillGemSocket3'),"Lesser Jeweller's Orb",'Currency',0.6],
+    [id('CurrencyAddSkillGemSocket4'),"Greater Jeweller's Orb",'Currency',6],
+    [id('CurrencyAddSkillGemSocket5'),"Perfect Jeweller's Orb",'Currency',90],
+    [id('CurrencyAddModToRare2'),'Greater Exalted Orb','Currency',8],
+    ['metadata/items/soulcores/runeenhance','Iron Rune','Runes',0.7],
+    ['OmenOnChaosLowestLevelMod','Omen of Whittling','Ritual',300],
+    [id('CurrencyLesserEssenceLife'),'Lesser Essence of the Body','Essences',1.5],
+  ];
+  const client=new CurrencyRatesClient(temp(t),{fetchImpl:async()=>json([
+    ...rates.map(([base,,,price])=>market(base,'exalted',10,price*10)),
+    market('unknown-short-id','exalted',1,999),
+    market('Metadata/Items/Currency/UnknownExchangeThing','exalted',1,999),
+  ])});
+  for(const [,name,category,price] of rates){
+    const row=(await client.getCategory('Fixture',category)).rates.find(hit=>hit.name===name);
+    assert.equal(row?.category,category,name);
+    assert.equal(row?.exaltedValue,price,name);
+  }
+  assert.equal((await client.searchAll('Fixture','whittling')).rates[0].category,'Ritual');
+  assert.equal((await client.lookupItem('Fixture','Omen of Whittling','Stackable Currency',null,'Currency')).category,'Ritual');
+  assert.deepEqual((await client.searchAll('Fixture','unknown')).rates,[]);
+  const page=await client.getCategory('Fixture');
+  assert.ok(page.rates.every(row=>row.category==='Currency'));
+  assert.equal(page.rates.some(row=>row.name==='Omen of Whittling'),false);
+});
+
+test('Lineage and short aliases combine before volume-weighted averaging',()=>{
+  const result=aggregate([
+    market('eshs-radiance','exalted',9,90),
+    market('lineage-support-gem-eshs-radiance','exalted',1,100),
+    market('Metadata/Items/Gem/SupportGemEshsRadiance','exalted',2,38),
+    market('Metadata/Items/Gem/SupportGemAtzirisImpatience','exalted',1,12),
+    market('artificers','exalted',2,8),market('artificers-orb','exalted',2,8),
+  ],'Fixture');
+  assert.deepEqual(result.rates.filter(row=>row.category==='LineageSupportGems').map(row=>[row.id,row.name,row.exaltedValue]),[
+    ['eshs-radiance',"Esh's Radiance",19],['atziris-impatience',"Atziri's Impatience",12],
+  ]);
+  assert.equal(result.rates.filter(row=>row.id==='artificers-orb').length,1);
+});
+
+test('unpublished end-of-stream does not replace valid data or serve a quote older than 24 hours',async()=>{
+  let time=Date.UTC(2026,1,5,18,15,0), calls=0, mode='valid';
+  const get=createExchangeHistory({now:()=>time,fetchImpl:async url=>{
+    calls++;
+    if (mode==='missing') return new Response(null,{status:404});
+    if (mode==='end') return Response.json({markets:[],next_change_id:Number(url.split('/').at(-1))});
+    return json([market('divine','exalted',1,200)]);
+  }});
+  const previous=await get('Fixture');
+  mode='end'; time+=24*3_600_000;
+  const cached=await get('Fixture');
+  assert.deepEqual([cached.hour,cached.cached,cached.divineExaltedRate],[previous.hour,true,200]);
+  assert.equal((await get('Fixture',{forceRefresh:true})).hour,previous.hour);
+  assert.equal(calls,2);
+  time+=59_000;
+  assert.equal((await get('Fixture')).hour,previous.hour);
+  mode='valid'; time+=1000;
+  assert.equal((await get('Fixture')).hour,previous.hour+24*3600);
+  assert.equal(calls,3);
+  time+=25*3_600_000; mode='end';
+  await assert.rejects(get('Fixture'),/not been published/i);
+  mode='missing';
+  await assert.rejects(get('Fixture'),/not been published/i);
+  const fresh=createExchangeHistory({now:()=>time,fetchImpl:async url=>
+    Response.json({markets:[],next_change_id:url.split('/').at(-1)})});
+  await assert.rejects(fresh('Fixture'),/not been published/i);
+});
+
+test('only incoming-hit questions use boss estimates and explicit Fire uses Fire Max Hit',()=>{
+  const receipt=scan({baseline:{maxHit:{physical:12000,fire:30000,cold:8000,lightning:10000,chaos:9000}}});
+  for(const question of ['Which support should I use for my slam skill?',
+    'Which support should I use for my slam skill against T15 bosses?']){
+    const text=verified({question,simulationResults:[receipt]});
+    assert.doesNotMatch(text,/modeled reference|What hit you/i);
+    assert.match(text,/Condition fixture/);
+  }
+  const explicit=verified({question:'Can I survive a T15 red-flash fire hit?',simulationResults:[receipt]});
+  assert.match(explicit,/T15 \(fire\): measured Max Hit 30000; modeled reference 19846/);
+  assert.doesNotMatch(explicit,/measured Max Hit 8000|T15 \(cold\)/);
+  const generic=verified({question:'Can I survive a T15 red-flash elemental hit?',simulationResults:[receipt]});
+  assert.match(generic,/T15 \(cold\): measured Max Hit 8000; modeled reference 19846/);
+});
+
+test('Coach does not ask about a quiet passive the player already chose to keep',()=>{
+  const row={name:'Quickstep',reason:'no_effect_found'};
+  const other={name:'Other passive',reason:'no_effect_found'};
+  const note={entityKind:'passive',entityName:'Quickstep',scope:'character_only',rationale:'Movement',
+    status:'active',updatedAt:'2026-01-01T00:00:00Z'};
+  const lab={explainedQuietPassives:[row,other],respecCandidates:[row],respecWins:[row]};
+  const filtered=filterLabForHabits(lab,[note]);
+  assert.deepEqual(filtered.explainedQuietPassives,[other]);
+  assert.deepEqual(filtered.respecCandidates,[]);
+  assert.deepEqual(filtered.respecWins,[]);
+  assert.deepEqual(lab.explainedQuietPassives,[row,other]);
+  assert.deepEqual(filterLabForHabits(lab,[{...note,status:'retired'}]).explainedQuietPassives,[row,other]);
+});
+
+test('ordinary enemies are off and unrestored scan results carry no measured evidence',async()=>{
+  for(const value of ['None','NONE',' 0 ',false,0,'off']){
+    const boss=classifyStates(pack,{config:{enemyIsBoss:value}}).find(row=>row.id==='switch_enemyisboss');
+    assert.ok(boss);
+    assert.notEqual(boss.status,'already_on',String(value));
+  }
+  const boss=classifyStates(pack,{config:{enemyIsBoss:'Uber'}}).find(row=>row.id==='switch_enemyisboss');
+  assert.equal(boss.status,'already_on');
+  const result=await runSynergySearch(pack,{}, {receipt:{...scan({stateRestored:false}),
+    synergyPairs:[{a:'First',b:'Second',lift:999}],nextPieces:[{source:'Not measured',percent:100}]}});
+  assert.equal(result.measured,false);
+  assert.deepEqual([result.wakes,result.pairs,result.nextPieces],[[],[],[]]);
+});
+
+test('scanner timing starts before skill resolution and holdout math keeps both timing gates',()=>{
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  const arm=worker.split('if cmd == "COACH_SYNERGY_SCAN" then')[1].split('elseif cmd == "LAB_REPORT" then')[0];
+  assert.match(arm,/local startedAt = os\.clock\(\)[\s\S]*resolveTargetSkillGroups\([\s\S]*startedAt=startedAt/);
+  const lua=read('overlay/pob-headless/coach_synergy.lua');
+  assert.match(lua,/local started = opts\.startedAt or os\.clock\(\)/);
+  assert.match(lua,/life=number\(minion\.Life\)[\s\S]*number\(minion\.ActiveMinionLimit\)/);
+  const bench=read('scripts/run-holdout-engine-bench.js');
+  assert.match(bench,/Number\.isFinite\(alternative\?\.rawDpsDeltaPct\)[\s\S]*gA:gain/);
+  assert.match(bench,/stateRestored===true\) && cpuWithinBudget && wallWithinBudget/);
 });

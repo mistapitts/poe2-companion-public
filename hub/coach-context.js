@@ -61,7 +61,7 @@ function filterKeptPickWarnings(rows, habitNotes) {
 function filterLabForHabits(lab, habitNotes) {
   if (!plain(lab)) return lab;
   const out = { ...lab };
-  for (const key of ['weakAllocated','weakAllocatedNotables','respecCandidates','respecWins','quietPassives','worstPassives']) {
+  for (const key of ['weakAllocated','weakAllocatedNotables','respecCandidates','respecWins','quietPassives','explainedQuietPassives','worstPassives']) {
     if (Array.isArray(out[key])) {
       const isWeakList = !['quietPassives'].includes(key);
       out[key] = isWeakList ? out[key].filter(row => habitDecision({habitNotes},{name:row?.name || row?.nodeName,kind:'passive'}).action !== 'keep_note')
@@ -184,7 +184,12 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     out.push(clean(row.slot)+': '+clean(row.source)+' ('+fmt(finitePct(row.percent))+'). Isolated stat check, not a complete gear swap.');
   }
   const measuredMax = scan.baseline?.maxHit;
-  if (/\b(?:boss|pinnacle|dodge|one[- ]shot|defen[cs]e|surviv|red[- ]flash|unblockable|slam)\w*/i.test(question) && plain(measuredMax)) {
+  const defensiveQuestion=/\b(?:surviv\w*|dodge|avoid|block|unblockable|mitigat\w*|defen[cs]e|one[- ]shot|incoming|lethal|max(?:imum)? hit|damage taken)\b/i.test(question);
+  const offensiveQuestion=/\b(?:supports?|my skill|my slam|my attack|our skill|damage output|dps)\b/i.test(question);
+  const encounterHit=/\bred[- ]?flash\b/i.test(question) ||
+    (!offensiveQuestion && /\b(?:boss(?:es)?|pinnacle|t\d+)\b/i.test(question) &&
+      /\b(?:hit|hits|slam|slams|attack|attacks)\b/i.test(question));
+  if ((defensiveQuestion || encounterHit) && plain(measuredMax)) {
     const phrase = value => ' '+clean(value,400).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
     const q=phrase(question);
     const all=compareBossBenchmarks(pack,{maxHit:measuredMax});
@@ -196,18 +201,23 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     const candidates=byMove.length ? byMove : byEncounter.length ? byEncounter :
       all.filter(b=>requestsRed || b.dodgeMandatory || b.coversModel===false);
     const red=candidates.filter(row=>row.redFlash===true);
-    const relevant=requestsRed && !byMove.length ? red : candidates;
-    const damage=Object.keys(measuredMax).find(type=>q.includes(phrase(type)));
+    const explicitRed=/\b(?:red[- ]?flash|unblockable)\b/i.test(question);
+    const relevant=requestsRed && (explicitRed || !byMove.length) ? red : candidates;
+    const groups=pack.bossBenchmarks.damageGroups || {};
+    const damage=distinct([...Object.keys(measuredMax),...Object.values(groups).flat(),...all.map(row=>row.damageType)])
+      .find(type=>type && q.includes(phrase(type)));
     const specific=damage ? relevant.filter(row=>row.damageType===damage ||
-      pack.bossBenchmarks.damageGroups?.[row.damageType]?.includes(damage)) : [];
+      groups[row.damageType]?.includes(damage)) : [];
     const exactType=specific.filter(row=>row.damageType===damage);
-    const benchmark=(exactType.length ? exactType : specific.length ? specific : relevant).slice(0,3);
+    const benchmark=(exactType.length ? exactType : damage ? specific : relevant).slice(0,3);
     if (requestsRed && !benchmark.length) out.unshift('No modeled red-flash reference matched this encounter. Do not assume an ordinary hit is equivalent.');
     const show=value=>finite(value) ? String(Math.round(value)) : 'not available';
     const warnings=benchmark.map(row=>{
-      const group=pack.bossBenchmarks.damageGroups?.[row.damageType];
-      const type=group?.filter(key=>finite(measuredMax[key])).sort((a,b)=>measuredMax[a]-measuredMax[b])[0] || row.damageType;
-      return (clean(row.name)||clean(row.encounter)||'Boss hit')+' ('+(clean(type)||'damage type not verified')+'): measured Max Hit '+show(row.capacity)+
+      const group=groups[row.damageType];
+      const explicitType=damage && group?.includes(damage) ? damage : null;
+      const type=explicitType || group?.filter(key=>finite(measuredMax[key])).sort((a,b)=>measuredMax[a]-measuredMax[b])[0] || row.damageType;
+      const capacity=explicitType ? measuredMax[explicitType] : row.capacity;
+      return (clean(row.name)||clean(row.encounter)||'Boss hit')+' ('+(clean(type)||'damage type not verified')+'): measured Max Hit '+show(capacity)+
         '; modeled reference '+show(row.rawHitCeiling)+'. '+(row.dodgeMandatory?'Dodge this hit. Do not count Block, Evasion, or unverified Deflection.':'The boss estimate is provisional.');
     });
     out.unshift(...warnings);
