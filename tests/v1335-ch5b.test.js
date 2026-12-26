@@ -439,6 +439,7 @@ test('Ch5B-2 RC2 (P2-5 & P2-6): askSnapshot honors requestedSet and two-skill na
       queryPobData: async (_xml, opts) => {
         calls.push(opts);
         if (opts.exactSkill === 'Spark') return { ok: true, measuredSkill: 'Spark', stats: { combinedDps: 108.5 } };
+        if (opts.exactSkill === 'Arc') return { ok: true, measuredSkill: 'Arc', stats: { combinedDps: 329.5 } };
         if (opts.exactSkill === 'Comet') return { ok: true, measuredSkill: 'Comet', stats: { combinedDps: 240.1 } };
         if (opts.selectedSkillGroups?.[0] === 2) return { ok: true, stats: { combinedDps: 329.5 } };
         return { ok: true, stats: { combinedDps: 108.5 } };
