@@ -86,7 +86,7 @@ function affectedSkills(lookups, memory, build) {
     .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
     .replace(/^coc\s*-\s*/i, '')
-    .replace(/'s\b.*$/i, '')
+    .replace(/'s\s+(?:damage|dps|clear(?:ing)?|hits?|speed|crit(?:ical)?|setup|build|scaling|procs?|triggers?|duration|aoe|links?|gems?|uptime|feel|playstyle|single[- ]target)\b.*$/i, '')
     .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')

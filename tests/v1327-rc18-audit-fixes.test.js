@@ -128,7 +128,7 @@ test('RC18 Inventory invalidates a frame before Escape dispatch', async (t) => {
   app.helper.replies.MENU_VERSION = '10';
   app.helper.replies.OCR_FILE = () => { app.helper.replies.MENU_VERSION = '11'; return screen; };
   await app.hotkeys.get('CommandOrControl+D')();
-  assert.equal(app.helper.sent('OCR_FILE').length, 1);
+  assert.equal(app.helper.sent('CAPTURE_PAUSE_OCR').length + app.helper.sent('OCR_FILE').length, 1);
   assert.equal(app.helper.sent('PAUSE').length, 0);
 });
 

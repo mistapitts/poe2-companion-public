@@ -186,7 +186,7 @@ test('RC17 Price Check still pauses a claimable Atlas map but never dispatches f
   const screen = app.helper.replies.OCR_FILE;
   app.helper.replies.OCR_FILE = () => { revision = '2'; return screen; };
   await press();
-  assert.equal(app.helper.sent('OCR_FILE').length, 1);
+  assert.equal(app.helper.sent('CAPTURE_PAUSE_OCR').length + app.helper.sent('OCR_FILE').length, 1);
   assert.equal(app.helper.sent('PAUSE').length, 0);
   app.helper.replies.OCR_FILE = screen;
   await press();

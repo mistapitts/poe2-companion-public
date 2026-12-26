@@ -8,10 +8,10 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const { computeAutoPauseCropRects } = require('../overlay/pause-guard');
+const { computeAutoPauseCropRects, detectPoe2PausedFromOcrText, detectPoe2LeftPanelFromOcrText } = require('../overlay/pause-guard');
 const { WindowsInputBridge } = require('../overlay/win-input');
 const { KnowledgeBase } = require('../hub/kb');
-const { skillTarget } = require('../overlay/ask-pob');
+const { skillTarget, askSnapshot, snapshotText } = require('../overlay/ask-pob');
 const { checkCoachTradeOff } = require('../hub/coach-trade-proof');
 const { guardAnswer } = require('../hub/ask-mechanics');
 const { PatientPob2Engine } = require('./helpers/patient-engine');
@@ -145,20 +145,25 @@ test('Ch5B-2: win-input getFocusHandoffState parses flags and caches UNSUPPORTED
 // Part A3: main.js, preload.js, app.js & Poe2WinHelper.cs invariants
 // ---------------------------------------------------------------------------
 
-test('Ch5B-2: overlay main/preload/renderer wire async post-pause confirmation, stale-token drop, and focus breadcrumbs without F1 hooks', () => {
+test('Ch5B-2: overlay main/preload/renderer keep Public 1-frame-clean, pass imageSize, buffer early pause confirmation, and log backdrop hide breadcrumbs without F1 hooks', () => {
   const mainSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'preload.js'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'app.js'), 'utf8');
 
   assert.match(mainSrc, /computeAutoPauseCropRects/);
-  assert.match(mainSrc, /function classifyPauseOcrResult\(/);
+  assert.match(mainSrc, /function classifyPauseOcrResult\(ocrResult, \{ pressesEscape = true, imageSize = null \} = \{\}\)/);
   assert.match(mainSrc, /winInput\.captureAndOcrPauseScreen\(identity\)/);
-  assert.match(mainSrc, /overlay:pause-confirmed/);
-  assert.match(mainSrc, /if \(myOpenGen !== overlayOpenGen \|\| overlayPausedGame !== 'maybe'\) return;/);
+  assert.match(mainSrc, /classifyPauseOcrResult\(direct\.ocr, \{ pressesEscape, imageSize: direct\.imageSize \}\)/);
+  // Chief Arbiter ruling: Public Edition stays strictly 1-frame-clean (no 2nd post-pause screenshot).
+  assert.doesNotMatch(mainSrc, /const postCap = await winInput\.captureForegroundPoe2Frame/);
+  assert.doesNotMatch(mainSrc, /asyncPostPause/);
   assert.match(mainSrc, /recordFocusBreadcrumb\('focus:overlay-show'/);
   assert.match(mainSrc, /recordFocusBreadcrumb\('focus:overlay-hide'/);
   assert.match(mainSrc, /recordFocusBreadcrumb\('focus:return-to-game'/);
   assert.match(mainSrc, /recordFocusBreadcrumb\('focus:price-check-open'/);
+  // Astra P3-11: normal backdrop focus handoff logs focus:overlay-hide on visible -> hidden.
+  const handoffSlice = mainSrc.slice(mainSrc.indexOf('const shouldRefocusPoe2 ='), mainSrc.indexOf('function setHoverPassthrough('));
+  assert.match(handoffSlice, /if \(wasVisible\) \{\s*mainWindow\.hide\(\);\s*recordFocusBreadcrumb\('focus:overlay-hide'\);/s);
   assert.doesNotMatch(mainSrc, /globalShortcut\.register\([^)]*['"]F1['"]/i);
   // Pre-pause safety checks preserved verbatim.
   assert.match(mainSrc, /skipPauseInTown !== false && inSafeZone/);
@@ -167,8 +172,10 @@ test('Ch5B-2: overlay main/preload/renderer wire async post-pause confirmation, 
 
   assert.match(preloadSrc, /onPauseConfirmed:\s*\(cb\)\s*=>\s*ipcRenderer\.on\('overlay:pause-confirmed'/);
   assert.match(appSrc, /let activePauseConfirmGen = 0;/);
+  assert.match(appSrc, /let pendingPauseConfirm = null;/);
   assert.match(appSrc, /if \(data\.openGen && activePauseConfirmGen && data\.openGen !== activePauseConfirmGen\) return;/);
   assert.match(appSrc, /activePauseConfirmGen = 0;/);
+  assert.match(appSrc, /pendingPauseConfirm = null;/);
 });
 
 test('Ch5B-2: async post-pause stale-generation guard drops outdated confirmations', async () => {
@@ -199,10 +206,18 @@ test('Ch5B-2: async post-pause stale-generation guard drops outdated confirmatio
   assert.deepEqual(confirmed, [gen1]);
 });
 
-test('Ch5B-2: Poe2WinHelper.cs contains in-memory CAPTURE_PAUSE_OCR and FOCUS_HANDOFF_STATE with zero Defender regressions', () => {
+test('Ch5B-2: Poe2WinHelper.cs contains in-memory CAPTURE_PAUSE_OCR, requires both pauseBanner & leftPanel crops, bounds PrintWindow, and keeps zero Defender regressions', () => {
   const cs = fs.readFileSync(path.join(ROOT, 'overlay', 'win-helper', 'Poe2WinHelper.cs'), 'utf8');
   assert.match(cs, /case "CAPTURE_PAUSE_OCR":/);
   assert.match(cs, /case "FOCUS_HANDOFF_STATE":/);
+  assert.match(cs, /bool pauseBannerOk = false;/);
+  assert.match(cs, /bool leftPanelOk = false;/);
+  assert.match(cs, /if \(ci == 0\) pauseBannerOk = true;/);
+  assert.match(cs, /if \(ci == 1\) leftPanelOk = true;/);
+  assert.match(cs, /if \(!pauseBannerOk \|\| !leftPanelOk\) return lastErr;/);
+  assert.match(cs, /int bitmapRefs = 2;/);
+  assert.match(cs, /Interlocked\.Decrement\(ref bitmapRefs\)/);
+  assert.match(cs, /capThread\.Join\(900\)/);
   assert.match(cs, /RecognizePngBytes\(/);
   assert.match(cs, /AsRandomAccessStream/);
   assert.match(cs, /GetWindowLongPtrSafe/);
@@ -215,6 +230,46 @@ test('Ch5B-2: Poe2WinHelper.cs contains in-memory CAPTURE_PAUSE_OCR and FOCUS_HA
     const tracked = execFileSync('git', ['ls-files', 'overlay/win-helper/'], { cwd: ROOT, encoding: 'utf8' });
     assert.doesNotMatch(tracked, /\.exe\b/i);
   }
+});
+
+test('Ch5B-2 RC2 (P1-2): spatial chat exclusion keeps GAME PAUSED in chat box uncertain when imageSize is supplied', () => {
+  const ocr = {
+    text: '[Global] TheLongPlayerName: GAME PAUSED\nGAME PAUSED',
+    lines: [
+      { text: '[Global] TheLongPlayerName:', bounds: { x: 24, y: 654, width: 310, height: 22 } },
+      { text: 'GAME PAUSED', bounds: { x: 340, y: 654, width: 150, height: 22 } },
+    ],
+  };
+  const withSize = detectPoe2PausedFromOcrText(ocr, { imageSize: { width: 1920, height: 1080 } });
+  assert.equal(withSize.paused, false);
+  assert.equal(withSize.uncertain, true);
+  assert.equal(withSize.reason, 'chat-overlap-ambiguous');
+  assert.deepEqual(detectPoe2LeftPanelFromOcrText({ text: 'STASH', lines: [{ text: 'STASH', bounds: { x: 100, y: 100, width: 120, height: 28 } }] }, { imageSize: { width: 1920, height: 1080 } }), { open: true, panel: 'stash' });
+});
+
+test('Ch5B-2 RC2 (P2-4): win-input recycles a wedged helper on CAPTURE_PAUSE_OCR timeout only when clipboard is safe', async () => {
+  const bridge = new WindowsInputBridge();
+  bridge.usingNativeHelper = true;
+  bridge.stopping = false;
+  let killed = 0;
+  const fakeProc = { kill: () => { killed += 1; } };
+  bridge.proc = fakeProc;
+  bridge._send = async () => ({ ok: false, value: 'timeout' });
+
+  // Active clipboard loan -> must NOT kill helper.
+  bridge.isBorrowingClipboard = true;
+  const busyRes = await bridge.captureAndOcrPauseScreen('12345:678');
+  assert.equal(busyRes.code, 'CAPTURE_TIMEOUT');
+  assert.equal(killed, 0);
+  assert.equal(bridge.proc, fakeProc);
+
+  // Clipboard safe -> recycles wedged helper so next foreground check spawns a fresh one.
+  bridge.isBorrowingClipboard = false;
+  const timeoutRes = await bridge.captureAndOcrPauseScreen('12345:678');
+  assert.equal(timeoutRes.code, 'CAPTURE_TIMEOUT');
+  assert.equal(killed, 1);
+  assert.equal(bridge.proc, null);
+  assert.equal(bridge._supportsPauseOcr, undefined);
 });
 
 test('Ch5B-2: Poe2WinHelper.cs C# syntax & crop parity (in-memory Add-Type on Windows, no .exe written)', {
@@ -275,6 +330,7 @@ test('Ch5B-2 (P2-2): Clan Relic How questions return drop locations / Medallion 
   const kb = new KnowledgeBase(path.join(ROOT, 'kb'));
 
   const locationQs = [
+    'How do I get Sun Clan Relic?',
     'How do I obtain a Sun Clan Relic?',
     'How do I locate the Sun Clan Relic?',
     'How do I find my Kabala Clan Relic?',
@@ -343,15 +399,66 @@ test('Ch5B-2 (P3-1 + weapon-set): Ask PoB recognizes party/solo/maps named skill
   );
 });
 
+test('Ch5B-2 RC2 (P2-5 & P2-6): askSnapshot honors requestedSet and two-skill names queries', async () => {
+  const build = {
+    characterName: 'SetHero',
+    rawXml: '<PathOfBuilding2/>',
+    skills: [
+      { index: 1, enabled: true, weaponSets: [1, 3], activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
+      { index: 2, enabled: true, weaponSets: [2, 3], activeSkill: { name: 'Arc', enabled: true }, gems: [{ name: 'Arc', isSupport: false, enabled: true }] },
+      { index: 3, enabled: true, weaponSets: [2, 3], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
+    ],
+  };
+  const calls = [];
+  const deps = {
+    getConfig: () => ({ askAiUsePob: true, slimMode: false }),
+    loadBuild: () => build,
+    getBuildSettings: () => ({}),
+    engine: {
+      getAvailability: () => ({ available: true }),
+      queryPobData: async (_xml, opts) => {
+        calls.push(opts);
+        if (opts.exactSkill === 'Spark') return { ok: true, measuredSkill: 'Spark', stats: { combinedDps: 108.5 } };
+        if (opts.exactSkill === 'Comet') return { ok: true, measuredSkill: 'Comet', stats: { combinedDps: 240.1 } };
+        if (opts.selectedSkillGroups?.[0] === 2) return { ok: true, stats: { combinedDps: 329.5 } };
+        return { ok: true, stats: { combinedDps: 108.5 } };
+      },
+    },
+  };
+
+  const set2 = await askSnapshot({ question: 'What is my DPS with weapon set 2?', characterName: 'SetHero' }, deps);
+  assert.equal(set2.combinedDps, 329.5);
+  assert.equal(set2.requestedWeaponSet, 2);
+  assert.equal(set2.activeWeaponSet, 2);
+  assert.equal(calls.at(-1).weaponSet, 2);
+  assert.deepEqual(calls.at(-1).selectedSkillGroups, [2]);
+  assert.match(snapshotText(set2), /Weapon set: 2/);
+
+  const pairCallsBefore = calls.length;
+  const pair = await askSnapshot({ question: 'What is my DPS from Spark and Comet on weapon set 2?', characterName: 'SetHero' }, deps);
+  assert.equal(calls.length, pairCallsBefore + 2);
+  assert.deepEqual(pair.perSkill, [
+    { skillName: 'Spark', metricLabel: 'DPS', dps: 108.5 },
+    { skillName: 'Comet', metricLabel: 'DPS', dps: 240.1 },
+  ]);
+  assert.equal(pair.requestedWeaponSet, 2);
+  assert.equal(snapshotText(pair), 'Spark DPS: 108.5; Comet DPS: 240.1 (weapon set 2)');
+});
+
 // ---------------------------------------------------------------------------
 // Part B4 (P3-3): Must Keep phrasing in hub/coach-trade-proof.js
 // ---------------------------------------------------------------------------
 
-test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, and CoC-Comet', () => {
+test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, CoC-Comet, and genuine possessive gem names', () => {
   const build = {
     skills: [
       { activeSkill: 'Arc', enabled: true, supports: [] },
       { activeSkill: 'Comet', enabled: true, supports: [] },
+      { activeSkill: "Sniper's Mark", enabled: true, supports: [] },
+      { activeSkill: "Assassin's Mark", enabled: true, supports: [] },
+      { activeSkill: "Alchemist's Boon", enabled: true, supports: [] },
+      { activeSkill: "Wind Serpent's Fury", enabled: true, supports: [] },
+      { activeSkill: "Viper's Bite", enabled: true, supports: [] },
     ],
   };
 
@@ -364,6 +471,14 @@ test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, an
   assert.equal(r1.blocked, true, `expected Must keep block for Arc's damage, got ${JSON.stringify(r1)}`);
   assert.match(r1.caveat, /Arc/i);
   assert.match(r1.caveat, /Must Keep/i);
+
+  const rCurly = checkCoachTradeOff({
+    question: 'How can I improve my build?',
+    answer: 'Remove Arc to save spirit.',
+    memory: 'Player Goals:\nMust keep: Arc’s DPS\nQuestion: How can I improve my build?',
+    build,
+  });
+  assert.equal(rCurly.blocked, true, `expected Must keep block for Arc’s DPS, got ${JSON.stringify(rCurly)}`);
 
   const r2 = checkCoachTradeOff({
     question: 'How can I improve my build?',
@@ -384,6 +499,17 @@ test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, an
   assert.equal(r3.blocked, true, `expected Must keep block for CoC-Comet, got ${JSON.stringify(r3)}`);
   assert.match(r3.caveat, /Comet/i);
   assert.match(r3.caveat, /Must Keep/i);
+
+  for (const gem of ["Sniper's Mark", "Assassin's Mark", "Alchemist's Boon", "Wind Serpent's Fury", "Viper's Bite"]) {
+    const res = checkCoachTradeOff({
+      question: 'How can I improve my build?',
+      answer: `Remove ${gem} from your setup.`,
+      memory: `Player Goals:\nMust keep: ${gem}\nQuestion: How can I improve my build?`,
+      build: { skills: [{ activeSkill: gem, enabled: true, supports: [] }] },
+    });
+    assert.equal(res.blocked, true, `expected Must keep block for ${gem}, got ${JSON.stringify(res)}`);
+    assert.equal(res.reason, 'PROTECTED_SKILL');
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -402,6 +528,8 @@ test('Ch5B-2: Sanctification guard warns on contradictory Unique claim and stays
     "Rare items only. Unique items aren't eligible.",
     "Unique items aren't supported.",
     'A Unique item cannot be sanctified.',
+    'Omen of Sanctification does not work on Unique items, but this omen works on Rare items.',
+    "Unique items aren't eligible, but this omen works on Rare items.",
   ]) {
     const res = guardAnswer(
       { answer: safeLine, summary: safeLine },
@@ -409,6 +537,7 @@ test('Ch5B-2: Sanctification guard warns on contradictory Unique claim and stays
       '',
     );
     assert.doesNotMatch(res.answer || '', /Do not use the Omen/i, `unexpected warning for "${safeLine}"`);
+    assert.equal(res.summary, safeLine, `summary overwritten for "${safeLine}"`);
   }
 });
 
@@ -474,6 +603,36 @@ test('Ch5B-2 (P2-1 & P3-2): real PoB2 handles combined trigger labels, (group N)
   });
   assert.equal(rGroupSuffix.ok, true, JSON.stringify(rGroupSuffix));
   assert.ok(rGroupSuffix.skills.some((s) => s.activeSkill === 'Arc'), `expected Arc from (group 2), got ${JSON.stringify(rGroupSuffix.skills)}`);
+  assert.ok(rGroupSuffix.skills.every((s) => s.socketGroupIndex === 2), `expected ONLY group 2, got ${JSON.stringify(rGroupSuffix.skills)}`);
+
+  const rGroupBoth = await worker.queryPobData(fixtureXml, {
+    characterName: 'Ch5bTest',
+    queryType: 'skills',
+    query: 'Arc (group 2)',
+    selectedSkillGroups: ['Arc (group 2)'],
+  });
+  assert.equal(rGroupBoth.ok, true, JSON.stringify(rGroupBoth));
+  assert.equal(rGroupBoth.skills.length, 1, `expected single Arc group 2 row, got ${JSON.stringify(rGroupBoth.skills)}`);
+  assert.equal(rGroupBoth.skills[0].socketGroupIndex, 2);
+
+  const dupArcXml = makePobXml([
+    { gems: [['Spark', 20, true]] },
+    { gems: [['Arc', 5, true]] },
+    { gems: [['Arc', 20, true]] },
+  ]);
+  const rGroup3Stats = await worker.queryPobData(dupArcXml, {
+    characterName: 'Ch5bDupArc',
+    queryType: 'stats',
+    exactSkill: 'Arc (group 3)',
+  });
+  assert.equal(rGroup3Stats.ok, true, JSON.stringify(rGroup3Stats));
+  const rGroup2Stats = await worker.queryPobData(dupArcXml, {
+    characterName: 'Ch5bDupArc',
+    queryType: 'stats',
+    exactSkill: 'Arc (group 2)',
+  });
+  assert.equal(rGroup2Stats.ok, true, JSON.stringify(rGroup2Stats));
+  assert.ok(rGroup3Stats.stats.combinedDps > rGroup2Stats.stats.combinedDps, 'group 3 Arc (lv20) must exceed group 2 Arc (lv5)');
 
   // P3-2: Disabled Arc beside enabled Spark must NEVER return Spark's DPS under Arc's name.
   const disabledArcXml = makePobXml([

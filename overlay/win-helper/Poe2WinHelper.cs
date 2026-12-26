@@ -1425,19 +1425,49 @@ namespace Poe2WinHelper
                 if (width < 64 || height < 64 || width > 7680 || height > 4320 || (long)width * height > 16777216L)
                     return "CAPTURE_UNAVAILABLE";
 
-                using (var image = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                var image = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                int bitmapRefs = 2;
+                Action releaseBitmap = () =>
                 {
-                    using (var graphics = System.Drawing.Graphics.FromImage(image))
+                    if (Interlocked.Decrement(ref bitmapRefs) == 0)
                     {
-                        if (Native.GetForegroundWindow() != hwnd || GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
-                            return "NOT_POE2_FOREGROUND";
-                        IntPtr hdc = graphics.GetHdc();
-                        bool captured;
-                        try { captured = Native.PrintWindow(hwnd, hdc, 2); }
-                        finally { graphics.ReleaseHdc(hdc); }
-                        if (!captured || Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
-                            return "NOT_POE2_FOREGROUND";
+                        try { image.Dispose(); } catch { }
                     }
+                };
+                bool handedToWorker = false;
+                try
+                {
+                    if (Native.GetForegroundWindow() != hwnd || GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
+                        return "NOT_POE2_FOREGROUND";
+
+                    bool captured = false;
+                    var capThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using (var graphics = System.Drawing.Graphics.FromImage(image))
+                            {
+                                IntPtr hdc = graphics.GetHdc();
+                                try { captured = Native.PrintWindow(hwnd, hdc, 2); }
+                                finally { graphics.ReleaseHdc(hdc); }
+                            }
+                        }
+                        catch
+                        {
+                            captured = false;
+                        }
+                        finally
+                        {
+                            releaseBitmap();
+                        }
+                    });
+                    capThread.IsBackground = true;
+                    handedToWorker = true;
+                    capThread.Start();
+                    if (!capThread.Join(900))
+                        return "CAPTURE_UNAVAILABLE";
+                    if (!captured || Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
+                        return "NOT_POE2_FOREGROUND";
 
                     int first = image.GetPixel(0, 0).ToArgb();
                     bool varied = false;
@@ -1449,7 +1479,8 @@ namespace Poe2WinHelper
 
                     CropRegion[] crops = ComputeAutoPauseCropRects(width, height);
                     var merged = new List<WinRtOcrHelper.OcrLineEntry>();
-                    bool anySucceeded = false;
+                    bool pauseBannerOk = false;
+                    bool leftPanelOk = false;
                     string lastErr = "OCR_UNAVAILABLE";
 
                     for (int ci = 0; ci < crops.Length; ci++)
@@ -1489,7 +1520,8 @@ namespace Poe2WinHelper
                         string status;
                         if (WinRtOcrHelper.RecognizePngBytes(pngBytes, c.X, c.Y, scaleX, scaleY, width, height, out regionLines, out status))
                         {
-                            anySucceeded = true;
+                            if (ci == 0) pauseBannerOk = true;
+                            if (ci == 1) leftPanelOk = true;
                             for (int li = 0; li < regionLines.Count; li++)
                             {
                                 WinRtOcrHelper.OcrLineEntry cand = regionLines[li];
@@ -1519,7 +1551,9 @@ namespace Poe2WinHelper
                     }
 
                     if (Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
-                    if (!anySucceeded) return lastErr;
+                    // Require BOTH pauseBanner and leftPanel crops to succeed so Auto-Pause
+                    // never returns CAPTURE_OCR_OK from rightPanel alone or treats a partial OCR failure as unpaused.
+                    if (!pauseBannerOk || !leftPanelOk) return lastErr;
                     if (merged.Count == 0)
                     {
                         return string.Format(System.Globalization.CultureInfo.InvariantCulture, "CAPTURE_OCR_EMPTY|{0}|{1}x{2}", identity, width, height);
@@ -1542,6 +1576,11 @@ namespace Poe2WinHelper
                     }
                     string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(sb.ToString()));
                     return string.Format(System.Globalization.CultureInfo.InvariantCulture, "CAPTURE_OCR_OK|{0}|{1}x{2}|{3}", identity, width, height, b64);
+                }
+                finally
+                {
+                    if (!handedToWorker) releaseBitmap();
+                    releaseBitmap();
                 }
             }
             catch

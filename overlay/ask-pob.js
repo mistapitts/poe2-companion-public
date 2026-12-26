@@ -105,10 +105,38 @@ function calculationOptions(build, fallback, context, question) {
   const furthest = String(fallback?.furthestAct || build.furthestAct || '');
   const campaignAct = number ?? (/^endgame\b/i.test(furthest) ? 7 : Number(/^Act ([1-6])$/i.exec(furthest)?.[1]) || importedAct);
   const liveCharLevel = pickInt(context?.liveCharLevel, 100) ?? pickInt(fallback?.liveCharLevel, 100);
-  const { name: skill } = skillTarget(build, question);
+  const target = skillTarget(build, question);
+  const skill = target.name;
   const selectedSkillGroups = skill ? [skill] : (Array.isArray(context?.selectedSkillGroups) ? context.selectedSkillGroups : [])
     .filter(value => pickInt(value, 100) || (typeof value === 'string' && /^\d+$/.test(value) && pickInt(Number(value), 100))).slice(0, 4);
-  return { waystoneTier, farmingGoal, campaignAct, liveCharLevel, ...(selectedSkillGroups?.length ? { selectedSkillGroups } : {}), ...(skill ? { exactSkill: skill } : {}) };
+  return {
+    waystoneTier,
+    farmingGoal,
+    campaignAct,
+    liveCharLevel,
+    ...(selectedSkillGroups?.length ? { selectedSkillGroups } : {}),
+    ...(skill ? { exactSkill: skill } : {}),
+    ...(target.requestedSet ? { weaponSet: target.requestedSet } : {}),
+  };
+}
+
+function selectRequestedWeaponSetGroup(build, requestedSet, preferredIndices = []) {
+  const skills = Array.isArray(build?.skills) ? build.skills : [];
+  const enabled = skills.filter(group =>
+    group && group.enabled !== false && group.activeSkill?.enabled !== false && pickInt(group.index, 100));
+  const exclusive = enabled.filter(group => {
+    const sets = Array.isArray(group.weaponSets) ? group.weaponSets : [];
+    return sets.includes(requestedSet) && (requestedSet === 3 ? sets.length === 1 : !sets.includes(requestedSet === 1 ? 2 : 1));
+  });
+  const matching = exclusive.length
+    ? exclusive
+    : enabled.filter(group => Array.isArray(group.weaponSets) && group.weaponSets.includes(requestedSet));
+  if (!matching.length) return null;
+  const indices = matching.map(group => group.index);
+  const preferred = (Array.isArray(preferredIndices) ? preferredIndices : [])
+    .map(value => Number(value))
+    .find(value => indices.includes(value));
+  return preferred || indices[0];
 }
 
 // This is a read-only calculation of a specified, saved character. Only numbers
@@ -119,11 +147,57 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
   if (!supportsSnapshot(question)) return null;
   const name = typeof characterName === 'string' ? characterName.trim().slice(0, 100) : '';
   if (!name || !engine?.getAvailability().available) return null;
-  const build = loadBuild(name);
-  if (!build?.rawXml || String(build.characterName || '').toLowerCase() !== name.toLowerCase()) return null;
+  const rawBuild = loadBuild(name);
+  if (!rawBuild?.rawXml || String(rawBuild.characterName || '').toLowerCase() !== name.toLowerCase()) return null;
+  const build = Array.isArray(rawBuild.skills)
+    ? rawBuild
+    : { ...rawBuild, skills: require('../hub/pob-parser').parsePobXml(rawBuild.rawXml)?.skills || [] };
   const target = skillTarget(build, question);
-  if (target.explicit && !target.name) return { error: 'unsupported_query' };
-  const options = calculationOptions(build, getBuildSettings?.(name, config), context, question);
+  if (target.explicit && !target.name && !target.names?.length) return { error: 'unsupported_query' };
+  const baseOptions = calculationOptions(build, getBuildSettings?.(name, config), context, question);
+
+  if (target.names?.length) {
+    const perSkill = [];
+    for (const skillName of target.names) {
+      const skillReply = await engine.queryPobData(build.rawXml, {
+        characterName: name,
+        queryType: 'stats',
+        ...baseOptions,
+        selectedSkillGroups: [skillName],
+        exactSkill: skillName,
+        ...(target.requestedSet ? { weaponSet: target.requestedSet } : {}),
+      });
+      const latest = getConfig();
+      if (latest?.askAiUsePob !== true || latest.slimMode === true) return null;
+      if (!skillReply?.ok || (measuredName(skillReply.measuredSkill) !== measuredName(skillName) && measuredName(skillReply.matchedTrigger) !== measuredName(skillName))) {
+        return { error: 'unsupported_query' };
+      }
+      const isAvg = skillReply.stats?.primaryMetricLabel === 'Avg Hit';
+      const dpsVal = Number.isFinite(skillReply.stats?.combinedDps) ? skillReply.stats.combinedDps : undefined;
+      const avgVal = Number.isFinite(skillReply.stats?.averageDamage) ? skillReply.stats.averageDamage : dpsVal;
+      perSkill.push({
+        skillName: skillReply.measuredSkill || skillName,
+        metricLabel: isAvg ? 'Avg Hit' : 'DPS',
+        ...(isAvg ? { averageDamage: avgVal } : { dps: dpsVal }),
+      });
+    }
+    return {
+      perSkill,
+      ...(target.requestedSet ? { requestedWeaponSet: target.requestedSet } : {}),
+    };
+  }
+
+  const options = { ...baseOptions };
+  let measuredRequestedSet = false;
+  if (target.requestedSet && !target.name) {
+    const groupIdx = selectRequestedWeaponSetGroup(build, target.requestedSet, baseOptions.selectedSkillGroups);
+    if (groupIdx) {
+      options.selectedSkillGroups = [groupIdx];
+      measuredRequestedSet = true;
+    }
+    options.weaponSet = target.requestedSet;
+  }
+
   const reply = await engine.queryPobData(build.rawXml, { characterName: name, queryType: 'stats', ...options });
   const latest = getConfig();
   if (latest?.askAiUsePob !== true || latest.slimMode === true) return null;
@@ -140,14 +214,36 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
   }
   if (target.name && reply.measuredSkill) result.measuredSkill = reply.measuredSkill;
   if (reply.stats?.primaryMetricLabel === 'Avg Hit') result.primaryMetricLabel = 'Avg Hit';
+  if (target.requestedSet) {
+    result.requestedWeaponSet = target.requestedSet;
+    if (measuredRequestedSet) result.activeWeaponSet = target.requestedSet;
+    else result.scenarioNote = 'No enabled skill could be selected for that weapon set; these are the saved setup numbers.';
+  }
   return result;
 }
 
 function snapshotText(snapshot) {
+  if (Array.isArray(snapshot?.perSkill) && snapshot.perSkill.length) {
+    const lines = snapshot.perSkill
+      .map(entry => {
+        const isAvg = entry?.metricLabel === 'Avg Hit';
+        const val = isAvg ? entry.averageDamage : entry?.dps;
+        if (!Number.isFinite(val)) return '';
+        return `${entry.skillName} ${isAvg ? 'Average hit' : 'DPS'}: ${val}`;
+      })
+      .filter(Boolean)
+      .join('; ');
+    if (!lines) return '';
+    return snapshot.requestedWeaponSet ? `${lines} (weapon set ${snapshot.requestedWeaponSet})` : lines;
+  }
   const stats = Object.entries(STATS).filter(([key]) => Number.isFinite(snapshot?.[key]) &&
     !(key === 'averageDamage' && snapshot.primaryMetricLabel === 'Avg Hit' && snapshot.combinedDps === snapshot.averageDamage)).map(([key, label]) =>
     (key === 'combinedDps' ? snapshot.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS' : label) + ': ' + snapshot[key]).join('; ');
-  return stats && snapshot?.measuredSkill ? 'Measured skill: ' + snapshot.measuredSkill + '; ' + stats : stats;
+  const base = stats && snapshot?.measuredSkill ? 'Measured skill: ' + snapshot.measuredSkill + '; ' + stats : stats;
+  if (!base) return '';
+  if (snapshot?.activeWeaponSet) return `${base}; Weapon set: ${snapshot.activeWeaponSet}`;
+  if (snapshot?.scenarioNote) return `${base} (${snapshot.scenarioNote})`;
+  return base;
 }
 
 module.exports = { askSnapshot, snapshotText, skillTarget };

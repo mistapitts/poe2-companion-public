@@ -584,13 +584,16 @@ end
 -- The UI returns both full trigger labels and abbreviated child labels.
 local function requestedSkillName(label)
   local text = tostring(label):lower():gsub("^%s+", ""):gsub("%s+$", "")
-  text = text:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "")
+  local groupIdx = tonumber(text:match("%s*%(group%s+(%d+)%)%s*$"))
+  if groupIdx then
+    text = text:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "")
+  end
   local child, tag = text:match("^(.-)%s+%(([^()]+)%)$")
   if tag and (tag == "meta" or tag:match("^co%w+$") or tag:match("^cast on ")
-    or tag:match("^cast when ") or tag:match("invocation$")) then return child, tag end
+    or tag:match("^cast when ") or tag:match("invocation$")) then return child, tag, groupIdx end
   local trigger, spell = text:match("^(.-)%s*→%s*(.+)$")
   if not trigger then trigger, spell = text:match("^(.-)%s*%->%s*(.+)$") end
-  return spell or text, trigger
+  return spell or text, trigger, groupIdx
 end
 
 local function matchesTrigger(trigger, tag)
@@ -620,24 +623,25 @@ local function findSocketGroupByName(skillName, measuredGroups, activating, enab
   local measured = {}
   for _, gIdx in ipairs(measuredGroups or {}) do measured[tonumber(gIdx) or gIdx] = true end
   local bestIdx, bestRank = nil, 0
-  local child, tag = requestedSkillName(target)
+  local child, tag, requestedGroupIdx = requestedSkillName(target)
+  local compareTarget = requestedGroupIdx and target:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "") or target
   for i, grp in ipairs(build.skillsTab.socketGroupList) do
-    if grp.gemList and grp.gemList[1] then
+    if (not requestedGroupIdx or i == requestedGroupIdx) and grp.gemList and grp.gemList[1] then
       local match = 0
       local function compare(name, isLabel)
         local nl = tostring(name or ""):lower()
         if nl == "" then return end
-        if nl == target then
+        if nl == compareTarget then
           match = math.max(match, 2)
-        elseif not exactOnly and match == 0 and isLabel and containsNamedSkill(nl, target) then
+        elseif not exactOnly and match == 0 and isLabel and containsNamedSkill(nl, compareTarget) then
           match = 1
         end
       end
       local function compareGem(g)
         local name = (g.gemData and g.gemData.name) or g.nameSpec
         compare(name)
-        if namedGemMatches(g, target) then match = math.max(match, 2) end
-        if child ~= target and namedGemMatches(g, child) then
+        if namedGemMatches(g, compareTarget) then match = math.max(match, 2) end
+        if child ~= compareTarget and namedGemMatches(g, child) then
           local trigger = triggerOf(grp, true)
           match = math.max(match, matchesTrigger(trigger, tag) and (trigger.enabled ~= false and 4 or 3) or 1)
         end
@@ -654,7 +658,7 @@ local function findSocketGroupByName(skillName, measuredGroups, activating, enab
             table.insert(names, gem.gemData.name:lower())
           end
         end
-        if fullLabel:lower() == target or (#names > 1 and names[1] == tag and table.concat(names, ", ", 2) == child) then
+        if fullLabel:lower() == compareTarget or (#names > 1 and names[1] == tag and table.concat(names, ", ", 2) == child) then
           match = 4
         end
       end
@@ -747,7 +751,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         local selected
         if not tonumber(rawEntry) then
           for _, gem in ipairs(grp.gemList) do
-            if gem.gemData and not isSupportGem(gem.gemData) and namedGemMatches(gem, requestedSkillName(rawEntry)) then
+            if gem.gemData and not isSupportGem(gem.gemData) and namedGemMatches(gem, (requestedSkillName(rawEntry))) then
               selected = gem
               if gem.enabled ~= false then break end
             end
@@ -3989,11 +3993,21 @@ end
 -- as that group's damage headline. Its primary effect provides the gem alias.
 local function exactQuerySkill(request, selection)
   local allowedGroups = selection and selection.indices or nil
-  local target, tag = requestedSkillName(request)
+  local target, tag, reqGroupIdx = requestedSkillName(request)
+  local selectionGroupFilter = nil
+  if not reqGroupIdx and selection and selection.names then
+    for _, sName in ipairs(selection.names) do
+      local sTarget, sTag, sGroupIdx = requestedSkillName(sName)
+      if sGroupIdx and sTarget == target and (not tag or not sTag or sTag == tag) then
+        selectionGroupFilter = selectionGroupFilter or {}
+        selectionGroupFilter[sGroupIdx] = true
+      end
+    end
+  end
   local saved = saveSkillSelectionState()
   local ok, stats, skill = pcall(function()
     for index, group in ipairs(build.skillsTab.socketGroupList or {}) do
-      if (not allowedGroups or allowedGroups[index]) and group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
+      if (not allowedGroups or allowedGroups[index]) and (not reqGroupIdx or index == reqGroupIdx) and (not selectionGroupFilter or selectionGroupFilter[index]) and group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
         build.mainSocketGroup = index
         build.skillsTab:ProcessSocketGroup(group)
         rebuildCalcs()
@@ -4100,6 +4114,8 @@ local function queryPobData(req)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
+    local qBase, _, qGroupIdx = requestedSkillName(qStr)
+    if qGroupIdx then qStr = qBase end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
     local rows = {}
@@ -4122,47 +4138,49 @@ local function queryPobData(req)
     end
     pcall(function()
       for i, grp in ipairs(sgList) do
-        if grp and grp.gemList and grp.gemList[1] then
+        if (not qGroupIdx or i == qGroupIdx) and grp and grp.gemList and grp.gemList[1] then
           local indexHit = selection and selection.indices and selection.indices[i] or false
           local nameHitGem = nil
           if selection and selection.names then
             for _, sName in ipairs(selection.names) do
-              local sTarget, sTag = requestedSkillName(sName)
-              local trigGem = sTag and triggerOf(grp, false) or nil
-              if not sTag or (trigGem and (matchesTrigger(trigGem, sTag) or namedGemMatches(trigGem, sTag))) then
-                if sTarget:find(",", 1, true) then
-                  local sParts = {}
-                  for part in sTarget:gmatch("[^,]+") do
-                    local sp = trimmed(part):lower()
-                    if sp ~= "" then table.insert(sParts, sp) end
-                  end
-                  if #sParts > 0 then
-                    local allFound, firstHit = true, nil
-                    for _, sp in ipairs(sParts) do
-                      local partHit = nil
-                      for _, g in ipairs(grp.gemList) do
-                        local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
-                        if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) then
-                          partHit = g
-                          if g.enabled ~= false then break end
+              local sTarget, sTag, sGroupIdx = requestedSkillName(sName)
+              if not sGroupIdx or i == sGroupIdx then
+                local trigGem = sTag and triggerOf(grp, false) or nil
+                if not sTag or (trigGem and (matchesTrigger(trigGem, sTag) or namedGemMatches(trigGem, sTag))) then
+                  if sTarget:find(",", 1, true) then
+                    local sParts = {}
+                    for part in sTarget:gmatch("[^,]+") do
+                      local sp = trimmed(part):lower()
+                      if sp ~= "" then table.insert(sParts, sp) end
+                    end
+                    if #sParts > 0 then
+                      local allFound, firstHit = true, nil
+                      for _, sp in ipairs(sParts) do
+                        local partHit = nil
+                        for _, g in ipairs(grp.gemList) do
+                          local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                          if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) then
+                            partHit = g
+                            if g.enabled ~= false then break end
+                          end
+                        end
+                        if not partHit then
+                          allFound = false
+                          break
+                        end
+                        if not firstHit or (firstHit.enabled == false and partHit.enabled ~= false) then
+                          firstHit = partHit
                         end
                       end
-                      if not partHit then
-                        allFound = false
-                        break
-                      end
-                      if not firstHit or (firstHit.enabled == false and partHit.enabled ~= false) then
-                        firstHit = partHit
-                      end
+                      if allFound then nameHitGem = firstHit end
                     end
-                    if allFound then nameHitGem = firstHit end
-                  end
-                else
-                  for _, g in ipairs(grp.gemList) do
-                    local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
-                    if not isSupp and namedGemMatches(g, sTarget) then
-                      nameHitGem = g
-                      if g.enabled ~= false and not isTriggerGem(g) then break end
+                  else
+                    for _, g in ipairs(grp.gemList) do
+                      local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                      if not isSupp and namedGemMatches(g, sTarget) then
+                        nameHitGem = g
+                        if g.enabled ~= false and not isTriggerGem(g) then break end
+                      end
                     end
                   end
                 end
@@ -4457,21 +4475,39 @@ local function queryPobData(req)
     end
     return { ok = true, queryType = "uniques", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
   else
-    local stats, measuredSkill, matchedTrigger
-    if exact and exact ~= "" then
-      local skill
-      stats, skill = exactQuerySkill(exact, selection)
-      if not skill and selection and selection.indices then
-        stats, skill = exactQuerySkill(exact, nil)
+    local savedWeaponSet = nil
+    local reqWeaponSet = tonumber(req.weaponSet)
+    if (reqWeaponSet == 1 or reqWeaponSet == 2 or reqWeaponSet == 3) and build.itemsTab and build.itemsTab.activeItemSet then
+      local setCount = (build.itemsTab.GetWeaponSetCount and build.calcsTab and build.calcsTab.mainEnv and build.itemsTab:GetWeaponSetCount(build.calcsTab.mainEnv.modDB)) or 2
+      if reqWeaponSet <= setCount and build.itemsTab.activeItemSet.weaponSet ~= reqWeaponSet then
+        savedWeaponSet = build.itemsTab.activeItemSet.weaponSet
+        build.itemsTab.activeItemSet.weaponSet = reqWeaponSet
       end
-      if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
-      measuredSkill = skill.measuredSkill
-      matchedTrigger = skill.matchedTrigger
-    else
-      local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
-      if #targetGroups == 0 and #leftOut > 0 then return { ok = false, error = table.concat(leftOut, "; ") .. "." } end
-      stats = buildScenarioStatsWithPerSkill(targetGroups, named)
     end
+    local okStats, stats, measuredSkill, matchedTrigger = pcall(function()
+      local outStats, outMeasured, outTrigger
+      if exact and exact ~= "" then
+        local skill
+        outStats, skill = exactQuerySkill(exact, selection)
+        if not skill and selection and selection.indices then
+          outStats, skill = exactQuerySkill(exact, nil)
+        end
+        if not skill then return nil, "Requested skill is not enabled in this build" end
+        outMeasured = skill.measuredSkill
+        outTrigger = skill.matchedTrigger
+      else
+        local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
+        if #targetGroups == 0 and #leftOut > 0 then return nil, table.concat(leftOut, "; ") .. "." end
+        outStats = buildScenarioStatsWithPerSkill(targetGroups, named)
+      end
+      return outStats, outMeasured, outTrigger
+    end)
+    if savedWeaponSet ~= nil then
+      build.itemsTab.activeItemSet.weaponSet = savedWeaponSet
+      pcall(rebuildCalcs)
+    end
+    if not okStats then error(stats, 0) end
+    if stats == nil then return { ok = false, error = measuredSkill or "Requested skill is not enabled in this build" } end
     local equipped = {}
     for slotName, slotObj in pairs(build.itemsTab.slots) do
       local item = build.itemsTab.items[slotObj.selItemId]

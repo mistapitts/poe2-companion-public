@@ -433,11 +433,14 @@ function findOpenGamePanel(ocrText) {
  * Character Sheet, Skills, Passive/Atlas Tree, Social, Cosmetics) so the top-left
  * Zone Guide can automatically collapse into a slim single-row bar out of the way!
  */
-function detectPoe2LeftPanelFromOcrText(ocrText) {
-  if (!ocrText || typeof ocrText !== 'string') {
+function detectPoe2LeftPanelFromOcrText(ocrInput, options = {}) {
+  if (!ocrInput || (typeof ocrInput !== 'string' && typeof ocrInput !== 'object')) {
     return { open: false, panel: null };
   }
-  const norm = ocrText.replace(/\s+/g, ' ').trim().toUpperCase();
+  const ocrText = typeof ocrInput === 'object'
+    ? normalizePauseOcrRows(ocrInput, options).kept.join(' ')
+    : ocrInput;
+  const norm = String(ocrText || '').replace(/\s+/g, ' ').trim().toUpperCase();
   if (!norm) return { open: false, panel: null };
 
   // 1. Check specific Stash / Vendor / Bench panels BEFORE generic Inventory so screens

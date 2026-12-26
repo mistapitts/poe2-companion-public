@@ -121,6 +121,22 @@ function createFakeHelper(clipboard) {
       FOREGROUND_OWNER: () => helper.foreground === 'Path of Exile 2' ? 'game' : 'unknown',
       INTERACTIVE_SESSION: 'updated',
       FOCUS_POE: 'focused',
+      FOCUS_HANDOFF_STATE: '100:200|1',
+      CAPTURE_PAUSE_OCR: async (arg) => {
+        if (helper.foreground !== 'Path of Exile 2') return 'NOT_POE2_FOREGROUND';
+        const ocrReply = helper.replies.OCR_FILE;
+        const rawOcr = await (typeof ocrReply === 'function' ? ocrReply('') : ocrReply);
+        if (helper.foreground !== 'Path of Exile 2') return 'NOT_POE2_FOREGROUND';
+        if (rawOcr === 'OCR_UNAVAILABLE' || rawOcr === 'OCR_TIMEOUT' || rawOcr === 'OCR_ERROR') return rawOcr;
+        const text = typeof rawOcr === 'string' && rawOcr.startsWith('B64:')
+          ? Buffer.from(rawOcr.slice(4), 'base64').toString('utf8')
+          : String(rawOcr || '');
+        const id = arg && /^\d+:\d+$/.test(arg) ? arg : '100:200';
+        const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
+        if (!lines.length) return `CAPTURE_OCR_EMPTY|${id}|1920x1080`;
+        const encoded = Buffer.from(lines.map((l) => (l.includes('\t') ? l : `-\t${l}`)).join('\n'), 'utf8').toString('base64');
+        return `CAPTURE_OCR_OK|${id}|1920x1080|${encoded}`;
+      },
       LIST_BROWSER_WINDOWS_DETAILED: '',
     },
     onInputClosed: (proc) => proc.exit(0),
@@ -143,7 +159,13 @@ function createFakeHelper(clipboard) {
       const reply = helper.replies[cmd];
       setImmediate(async () => {
         const value = await (typeof reply === 'function' ? reply(arg) : reply);
-        if (value !== undefined && !proc.exited) proc.stdout.emit('data', Buffer.from(`OK|${id}|${value}\n`, 'utf8'));
+        if (value !== undefined && !proc.exited) {
+          if (value && typeof value === 'object' && value.ok === false) {
+            proc.stdout.emit('data', Buffer.from(`ERR|${id}|${value.value || 'error'}\n`, 'utf8'));
+          } else {
+            proc.stdout.emit('data', Buffer.from(`OK|${id}|${value}\n`, 'utf8'));
+          }
+        }
       });
     };
     proc.stdin.end = () => setImmediate(() => helper.onInputClosed(proc));

@@ -132,7 +132,7 @@ test('RC19 Ask Both copies and pauses, and remapped Inventory invalidates Price 
       return screen;
     };
     await app.hotkeys.get(action)();
-    assert.equal(app.helper.sent('OCR_FILE').length, 1);
+    assert.equal(app.helper.sent('CAPTURE_PAUSE_OCR').length + app.helper.sent('OCR_FILE').length, 1);
     assert.equal(app.helper.sent('COPY_ITEM').length, 1);
     assert.equal(app.helper.sent('PAUSE').length, action === 'Alt+A' ? 1 : 0);
   }

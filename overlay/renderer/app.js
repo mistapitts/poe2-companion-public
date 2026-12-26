@@ -2643,6 +2643,21 @@ function closeFeedbackReviewModal() {
 }
 
 let activePauseConfirmGen = 0;
+let pendingPauseConfirm = null;
+
+function applyInitialPauseBanner(openGen, fallbackInfo) {
+  activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
+  if (pendingPauseConfirm && activePauseConfirmGen && pendingPauseConfirm.openGen === activePauseConfirmGen) {
+    const buffered = pendingPauseConfirm;
+    pendingPauseConfirm = null;
+    showPauseAnswer(buffered);
+    return;
+  }
+  if (pendingPauseConfirm && activePauseConfirmGen && pendingPauseConfirm.openGen < activePauseConfirmGen) {
+    pendingPauseConfirm = null;
+  }
+  showPauseAnswer(fallbackInfo);
+}
 
 function closeModal(keepInteractive = false, dismissToGame = true) {
   closeFeedbackReviewModal();
@@ -2651,6 +2666,7 @@ function closeModal(keepInteractive = false, dismissToGame = true) {
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
   activePauseConfirmGen = 0;
+  pendingPauseConfirm = null;
   showPauseAnswer(null);
   $('modal-shell').classList.add('hidden');
   stopDictationOnLeave();
@@ -8039,7 +8055,6 @@ async function init() {
     if (screenshotBase64) addAskScreenshotDataUrl(screenshotBase64);
     renderAskChips();
     openModal('ask');
-    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
     if (!safeItemText && copyStatus) {
       const copyErrMsg = describeItemCopyFailure(copyStatus);
       if (copyErrMsg) showToast('Item not captured', copyErrMsg);
@@ -8052,7 +8067,7 @@ async function init() {
         : 'The game window image was unavailable. Focus the game and try again, or use the manual Snip button and review the preview.';
       showToast('Screenshot not captured', detail);
     }
-    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
+    applyInitialPauseBanner(openGen, { gamePaused, inSafeZone, pauseReason });
   });
   api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, openGen, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
@@ -8075,11 +8090,16 @@ async function init() {
         if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
       }
     }
-    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
-    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
+    applyInitialPauseBanner(openGen, { gamePaused, inSafeZone, pauseReason });
   });
   api.onPauseConfirmed?.((data) => {
-    if (!data || !state.modalOpen) return;
+    if (!data) return;
+    if (!state.modalOpen) {
+      if (Number.isInteger(data.openGen) && data.openGen > 0 && (!pendingPauseConfirm || data.openGen >= pendingPauseConfirm.openGen)) {
+        pendingPauseConfirm = data;
+      }
+      return;
+    }
     if (data.openGen && activePauseConfirmGen && data.openGen !== activePauseConfirmGen) return;
     showPauseAnswer(data);
   });
@@ -8169,8 +8189,16 @@ async function init() {
   renderAskChatThread();
   api.onOpenDrawer(({ tab, openGen, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
-    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
-    if (typeof gamePaused === 'boolean' || pauseReason) showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
+    if (typeof gamePaused === 'boolean' || pauseReason) {
+      applyInitialPauseBanner(openGen, { gamePaused, inSafeZone, pauseReason });
+    } else {
+      activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
+      if (pendingPauseConfirm && activePauseConfirmGen && pendingPauseConfirm.openGen === activePauseConfirmGen) {
+        const buffered = pendingPauseConfirm;
+        pendingPauseConfirm = null;
+        showPauseAnswer(buffered);
+      }
+    }
   });
   api.onForceCloseModal?.(() => {
     closeFeedbackReviewModal();

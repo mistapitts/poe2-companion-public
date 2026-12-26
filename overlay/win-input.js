@@ -725,6 +725,23 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return (await this.readImageText(filePath, timeoutMs)).text;
   }
 
+  _recycleWedgedHelper(targetProc) {
+    if (!targetProc || this.proc !== targetProc || this._shuttingDown) return false;
+    if (this.isBorrowingClipboard || this._clipboardAtRisk) return false;
+    this.proc = null;
+    this.usingNativeHelper = false;
+    this.buffer = '';
+    for (const [idStr, entry] of [...this.pending.entries()]) {
+      if (entry.proc === targetProc) {
+        this.pending.delete(idStr);
+        clearTimeout(entry.timer);
+        entry.resolve({ ok: false, value: 'helper-recycled' });
+      }
+    }
+    try { targetProc.kill(); } catch { /* ignore */ }
+    return true;
+  }
+
   /**
    * Single-call in-memory native capture + targeted crop + Windows OCR for Auto-Pause.
    * Eliminates PNG/base64/downscale/temp-file round-trips. Falls back cleanly with
@@ -734,11 +751,19 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (!this.usingNativeHelper || this.stopping) return { ok: false, code: 'NATIVE_SNAPSHOT_UNAVAILABLE' };
     if (this._supportsPauseOcr === false) return { ok: false, code: 'UNSUPPORTED' };
     const arg = isForegroundIdentity(expectedIdentity) ? String(expectedIdentity).trim() : '';
-    const res = await this._send('CAPTURE_PAUSE_OCR', arg, timeoutMs);
+    const sendPromise = this._send('CAPTURE_PAUSE_OCR', arg, timeoutMs);
+    const sentProc = this.proc;
+    const res = await sendPromise;
     if (!res.ok) {
       if (String(res.value || '').trim() === 'unknown') {
         this._supportsPauseOcr = false;
         return { ok: false, code: 'UNSUPPORTED' };
+      }
+      if (String(res.value || '').trim() === 'timeout') {
+        // Recycle a wedged helper (when no clipboard restore is active) so subsequent
+        // foreground checks and overlay hotkeys are never starved behind a stalled capture.
+        this._recycleWedgedHelper(sentProc);
+        return { ok: false, code: 'CAPTURE_TIMEOUT' };
       }
       return { ok: false, code: 'NATIVE_OCR_UNAVAILABLE' };
     }
