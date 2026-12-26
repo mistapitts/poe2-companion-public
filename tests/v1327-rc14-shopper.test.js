@@ -177,7 +177,7 @@ test('RC14 P2 the items of one option together never cost more than the budget, 
   const { net: net2, call: call2 } = await startHub(t, WITH_AI);
   net2.ninja = () => json(ninjaPage({ divine: 7.25 }));
   net2.ai = () => aiPlan({ B: { title: 'Bundle', items: wants(30, 'exalted') } });
-  await call2('/api/build/advise', { build: BUILD, budget: '5 div', league: 'A league with cheap Divines' });
+  await call2('/api/build/advise', { build: BUILD, budget: '5 div', league: LEAGUE });
   const exalted = net2.caps().reduce((sum, cap) => sum + cap.max * (cap.option === 'divine' ? 7.25 : 1), 0);
   assert.ok(exalted <= 5 * 7.25 && exalted >= 28, `The three caps add up to ${exalted} ex of 36.25`);
   assert.match(net2.log.find((entry) => entry.kind === 'ai').body.messages.at(-1).content, /Divine ≈ 7\.25 ex/);
