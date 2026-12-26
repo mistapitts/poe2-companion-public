@@ -5,7 +5,7 @@
       "version": "1.3.35",
       "date": "2026-12-26",
       "changes": [
-        "Opening the overlay during combat now feels noticeably snappier while keeping the full pre-pause safety check intact: the Windows helper reads targeted pause-menu and side-panel regions directly in memory without temporary files, and the overlay opens right after the post-pause snapshot while confirming the Game Paused banner in the background.",
+        "Opening the overlay during combat now feels noticeably snappier while keeping the same 1-frame pre-pause safety check: the Windows helper reads targeted pause-menu and side-panel regions directly in memory without temporary files.",
         "Added resolution-independent crop regions for standard, high-resolution, and ultrawide monitors (1080p, 1440p, 4K, 21:9, and 32:9), plus lightweight focus-handoff diagnostic entries to help investigate rare window-focus glitches.",
         "Build Coach skill queries now handle combined trigger labels like \"Cast on Critical -> Comet, Arc\" and \"(group 2)\" suffixes cleanly, and never attach an enabled skill's DPS to a disabled gem in the same socket group.",
         "Offline Clan Relic \"How\" questions now reliably return the Act 2 drop locations and Medallion Altar guidance while keeping reward and stat questions intact.",
