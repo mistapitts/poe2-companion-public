@@ -428,15 +428,19 @@ test('v1.3.37 RC3 regressions: Sanctification Divine Orb + Widowhail, comma gene
   }).join('\n');
   assert.doesNotMatch(dedupLines, /Active Multi-Source Stacks/);
 
-  // Opus P3-1 (RC4): Divine Orb + "normal reroll" does not trigger false Sanctification warning
-  assert.doesNotMatch(
+  // Opus P3-1 (RC4 + RC5): Divine Orb non-item "normal" phrases stay quiet; real "normal bow" still warns
+  for (const okLine of [
+    'The Omen of Sanctification applies to your next Divine Orb on a Rare item and replaces the normal reroll.',
+    'The Omen of Sanctification applies to your next Divine Orb and changes the normal outcome.',
+    'The Omen of Sanctification applies to your next Divine Orb instead of a normal Divine Orb.',
+  ]) {
+    assert.doesNotMatch(guardAnswer({ summary: okLine, answer: okLine }, 'What does Omen of Sanctification do?', '').summary, /Do not use the Omen/, okLine);
+  }
+  assert.match(
     guardAnswer(
-      {
-        summary: 'The Omen of Sanctification applies to your next Divine Orb on a Rare item and replaces the normal reroll.',
-        answer: 'The Omen of Sanctification applies to your next Divine Orb on a Rare item and replaces the normal reroll.',
-      },
-      'What does Omen of Sanctification do?',
-      '',
+      { summary: 'The Omen of Sanctification applies to your next Divine Orb on a normal bow.', answer: 'The Omen of Sanctification applies to your next Divine Orb on a normal bow.' },
+      'Can I use Omen of Sanctification on a normal bow?',
+      'Rarity: Normal\nCrude Bow',
     ).summary,
     /Do not use the Omen/,
   );

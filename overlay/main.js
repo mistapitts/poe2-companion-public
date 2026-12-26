@@ -2161,7 +2161,7 @@ async function initializeAcceptedServices(cfg) {
     if (logWatcher.guideSession && (!cfg.guideSession || cfg.guideLogPending)) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial, ...(batch && { batch }), inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
-      hasAreaCode: Boolean(logWatcher.currentAreaId), visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
+      ...(logWatcher.currentAreaId ? { hasAreaCode: true } : {}), visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
   });
   logWatcher.on('game-language', ({ english }) => {
     const title = 'Path of Exile 2 Is Not Set to English';
@@ -2371,7 +2371,7 @@ function registerAcceptedRuntimeIpc() {
     sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
       sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId),
-        hasAreaCode: Boolean(logWatcher.currentAreaId), visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
+        ...(logWatcher.currentAreaId ? { hasAreaCode: true } : {}), visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));

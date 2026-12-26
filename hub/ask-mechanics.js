@@ -147,17 +147,18 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const differentOmen = /\bOmen of (?!Sanctification\b)[\w-]+/i;
   const stripExclusions = text => String(text || '')
     .split(/,\s*(?:not|never|except(?:\s+for)?|excluding)\b|\band\s+(?:cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t)\s+(?:be\s+used|work|apply)\b|\b(?:except(?:\s+for)?|excluding|rather\s+than|instead\s+of|but\s+(?:not|never|cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t))\b/i, 1)[0];
+  const safeRarityCollocation = /\b(?:normal\s+(?:crafting|currency|hits?|attacks?|damage|mode|play|maps?|mobs?|monsters?|speed|version|rolls?|rerolls?|outcomes?|divine\s+orbs?|stats?|setup|use|way|method|route|path|boss(?:es)?|packs?|clear|tier|difficulty)|magic\s+(?:find|damage))\b/gi;
   const recommendsOmen = sentence => {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
     if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:also\s+|still\s+|will\s+)?(?:works?|appl(?:y|ies)|can be used)\s+(?:on|to)\b/i.test(line)) {
       if (/\b(?:appl(?:y|ies)\s+to)\s+(?:(?:your|the|a|an)\s+){0,2}(?:next\s+)?(?:divine|exalted|chaos|regal|alchemy|vaals?|orb|currency)\b/i.test(line) &&
-          !/\b(?:widowhail|uniques?|magic|normal\s+(?:item|items|gear|weapon|weapons|armour|armor|ring|amulet|belt|quiver|flask|jewel|base|bases))\b/i.test(stripExclusions(line))) return null;
+          !/\b(?:widowhail|uniques?|magic|normal)\b/i.test(stripExclusions(line).replace(safeRarityCollocation, ' '))) return null;
       return { hit: true, text: line };
     }
     if (/^(?:yes[:, ]+)?(?:(?:this|the)\s+omen|(?:it|this|that))\s+(?:also\s+|still\s+|will\s+)?(?:works?|appl(?:y|ies)|can be used)\s+(?:on|to)\b/i.test(line) &&
         (sanctification.test(q) || sanctification.test(advice)) && !differentOmen.test(line)) {
       if (/\b(?:appl(?:y|ies)\s+to)\s+(?:(?:your|the|a|an)\s+){0,2}(?:next\s+)?(?:divine|exalted|chaos|regal|alchemy|vaals?|orb|currency)\b/i.test(line) &&
-          !/\b(?:widowhail|uniques?|magic|normal\s+(?:item|items|gear|weapon|weapons|armour|armor|ring|amulet|belt|quiver|flask|jewel|base|bases))\b/i.test(stripExclusions(line))) return null;
+          !/\b(?:widowhail|uniques?|magic|normal)\b/i.test(stripExclusions(line).replace(safeRarityCollocation, ' '))) return null;
       return { hit: true, text: line };
     }
     const butClause = /(?:,?\s*\bbut\b|\bhowever\b)([^.!?]{0,160})/i.exec(line);
@@ -204,7 +205,6 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const specificIneligible = otherRarity.test(q) || /\bwidowhail\b/i.test(q + ' ' + plainAdvice);
   const rareOnly = /\b(?:(?:only\s+)?(?:on|to) (?:a |an |the |your |any |both |only )?(?:(?:corrupted|sanctified|crafted|eligible|good|decent|high[- ]ilvl|finished)\s+)*(?:rares?|rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?)(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?)\b/i;
   const conditionalOnRare = !specificIneligible && (!explicit || explicit === 'rare') && rareOnly.test(plainAdvice);
-  const safeRarityCollocation = /\b(?:normal\s+(?:crafting|currency|hits?|attacks?|damage|mode|play|maps?|mobs?|monsters?|speed|version|rolls?|stats?|setup|use|way|method|route|path|boss(?:es)?|packs?|clear|tier|difficulty)|magic\s+(?:find|damage))\b/gi;
   let recommendsWrongBase = false;
   let missingRareCheck = false;
   for (const sentence of sentences) {
