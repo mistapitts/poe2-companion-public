@@ -42,6 +42,29 @@ const MAX_FRAME_BYTES = 5 * 1024 * 1024;
 const MAX_QUICK_EXITS = 3;
 const QUICK_EXIT_MS = 60 * 1000;
 
+function isForegroundIdentity(value) {
+  return /^\d+:\d+$/.test(String(value || '').trim());
+}
+
+function parseOcrLineDetails(encoded) {
+  const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+  if (decoded.length > 20000) return null;
+  const lines = decoded.split('\n').map(line => {
+    const tab = line.indexOf('\t');
+    if (tab === -1) return null;
+    const text = line.slice(tab + 1).trim();
+    const coordinates = line.slice(0, tab);
+    if (!text) return null;
+    if (coordinates === '-') return { text, bounds: null };
+    if (!/^\d{1,4},\d{1,4},\d{1,4},\d{1,4}$/.test(coordinates)) return null;
+    const [x, y, width, height] = coordinates.split(',').map(Number);
+    if (!width || !height || x + width > 7680 || y + height > 4320) return null;
+    return { text, bounds: { x, y, width, height } };
+  });
+  if (!lines.length || lines.length > 180 || lines.some(line => !line)) return null;
+  return { text: lines.map(line => line.text).join('\n'), lines };
+}
+
 /**
  * Lightweight persistent Windows helper bridge for native window inspection,
  * offline WinRT OCR pause-screen detection, trade popup management, and
@@ -700,6 +723,68 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   async ocrImageFile(filePath, timeoutMs = 1050) {
     return (await this.readImageText(filePath, timeoutMs)).text;
+  }
+
+  /**
+   * Single-call in-memory native capture + targeted crop + Windows OCR for Auto-Pause.
+   * Eliminates PNG/base64/downscale/temp-file round-trips. Falls back cleanly with
+   * `{ ok: false, code: 'UNSUPPORTED' }` when running against an older helper binary.
+   */
+  async captureAndOcrPauseScreen(expectedIdentity = null, timeoutMs = 1200) {
+    if (!this.usingNativeHelper || this.stopping) return { ok: false, code: 'NATIVE_SNAPSHOT_UNAVAILABLE' };
+    if (this._supportsPauseOcr === false) return { ok: false, code: 'UNSUPPORTED' };
+    const arg = isForegroundIdentity(expectedIdentity) ? String(expectedIdentity).trim() : '';
+    const res = await this._send('CAPTURE_PAUSE_OCR', arg, timeoutMs);
+    if (!res.ok) {
+      if (String(res.value || '').trim() === 'unknown') {
+        this._supportsPauseOcr = false;
+        return { ok: false, code: 'UNSUPPORTED' };
+      }
+      return { ok: false, code: 'NATIVE_OCR_UNAVAILABLE' };
+    }
+    const raw = String(res.value || '').trim();
+    if (raw === 'NOT_POE2_FOREGROUND') return { ok: false, code: 'NOT_POE2_FOREGROUND' };
+    if (raw === 'OCR_UNAVAILABLE' || raw === 'OCR_TIMEOUT' || raw === 'OCR_ERROR' || raw === 'CAPTURE_UNAVAILABLE') {
+      return { ok: false, code: raw };
+    }
+    const parts = raw.split('|');
+    if (parts[0] === 'CAPTURE_OCR_EMPTY' && parts.length === 3) {
+      const id = parts[1];
+      const dim = /^(\d{2,4})x(\d{2,4})$/.exec(parts[2]);
+      if (!isForegroundIdentity(id) || !dim) return { ok: false, code: 'INVALID_RESPONSE' };
+      return { ok: true, foregroundIdentity: id, imageSize: { width: Number(dim[1]), height: Number(dim[2]) }, ocr: null, inMemory: true };
+    }
+    if (parts[0] === 'CAPTURE_OCR_OK' && parts.length === 4) {
+      const id = parts[1];
+      const dim = /^(\d{2,4})x(\d{2,4})$/.exec(parts[2]);
+      if (!isForegroundIdentity(id) || !dim || !parts[3]) return { ok: false, code: 'INVALID_RESPONSE' };
+      const parsed = parseOcrLineDetails(parts[3]);
+      if (!parsed) return { ok: false, code: 'INVALID_RESPONSE' };
+      return { ok: true, foregroundIdentity: id, imageSize: { width: Number(dim[1]), height: Number(dim[2]) }, ocr: parsed, inMemory: true };
+    }
+    return { ok: false, code: 'INVALID_RESPONSE' };
+  }
+
+  /**
+   * Read-only diagnostic helper query: current foreground HWND/PID and whether the
+   * overlay window carries WS_EX_NOACTIVATE. Returns null if unsupported by older helper.
+   */
+  async getFocusHandoffState(overlayHwndDecimal = '', timeoutMs = 250) {
+    if (!this.usingNativeHelper || this.stopping) return null;
+    if (this._supportsFocusState === false) return null;
+    const clean = /^\d{1,20}$/.test(String(overlayHwndDecimal || '')) ? String(overlayHwndDecimal) : '';
+    const res = await this._send('FOCUS_HANDOFF_STATE', clean, timeoutMs);
+    if (!res.ok) {
+      if (String(res.value || '').trim() === 'unknown') this._supportsFocusState = false;
+      return null;
+    }
+    const match = /^([0-9a-fA-F]{1,16}):(\d+)\|([01\-])$/.exec(String(res.value || '').trim());
+    if (!match) return null;
+    return {
+      foregroundHwnd: '0x' + match[1].toLowerCase(),
+      foregroundPid: Number(match[2]),
+      wsExNoActivate: match[3] === '-' ? null : match[3] === '1',
+    };
   }
 
   /**

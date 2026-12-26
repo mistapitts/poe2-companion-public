@@ -541,11 +541,11 @@ class KnowledgeBase {
     const isHowPlaceRelic = /^how\b/i.test(effectiveQuery) &&
       !/^how\s+much\b/i.test(effectiveQuery) &&
       !/\b(?:if\s+i\s+use|rewards?)\b/i.test(effectiveQuery) &&
-      /\b(?:place|put|hand\s+in|turn\s+in|deliver|bring|insert|socket)\b/i.test(effectiveQuery);
+      /\b(?:place|put|hand\s+in|turn\s+in|deliver|bring|insert|socket|use)\b/i.test(effectiveQuery);
     const isHowFindRelic = /^how\b/i.test(effectiveQuery) &&
       !/^how\s+much\b/i.test(effectiveQuery) &&
       !/\b(?:rewards?)\b/i.test(effectiveQuery) &&
-      /\b(?:find|get|obtain|farm|pick\s*up|loot)\s+(?:the\s+)?(?:sun|kabala)\b/i.test(effectiveQuery);
+      /\b(?:find|get|obtain|farm|pick\s*up|loot|locate)\b(?:\s+(?:both|either|each|all|the|a|an|my|your|act\s+2|two|2|sun|kabala|and|or|&|,)){1,8}\s+(?:sun|kabala)\b/i.test(effectiveQuery);
     if ((/^where\b/i.test(effectiveQuery) || isHowPlaceRelic || isHowFindRelic) &&
         /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) &&
         !/\b(?:not|except|instead|beat|kill|fight|defeat|survive|delete|sell|trade|price|cost|worth)\b/i.test(effectiveQuery)) {

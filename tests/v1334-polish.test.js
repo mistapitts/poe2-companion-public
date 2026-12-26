@@ -523,20 +523,21 @@ test('Generated AGENT_INSTRUCTIONS.md includes Don\'t Enable Every Search Tool g
 });
 
 // --- 8. Version bump sync across all 5 files ---
-test('All version references are synced to 1.3.34', () => {
+test('All version references stay synced and include 1.3.34', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'overlay/renderer/index.html'), 'utf8');
   const changelog = JSON.parse(fs.readFileSync(path.join(ROOT, 'hub/changelog.json'), 'utf8'));
+  const escVer = pkg.version.replace(/\./g, '\\.');
 
-  assert.equal(pkg.version, '1.3.34');
-  assert.equal(lock.version, '1.3.34');
-  assert.equal(lock.packages[''].version, '1.3.34');
-  assert.match(notices, /PoE2 Companion Public Edition 1\.3\.34/);
-  assert.match(html, /PoE2 Companion v1\.3\.34/);
-  assert.equal(changelog.latestVersion, '1.3.34');
-  assert.equal(changelog.releases[0].version, '1.3.34');
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.match(notices, new RegExp(`PoE2 Companion Public Edition ${escVer}`));
+  assert.match(html, new RegExp(`PoE2 Companion v${escVer}`));
+  assert.equal(changelog.latestVersion, pkg.version);
+  assert.equal(changelog.releases[0].version, pkg.version);
+  assert.ok(changelog.releases.some((r) => r.version === '1.3.34'));
 });
 
 // --- RC2 Regression Tests (Fixes 1–6) ---

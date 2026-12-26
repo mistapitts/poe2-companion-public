@@ -83,9 +83,11 @@ function affectedSkills(lookups, memory, build) {
   })() : [];
   const normalizeMustKeepPart = value => plain(value)
     .replace(/[’‘]/g, "'")
-    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep|keep|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
+    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
-    .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|single[- ]target|defense|defence|sustain|survival|utility|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
+    .replace(/^coc\s*-\s*/i, '')
+    .replace(/'s\b.*$/i, '')
+    .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')
     .replace(/\s+/g, ' ')
@@ -93,11 +95,12 @@ function affectedSkills(lookups, memory, build) {
   const choices = [...activeMustKeepLines, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string');
   for (const choice of choices) {
     const cleanedChoice = choice.replace(/[’‘]/g, "'").replace(/\([^)]{0,120}\)/g, ' ');
-    const text = key(cleanedChoice);
+    const text = key(cleanedChoice).replace(/\bcoc\s*-\s*/g, 'coc ');
     for (const [name] of skills) {
       if (new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`, 'i').test(text)) hard.add(name);
     }
     for (const part of cleanedChoice.split(/[;,&+/]|\band\b|\bor\b/gi)) {
+      if (/^coc\s*-\s*/i.test(plain(part))) { add('Cast on Critical'); hard.add('cast on critical'); }
       const name = normalizeMustKeepPart(part);
       if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }
     }

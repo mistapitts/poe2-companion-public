@@ -52,30 +52,42 @@ function skillTarget(build, question, requested) {
   const text = norm(question);
   const stat = '(?:dps|damage(?: per second)?|average hit|(?:cast|attack) speed|reserved spirit|crit(?:ical)?(?: (?:hit|strike))? (?:chance|damage|multiplier))';
   const modifier = '(?:(?:current|main|saved|total|overall|combined|single[- ]target|unbuffed|average(?!\\s+hit\\b)|max(?:imum)?|full|base|raw|effective)\\s+)*';
-  const leadContext = '(?:(?:right now|currently|at the moment|overall|total|combined|in\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|for\\s+(?:mapping|clearing|boss(?:es|ing)?|(?:a|the)\\s+(?:pinnacle\\s+|map\\s+)?boss)|(?:on|against|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?)\\s+)*';
+  const leadContext = '(?:(?:right now|currently|at the moment|overall|total|combined|in\\s+a\\s+party|solo|alone|in\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|(?:while|when)?\\s*(?:clearing|running)\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|for\\s+(?:mapping|clearing|boss(?:es|ing)?|(?:a|the)\\s+(?:pinnacle\\s+|map\\s+)?boss)|(?:on|against|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?)\\s+)*';
   const nameAfter = '(?:does(?:\\s+my)?|' + leadContext + '(?:(?:(?:do i (?:deal|do|have|get|hit|reach|output|put out)|am i (?:dealing|doing|hitting|getting))\\s+' + leadContext + ')?(?:(?:(?:when|while)\\s+)(?:i\\s+(?:use|cast|run|play|attack with)|(?:using|casting|channeling|triggering|running|playing|attacking with))|if\\s+i\\s+(?:use|cast|run|play|attack with)|(?:using|casting|channeling|triggering|running|playing|attacking with)|(?:when|while)|for|of|with|on|from)(?:\\s+my)?))';
   // Recognized non-skill trailing context allowed after a skill name without punctuation.
-  const suffixUnit = '(?:do|is active|in (?:maps|endgame|(?:tier |t)?\\d+\\s*maps?)|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|on (?:this|my) (?:character|build)|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
+  const suffixUnit = '(?:do|is active|in a party|solo|alone|in (?:maps|endgame|(?:tier |t)?\\d+\\s*maps?)|(?:(?:while|when)\\s+)?(?:clearing|running)\\s+(?:(?:tier |t)?\\d+\\s*)?maps?|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|on (?:this|my) (?:character|build)|(?:on|with|in|from|using|when\\s+i(?:\'m|\\s+am)\\s+using|when\\s+i\\s+use)\\s+(?:(?:my|the)\\s+)?weapon\\s+set\\s+[123]|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
   const suffix = '(?:\\s+' + suffixUnit + ')*';
   const end = suffix + '\\s*(?=[?!.,;:]|$)';
+  const equipmentSet =
+    text.match(/\b(?:with|on|in|from|using|when\s+i(?:'m|\s+am)\s+using|when\s+i\s+use)\s+(?:(?:my|the)\s+)?weapon\s+set\s+([123])\b/i) ||
+    text.match(/\bweapon\s+set\s+([123])\s+(?:dps|damage|average\s+hit|cast\s+speed|attack\s+speed)\b/i);
+  const requestedSet = equipmentSet ? Number(equipmentSet[1]) : undefined;
   for (const name of [...known.keys()].sort((a, b) => b.length - a.length)) {
     const token = escape(name);
     const measured = new RegExp("(?:^|\\bmy\\s+|\\bfor\\s+|\\bwith\\s+)" + modifier + token + "(?:'s)?\\s+" + stat +
       '\\b|\\b' + stat + '\\s+' + nameAfter + '\\s+' + modifier + token + end, 'i');
     const altered = new RegExp('\\bwhat if i\\s+(?:add|remove|swap|replace|support)\\b[^?]{0,100}\\b(?:to|from|on|in|with)\\s+my\\s+' + modifier + token + end, 'i');
     if (measured.test(text) || altered.test(text)) {
-      return { explicit: true, name: known.get(name).enabled ? known.get(name).value : undefined };
+      return { explicit: true, name: known.get(name).enabled ? known.get(name).value : undefined, ...(requestedSet ? { requestedSet } : {}) };
     }
+  }
+  // A named pair is not permission to substitute a single default skill.
+  const joined = new RegExp('\\b' + stat + '\\s+(?:from|with|of)\\s+([^?!.;,]{1,150}?\\s+and\\s+[^?!.;,]{1,75}?)' + end, 'iu').exec(text);
+  const pair = joined?.[1].split(/\s+and\s+/i).map(name => norm(name.replace(/^(?:my|the)\s+/i, '')));
+  if (pair?.length >= 2 && pair.length <= 4 && pair.some(name => known.has(name))) {
+    if (!pair.every(name => known.get(name)?.enabled)) return { explicit: true };
+    return { explicit: true, names: [...new Set(pair.map(name => known.get(name).value))], ...(requestedSet ? { requestedSet } : {}) };
   }
   const plainName = "([\\p{L}\\d][\\p{L}\\d'’ -]{0,64}?)";
   const before = new RegExp("\\bmy\\s+" + modifier + plainName + "(?:'s)?\\s+" + stat + "\\b", "iu").exec(text);
   const after = new RegExp("\\b" + stat + "\\s+" + nameAfter + "\\s+" + modifier + plainName + end, "iu").exec(text);
   const alteration = new RegExp("\\bwhat if i\\s+(?:add|remove|swap|replace|support)\\b[^?]{0,100}\\b(?:to|from|on|in|with)\\s+my\\s+" +
     modifier + plainName + "\\s*(?=[?!.]|$)", "iu").exec(text);
-  const generic = /^(?:(?:(?:my|this|that|the|a|an|all|fully|completely|equipped|current|main|saved|total|overall|combined|entire|unbuffed|buffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s+)*(?:gear|setup|character|build|skill|(?:all )?skills|all sources|sources?|passive tree|tree|passives?|weapon|staff|wand|bow|crossbow|spear|mace|quarterstaff|everything|buffed|unbuffed|moving|standing still|stationary|playing|mapping|clearing|bossing|maps?|solo|alone|in a party|party|co-?op|delve|breach|ritual|expedition|simulacrum|sanctum|trials?|pinnacle|campaign|endgame|acts?|(?:tier |t)?\d+\s*maps?|boss(?:es|ing)?|(?:pinnacle |map )?boss(?:es)?|flasks?|charges?|auras?|curses?|enemies|monsters|(?:fire|cold|lightning|physical|chaos|elemental|minion|melee|ranged|spell|attack|cast)|average hit|dps|crit)|(?:(?:my|this|equipped|current|main|saved|total|overall|combined|entire|unbuffed|buffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s*)+)(?:'s)?$/i;
+  const generic = /^(?:(?:(?:my|this|that|the|a|an|all|fully|completely|equipped|current|main|saved|total|overall|combined|entire|unbuffed|buffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s+)*(?:gear|setup|character|build|skill|(?:all )?skills|all sources|sources?|passive tree|tree|passives?|weapon\s+set\s+[123]|weapon|staff|wand|bow|crossbow|spear|mace|quarterstaff|everything|buffed|unbuffed|moving|standing still|stationary|playing|mapping|clearing|bossing|maps?|solo|alone|in a party|party|co-?op|delve|breach|ritual|expedition|simulacrum|sanctum|trials?|pinnacle|campaign|endgame|acts?|(?:tier |t)?\d+\s*maps?|boss(?:es|ing)?|(?:pinnacle |map )?boss(?:es)?|flasks?|charges?|auras?|curses?|enemies|monsters|(?:fire|cold|lightning|physical|chaos|elemental|minion|melee|ranged|spell|attack|cast)|average hit|dps|crit)|(?:(?:my|this|equipped|current|main|saved|total|overall|combined|entire|unbuffed|buffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s*)+)(?:'s)?$/i;
   const multiStat = /^(?:(?:max(?:imum)? |total )?(?:life|mana|spirit|armou?r|evasion|energy shield|dps|damage|average hit|(?:fire|cold|lightning|chaos) resistance)\s+and\s*)+$/i;
   const guesses = [after?.[1], alteration?.[1], before?.[1]].filter(Boolean).map(norm);
   if (guesses.some(guess => !generic.test(guess) && !multiStat.test(guess))) return { explicit: true };
+  if (requestedSet) return { explicit: false, requestedSet };
   const wanted = norm(requested);
   return wanted ? { explicit: true, name: known.get(wanted)?.enabled ? known.get(wanted).value : undefined } : { explicit: false };
 }

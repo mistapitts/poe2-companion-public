@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   onPobImported: (cb) => ipcRenderer.on('overlay:pob-imported', (_e, data) => cb(data)),
   onPobInstallProgress: (cb) => ipcRenderer.on('overlay:pob-install-progress', (_e, data) => cb(data)),
   onOpenPriceCheck: (cb) => ipcRenderer.on('overlay:open-price-check', (_e, data) => cb(data)),
+  onPauseConfirmed: (cb) => ipcRenderer.on('overlay:pause-confirmed', (_e, data) => cb(data)),
   onOpenDrawer: (cb) => ipcRenderer.on('overlay:open-drawer', (_e, data) => cb(data)),
   onOpenTutorial: (cb) => ipcRenderer.on('overlay:open-tutorial', () => cb()),
   onToggleConnectedZones: (cb) => ipcRenderer.on('overlay:toggle-connected-zones', () => cb()),

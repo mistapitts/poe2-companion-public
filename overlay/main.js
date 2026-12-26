@@ -51,6 +51,7 @@ const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
   findOpenGamePanel,
+  computeAutoPauseCropRects,
 } = require('./pause-guard');
 const {
   ASK_HOTKEY_DEFAULTS,
@@ -136,13 +137,57 @@ function dispatchToRenderer(channel, payload) {
   mainWindow.webContents.send(channel, payload);
 }
 
+let overlayOpenGen = 0;
+function nextOverlayOpenGen() {
+  overlayOpenGen += 1;
+  return overlayOpenGen;
+}
+
+function getOverlayHwndDecimal() {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed() || typeof mainWindow.getNativeWindowHandle !== 'function') return '';
+    const buf = mainWindow.getNativeWindowHandle();
+    if (!Buffer.isBuffer(buf) || (buf.length !== 8 && buf.length !== 4)) return '';
+    return buf.length === 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+  } catch {
+    return '';
+  }
+}
+
+function recordFocusBreadcrumb(event, extra = {}) {
+  try {
+    if (!diagLog) return;
+    const base = {
+      modalOpen: Boolean(modalOrEditInteractive),
+      returnFocus: Boolean(returnFocusToPoe2OnClose),
+      focusable: Boolean(mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.isFocusable === 'function' ? mainWindow.isFocusable() : false),
+      ...extra,
+    };
+    if (typeof winInput?.getFocusHandoffState === 'function' && winInput.isUsingNativeHelper?.()) {
+      const oh = getOverlayHwndDecimal();
+      winInput.getFocusHandoffState(oh, 250).then((hw) => {
+        diagLog?.record('focus', event, hw ? { ...base, fgHwnd: hw.foregroundHwnd, fgPid: hw.foregroundPid, wsExNoActivate: hw.wsExNoActivate } : base);
+      }).catch(() => {
+        diagLog?.record('focus', event, base);
+      });
+    } else {
+      diagLog.record('focus', event, base);
+    }
+  } catch {
+    // diagnostics never interrupt overlay focus handoff
+  }
+}
+
 function hideOverlayCompletely() {
+  overlayOpenGen += 1;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
+    const wasVisible = mainWindow.isVisible();
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     mainWindow.setFocusable(false);
     mainWindow.setAlwaysOnTop(false);
-    if (mainWindow.isVisible()) mainWindow.hide();
+    if (wasVisible) mainWindow.hide();
+    if (wasVisible) recordFocusBreadcrumb('focus:overlay-hide');
   } catch {
     // ignore
   }
@@ -742,6 +787,9 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
     mainWindow.setIgnoreMouseEvents(false);
     mainWindow.show();
     mainWindow.focus();
+    recordFocusBreadcrumb('focus:overlay-show', {
+      observedOverlayFocus: typeof mainWindow.isFocused === 'function' ? Boolean(mainWindow.isFocused()) : true,
+    });
   } else {
     const wasExternalSnip = externalSnipActive;
     externalTradeHandoff = false;
@@ -753,6 +801,7 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
     trayOpenedOutsideGame = false;
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
+    overlayOpenGen += 1;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     if (shouldRefocusPoe2) {
       const current = () => opGen === focusCheckGen && !modalOrEditInteractive && mainWindow && !mainWindow.isDestroyed();
@@ -782,6 +831,7 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
             mainWindow.setAlwaysOnTop(true, 'screen-saver');
             mainWindow.showInactive();
           } else hideOverlayCompletely();
+          recordFocusBreadcrumb('focus:return-to-game', { focusedPoe2: focused });
         }, 60);
       });
       return;
@@ -812,6 +862,15 @@ function setHoverPassthrough(allowClick) {
   }
 }
 
+function classifyPauseOcrResult(ocrResult, { pressesEscape = true } = {}) {
+  const ocrText = ocrResult === null ? null : (typeof ocrResult === 'string' ? ocrResult : (typeof ocrResult?.text === 'string' ? ocrResult.text : ''));
+  if (ocrText === null || !String(ocrText).trim()) return 'unknown';
+  const pausedInfo = detectPoe2PausedFromOcrText(ocrResult);
+  if (pausedInfo.paused) return true;
+  if (pausedInfo.uncertain) return 'unknown';
+  return pressesEscape && findOpenGamePanel(ocrText) ? 'panel-open' : false;
+}
+
 /** true, false, 'panel-open' if Escape would only close an open game panel, or 'unknown'. */
 async function isPoe2ScreenAlreadyPaused(capturedFrame, { pressesEscape = true } = {}) {
   if (process.platform !== 'win32') return false;
@@ -836,11 +895,7 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame, { pressesEscape = true }
     fs.writeFileSync(tmpPath, croppedPng);
 
     const ocrText = await winInput.ocrImageFile(tmpPath, 1050);
-    if (ocrText === null || !String(ocrText).trim()) return 'unknown';
-    const pausedInfo = detectPoe2PausedFromOcrText(ocrText);
-    if (pausedInfo.paused) return true;
-    if (pausedInfo.uncertain) return 'unknown';
-    return pressesEscape && findOpenGamePanel(ocrText) ? 'panel-open' : false;
+    return classifyPauseOcrResult(ocrText, { pressesEscape });
   } catch {
     return 'unknown';
   } finally {
@@ -866,7 +921,7 @@ async function isInSafeZoneNow() {
   return Boolean(isUpToDate) && isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId);
 }
 
-async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCapturedAt = 0, expectedIdentity } = {}) {
+async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCapturedAt = 0, expectedIdentity, asyncPostPause = false, openGen = null, onPostPauseConfirmed = null } = {}) {
   if (maybePausePoe2BeforeOpening._inFlight) {
     return maybePausePoe2BeforeOpening._inFlight;
   }
@@ -899,11 +954,27 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCa
     // Avoid an undisclosed initial screenshot even for local-only pause OCR.
     // A screen hotkey already provides its single explicitly authorized frame.
     if (capturedFrame === undefined && !cfg.jitSeen?.screenCapture) return { paused: false, inSafeZone, reason: 'needs-screenshot-consent' };
-    const frame = capturedFrame === undefined ? await captureGameFrame(identity)
-      : { dataUrl: capturedFrame, menuVersion, capturedAt: frameCapturedAt };
-    const frameForPause = frame.dataUrl;
     const pressesEscape = String(cfg.pauseKey || 'esc').toLowerCase() !== 'p';
-    const pauseState = await isPoe2ScreenAlreadyPaused(frameForPause, { pressesEscape });
+    let frame = capturedFrame === undefined ? null : { dataUrl: capturedFrame, menuVersion, capturedAt: frameCapturedAt };
+    let pauseState = null;
+    if (capturedFrame === undefined && typeof winInput.captureAndOcrPauseScreen === 'function') {
+      const preMenuVersion = await winInput.menuVersion(detectInventoryKey());
+      const preCapturedAt = Date.now();
+      const direct = await winInput.captureAndOcrPauseScreen(identity).catch(() => null);
+      if (direct?.code === 'NOT_POE2_FOREGROUND') {
+        return { paused: false, inSafeZone, reason: 'not-focused' };
+      }
+      if (direct?.ok && direct.foregroundIdentity === identity) {
+        frame = { dataUrl: null, menuVersion: preMenuVersion, capturedAt: preCapturedAt };
+        pauseState = classifyPauseOcrResult(direct.ocr, { pressesEscape });
+      } else if (direct && direct.code !== 'UNSUPPORTED') {
+        return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
+      }
+    }
+    if (pauseState === null) {
+      if (!frame) frame = await captureGameFrame(identity);
+      pauseState = await isPoe2ScreenAlreadyPaused(frame.dataUrl, { pressesEscape });
+    }
     if (!frame.menuVersion || frame.menuVersion !== await winInput.menuVersion(detectInventoryKey()) || Date.now() - frame.capturedAt > 3000) {
       return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
     }
@@ -925,6 +996,27 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCa
     if (res?.ok && res.value === 'dispatched') {
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
       overlayPausedGame = 'maybe';
+      if (asyncPostPause && typeof onPostPauseConfirmed === 'function') {
+        const myOpenGen = Number.isInteger(openGen) && openGen > 0 ? openGen : nextOverlayOpenGen();
+        if (await winInput.getForegroundPoe2Identity() === identity) {
+          // Capture the post-pause snapshot BEFORE painting so the overlay never obscures "GAME PAUSED",
+          // then open immediately and confirm the paused badge asynchronously.
+          const postCap = await winInput.captureForegroundPoe2Frame(identity).catch(() => null);
+          if (postCap?.ok && postCap.dataUrl && (!postCap.foregroundIdentity || postCap.foregroundIdentity === identity)) {
+            Promise.resolve()
+              .then(() => isPoe2ScreenAlreadyPaused(postCap.dataUrl, { pressesEscape }))
+              .then((postPaused) => {
+                if (myOpenGen !== overlayOpenGen || overlayPausedGame !== 'maybe') return;
+                if (postPaused === true) {
+                  overlayPausedGame = true;
+                  onPostPauseConfirmed({ paused: true, inSafeZone, reason: 'confirmed-paused', openGen: myOpenGen });
+                }
+              })
+              .catch(() => { /* leave safe unconfirmed banner intact */ });
+          }
+        }
+        return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed', openGen: myOpenGen };
+      }
       return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
     }
     if (!definiteNoDispatch) {
@@ -976,9 +1068,16 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
       ? await captureItemFromCursor('price', identity, triggerKey)
       : { text: '', status: 'skipped' };
     if (request !== newestOpenRequest) return;
+    const myOpenGen = nextOverlayOpenGen();
+    const onPostPauseConfirmed = (info) => dispatchToRenderer('overlay:pause-confirmed', {
+      openGen: info.openGen,
+      gamePaused: info.paused,
+      inSafeZone: info.inSafeZone,
+      pauseReason: info.reason,
+    });
     const pauseInfo = captureError && identity
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone, logWatcher?.currentAreaId), reason: 'capture-unavailable' }
-      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt: frame?.capturedAt || frameCapturedAt, menuVersion: frame?.menuVersion, expectedIdentity: frame?.identity || identity });
+      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt: frame?.capturedAt || frameCapturedAt, menuVersion: frame?.menuVersion, expectedIdentity: frame?.identity || identity, asyncPostPause: true, openGen: myOpenGen, onPostPauseConfirmed });
     // The player went to another program meanwhile. This window must not take the keyboard from it. (The question about
     // screenshots is a window of the app itself, and the game need not be in front again after it.)
     if (identity && !hasAskedForConsent && await winInput.getForegroundPoe2Identity() !== identity) return;
@@ -990,6 +1089,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
       screenshotBase64,
       captureError,
       zone: logWatcher ? logWatcher.currentZone : null,
+      openGen: myOpenGen,
       gamePaused: pauseInfo.paused,
       inSafeZone: pauseInfo.inSafeZone,
       pauseReason: pauseInfo.reason,
@@ -1107,7 +1207,18 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   // from the other program.
   const isGameLeft = async () => fromHotkey && await winInput.getForegroundPoe2Identity() !== identity;
   if (request !== newestOpenRequest || await isGameLeft()) return;
-  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
+  const myOpenGen = nextOverlayOpenGen();
+  const pauseInfo = await maybePausePoe2BeforeOpening({
+    expectedIdentity: identity,
+    asyncPostPause: true,
+    openGen: myOpenGen,
+    onPostPauseConfirmed: (info) => dispatchToRenderer('overlay:pause-confirmed', {
+      openGen: info.openGen,
+      gamePaused: info.paused,
+      inSafeZone: info.inSafeZone,
+      pauseReason: info.reason,
+    }),
+  });
   if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest) return;
   if (fromHotkey && identity) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-price-check', {
@@ -1116,23 +1227,40 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
     fromHotkey,
     ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
+    openGen: myOpenGen,
     gamePaused: pauseInfo.paused,
     inSafeZone: pauseInfo.inSafeZone,
     pauseReason: pauseInfo.reason,
+  });
+  recordFocusBreadcrumb('focus:price-check-open', {
+    openGen: myOpenGen,
+    pauseReason: pauseInfo.reason,
+    fromHotkey: Boolean(fromHotkey),
   });
 }
 
 async function openDrawerByHotkey() {
   const request = ++newestOpenRequest;
   const identity = await winInput.getForegroundPoe2Identity();
-  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
+  const myOpenGen = nextOverlayOpenGen();
+  const pauseInfo = await maybePausePoe2BeforeOpening({
+    expectedIdentity: identity,
+    asyncPostPause: true,
+    openGen: myOpenGen,
+    onPostPauseConfirmed: (info) => dispatchToRenderer('overlay:pause-confirmed', {
+      openGen: info.openGen,
+      gamePaused: info.paused,
+      inSafeZone: info.inSafeZone,
+      pauseReason: info.reason,
+    }),
+  });
   // The player left the game while its picture was read, so this window must not take the keyboard from another program.
   if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
   if (shutdownInProgress || request !== newestOpenRequest) return;
   const inGame = identity || isPoe2GameTitle(await winInput.getActiveWindowTitle().catch(() => ''));
   if (shutdownInProgress || request !== newestOpenRequest) return;
   if (inGame) trayOpenedOutsideGame = false;
-  dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
+  dispatchToRenderer('overlay:open-drawer', { tab: 'kb', openGen: myOpenGen, gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
 }
 
 // What the player should know when a chat command was not sent, or could not be confirmed.

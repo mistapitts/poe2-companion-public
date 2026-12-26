@@ -492,10 +492,43 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
   return { open: false, panel: null };
 }
 
+/**
+ * Computes resolution-independent crop regions for PoE 2 Auto-Pause & panel detection
+ * (pause banner / Escape menu center + left Stash/Vendor/Passive header + right Inventory header).
+ * Excludes the bottom-left chat box and bottom combat skill/flask/loot bars.
+ * Uses height-anchored 16:9 reference width so 21:9 (3440x1440) and 32:9 (5120x1440)
+ * ultrawide displays stay tightly targeted without cropping UI headers.
+ */
+function computeAutoPauseCropRects(width, height) {
+  const w = Math.floor(Number(width));
+  const h = Math.floor(Number(height));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 64 || h < 64) return null;
+  const refW = Math.min(w, Math.round((h * 16) / 9));
+
+  const pauseW = Math.min(w, Math.max(120, Math.round(refW * 0.68)));
+  const pauseX = Math.max(0, Math.min(w - pauseW, Math.round((w - pauseW) / 2)));
+  const pauseY = Math.max(0, Math.round(h * 0.04));
+  const pauseH = Math.min(h - pauseY, Math.max(120, Math.round(h * 0.72)));
+
+  const leftW = Math.min(w, Math.max(100, Math.round(Math.min(w * 0.42, Math.max(w * 0.24, refW * 0.45)))));
+  const leftH = Math.min(h, Math.max(80, Math.round(h * 0.34)));
+
+  const rightW = Math.min(w, Math.max(80, Math.round(Math.min(w * 0.30, Math.max(w * 0.20, refW * 0.32)))));
+  const rightX = Math.max(0, w - rightW);
+  const rightH = Math.min(h, Math.max(64, Math.round(h * 0.22)));
+
+  return {
+    pauseBanner: { x: pauseX, y: pauseY, width: pauseW, height: pauseH },
+    leftPanel: { x: 0, y: 0, width: leftW, height: leftH },
+    rightPanel: { x: rightX, y: 0, width: rightW, height: rightH },
+  };
+}
+
 module.exports = {
   isSafeTownOrHideout,
   normalizePauseKey,
   detectPoe2PausedFromOcrText,
   detectPoe2LeftPanelFromOcrText,
   findOpenGamePanel,
+  computeAutoPauseCropRects,
 };

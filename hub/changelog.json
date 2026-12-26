@@ -1,6 +1,17 @@
 {
-  "latestVersion": "1.3.34",
+  "latestVersion": "1.3.35",
   "releases": [
+    {
+      "version": "1.3.35",
+      "date": "2026-12-26",
+      "changes": [
+        "Opening the overlay during combat now feels noticeably snappier while keeping the full pre-pause safety check intact: the Windows helper reads targeted pause-menu and side-panel regions directly in memory without temporary files, and the overlay opens right after the post-pause snapshot while confirming the Game Paused banner in the background.",
+        "Added resolution-independent crop regions for standard, high-resolution, and ultrawide monitors (1080p, 1440p, 4K, 21:9, and 32:9), plus lightweight focus-handoff diagnostic entries to help investigate rare window-focus glitches.",
+        "Build Coach skill queries now handle combined trigger labels like \"Cast on Critical -> Comet, Arc\" and \"(group 2)\" suffixes cleanly, and never attach an enabled skill's DPS to a disabled gem in the same socket group.",
+        "Offline Clan Relic \"How\" questions now reliably return the Act 2 drop locations and Medallion Altar guidance while keeping reward and stat questions intact.",
+        "Ask AI now recognizes named skills in party, solo, and map-running phrasing, handles weapon-set requests and two-skill weapon-set questions cleanly, protects Must Keep phrasing like \"Arc's damage\", \"keep using Arc for clear\", and \"CoC-Comet\", and tightens Sanctification warnings on contradictory Unique advice."
+      ]
+    },
     {
       "version": "1.3.34",
       "date": "2026-12-25",

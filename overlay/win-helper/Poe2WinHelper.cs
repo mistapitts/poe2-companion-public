@@ -218,6 +218,7 @@ namespace Poe2WinHelper
         public const int GWL_EXSTYLE = -20;
         public const int WS_CAPTION = 0x00C00000;
         public const int WS_EX_TOPMOST = 0x00000008;
+        public const long WS_EX_NOACTIVATE = 0x08000000L;
         public const int DWMWA_CLOAKED = 14;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -237,6 +238,15 @@ namespace Poe2WinHelper
 
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+        public static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+        public static long GetWindowLongPtrSafe(IntPtr hWnd, int nIndex)
+        {
+            if (hWnd == IntPtr.Zero) return 0;
+            return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex).ToInt64() : GetWindowLong(hWnd, nIndex);
+        }
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
@@ -609,6 +619,17 @@ namespace Poe2WinHelper
         private static Type _softwareBitmapType;
         private static Type _ocrResultType;
         private static Type _randomAccessStreamType;
+        private static MethodInfo _asRandomAccessStreamMethod;
+
+        internal sealed class OcrLineEntry
+        {
+            public string Text;
+            public int X;
+            public int Y;
+            public int Width;
+            public int Height;
+            public bool HasBounds;
+        }
 
         private static bool EnsureReady()
         {
@@ -633,6 +654,18 @@ namespace Poe2WinHelper
                     }
                 }
                 if (_asTaskGeneric == null) return false;
+
+                var streamExtType = rtAsm.GetType("System.IO.WindowsRuntimeStreamExtensions");
+                if (streamExtType != null)
+                {
+                    _asRandomAccessStreamMethod = streamExtType.GetMethod(
+                        "AsRandomAccessStream",
+                        BindingFlags.Public | BindingFlags.Static,
+                        null,
+                        new[] { typeof(Stream) },
+                        null
+                    );
+                }
 
                 var ocrType = Type.GetType("Windows.Media.Ocr.OcrEngine, Windows.Foundation.UniversalApiContract, ContentType=WindowsRuntime")
                     ?? Type.GetType("Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime");
@@ -743,6 +776,123 @@ namespace Poe2WinHelper
             {
                 try { if (sbmpDisp != null) sbmpDisp.Dispose(); } catch { }
                 try { if (streamDisp != null) streamDisp.Dispose(); } catch { }
+            }
+        }
+
+        public static bool RecognizePngBytes(
+            byte[] pngBytes,
+            int offsetX,
+            int offsetY,
+            double scaleX,
+            double scaleY,
+            int fullWidth,
+            int fullHeight,
+            out List<OcrLineEntry> entries,
+            out string status)
+        {
+            entries = new List<OcrLineEntry>();
+            if (pngBytes == null || pngBytes.Length == 0)
+            {
+                status = "OCR_ERROR";
+                return false;
+            }
+            if (!EnsureReady() || _asRandomAccessStreamMethod == null)
+            {
+                status = "OCR_UNAVAILABLE";
+                return false;
+            }
+
+            MemoryStream ms = null;
+            IDisposable streamDisp = null;
+            IDisposable sbmpDisp = null;
+            try
+            {
+                ms = new MemoryStream(pngBytes, false);
+                var ras = _asRandomAccessStreamMethod.Invoke(null, new object[] { ms });
+                streamDisp = ras as IDisposable;
+                var seekMethod = ras.GetType().GetMethod("Seek", new[] { typeof(ulong) });
+                if (seekMethod != null) seekMethod.Invoke(ras, new object[] { (ulong)0 });
+
+                var createDec = _bitmapDecoderType.GetMethod("CreateAsync", new[] { _randomAccessStreamType });
+                var dec = AwaitWinRt(createDec.Invoke(null, new[] { ras }), _bitmapDecoderType);
+
+                var getSbmp = _bitmapDecoderType.GetMethod("GetSoftwareBitmapAsync", Type.EmptyTypes);
+                var sbmp = AwaitWinRt(getSbmp.Invoke(dec, null), _softwareBitmapType);
+                sbmpDisp = sbmp as IDisposable;
+
+                var recMethod = _ocrEngine.GetType().GetMethod("RecognizeAsync", new[] { _softwareBitmapType });
+                var res = AwaitWinRt(recMethod.Invoke(_ocrEngine, new[] { sbmp }), _ocrResultType);
+                var linesProp = _ocrResultType.GetProperty("Lines");
+                var linesObj = linesProp != null ? linesProp.GetValue(res, null) as System.Collections.IEnumerable : null;
+                double safeScaleX = scaleX > 0.01 ? scaleX : 1.0;
+                double safeScaleY = scaleY > 0.01 ? scaleY : 1.0;
+
+                if (linesObj != null)
+                {
+                    foreach (var ln in linesObj)
+                    {
+                        if (ln == null) continue;
+                        var ltProp = ln.GetType().GetProperty("Text");
+                        var lt = (ltProp != null ? ltProp.GetValue(ln, null) as string : null) ?? "";
+                        lt = Regex.Replace(lt, @"[\r\n\t]+", " ").Trim();
+                        if (string.IsNullOrEmpty(lt)) continue;
+
+                        var entry = new OcrLineEntry { Text = lt, HasBounds = false };
+                        var wordsProp = ln.GetType().GetProperty("Words");
+                        var words = wordsProp != null ? wordsProp.GetValue(ln, null) as System.Collections.IEnumerable : null;
+                        if (words != null)
+                        {
+                            double left = double.PositiveInfinity, top = double.PositiveInfinity, right = -1, bottom = -1;
+                            foreach (var word in words)
+                            {
+                                var rectProp = word.GetType().GetProperty("BoundingRect");
+                                var rect = rectProp != null ? rectProp.GetValue(word, null) : null;
+                                if (rect == null) continue;
+                                var rectType = rect.GetType();
+                                var wx = Convert.ToDouble(rectType.GetProperty("X").GetValue(rect, null));
+                                var wy = Convert.ToDouble(rectType.GetProperty("Y").GetValue(rect, null));
+                                var ww = Convert.ToDouble(rectType.GetProperty("Width").GetValue(rect, null));
+                                var wh = Convert.ToDouble(rectType.GetProperty("Height").GetValue(rect, null));
+                                if (wx < 0 || wy < 0 || ww <= 0 || wh <= 0) continue;
+                                left = Math.Min(left, wx);
+                                top = Math.Min(top, wy);
+                                right = Math.Max(right, wx + ww);
+                                bottom = Math.Max(bottom, wy + wh);
+                            }
+                            if (!double.IsInfinity(left) && right > left && bottom > top)
+                            {
+                                int fx = Math.Max(0, Math.Min(fullWidth - 1, offsetX + (int)Math.Floor(left / safeScaleX)));
+                                int fy = Math.Max(0, Math.Min(fullHeight - 1, offsetY + (int)Math.Floor(top / safeScaleY)));
+                                int fx2 = Math.Max(fx + 1, Math.Min(fullWidth, offsetX + (int)Math.Ceiling(right / safeScaleX)));
+                                int fy2 = Math.Max(fy + 1, Math.Min(fullHeight, offsetY + (int)Math.Ceiling(bottom / safeScaleY)));
+                                entry.X = fx;
+                                entry.Y = fy;
+                                entry.Width = fx2 - fx;
+                                entry.Height = fy2 - fy;
+                                entry.HasBounds = true;
+                            }
+                        }
+                        entries.Add(entry);
+                    }
+                }
+                status = "OK";
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                status = "OCR_TIMEOUT";
+                return false;
+            }
+            catch
+            {
+                status = "OCR_ERROR";
+                return false;
+            }
+            finally
+            {
+                try { if (sbmpDisp != null) sbmpDisp.Dispose(); } catch { }
+                try { if (streamDisp != null) streamDisp.Dispose(); } catch { }
+                try { if (ms != null) ms.Dispose(); } catch { }
             }
         }
     }
@@ -1196,6 +1346,214 @@ namespace Poe2WinHelper
                 var png = EncodePngWithinLimit(bitmap, Math.Min(1.0, Math.Min(1920.0 / width, 1080.0 / height)));
                 if (GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
                 return png == null ? "CAPTURE_UNAVAILABLE" : Convert.ToBase64String(png);
+            }
+        }
+
+        internal struct CropRegion
+        {
+            public int X;
+            public int Y;
+            public int Width;
+            public int Height;
+        }
+
+        // Mirrors computeAutoPauseCropRects in overlay/pause-guard.js so pause-banner,
+        // left Stash/Vendor/Passive header, and right Inventory header stay resolution-independent
+        // across 16:9 (1080p/1440p/4K), 21:9 (3440x1440), and 32:9 (5120x1440) ultrawide displays.
+        internal static CropRegion[] ComputeAutoPauseCropRects(int width, int height)
+        {
+            if (width < 64 || height < 64) return new CropRegion[0];
+            int refW = Math.Min(width, (int)Math.Round(height * 16.0 / 9.0, MidpointRounding.AwayFromZero));
+
+            int pauseW = Math.Min(width, Math.Max(120, (int)Math.Round(refW * 0.68, MidpointRounding.AwayFromZero)));
+            int pauseX = Math.Max(0, Math.Min(width - pauseW, (int)Math.Round((width - pauseW) / 2.0, MidpointRounding.AwayFromZero)));
+            int pauseY = Math.Max(0, (int)Math.Round(height * 0.04, MidpointRounding.AwayFromZero));
+            int pauseH = Math.Min(height - pauseY, Math.Max(120, (int)Math.Round(height * 0.72, MidpointRounding.AwayFromZero)));
+
+            int leftW = Math.Min(width, Math.Max(100, (int)Math.Round(Math.Min(width * 0.42, Math.Max(width * 0.24, refW * 0.45)), MidpointRounding.AwayFromZero)));
+            int leftH = Math.Min(height, Math.Max(80, (int)Math.Round(height * 0.34, MidpointRounding.AwayFromZero)));
+
+            int rightW = Math.Min(width, Math.Max(80, (int)Math.Round(Math.Min(width * 0.30, Math.Max(width * 0.20, refW * 0.32)), MidpointRounding.AwayFromZero)));
+            int rightX = Math.Max(0, width - rightW);
+            int rightH = Math.Min(height, Math.Max(64, (int)Math.Round(height * 0.22, MidpointRounding.AwayFromZero)));
+
+            return new CropRegion[]
+            {
+                new CropRegion { X = pauseX, Y = pauseY, Width = pauseW, Height = pauseH },
+                new CropRegion { X = 0, Y = 0, Width = leftW, Height = leftH },
+                new CropRegion { X = rightX, Y = 0, Width = rightW, Height = rightH }
+            };
+        }
+
+        private static string GetFocusHandoffState(string overlayHwndArg)
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            uint fgPid = 0;
+            if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, out fgPid);
+            string noAct = "-";
+            long rawHwnd;
+            if (!string.IsNullOrEmpty(overlayHwndArg) && long.TryParse(overlayHwndArg.Trim(), out rawHwnd) && rawHwnd != 0)
+            {
+                IntPtr oh = new IntPtr(rawHwnd);
+                if (Native.IsWindow(oh))
+                {
+                    long exStyle = Native.GetWindowLongPtrSafe(oh, Native.GWL_EXSTYLE);
+                    noAct = (exStyle & Native.WS_EX_NOACTIVATE) != 0 ? "1" : "0";
+                }
+            }
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:x}:{1}|{2}", fg.ToInt64(), fgPid, noAct);
+        }
+
+        private static string CaptureAndOcrPauseScreen(string expectedIdentity)
+        {
+            IntPtr previousDpi = IntPtr.Zero;
+            try { previousDpi = Native.SetThreadDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2); }
+            catch (EntryPointNotFoundException) { }
+            try
+            {
+                IntPtr hwnd = GetVerifiedPoe2ForegroundWindow();
+                if (hwnd == IntPtr.Zero || Native.GetForegroundWindow() != hwnd) return "NOT_POE2_FOREGROUND";
+                string identity = GetVerifiedPoe2ForegroundIdentity();
+                if (string.IsNullOrEmpty(identity)) return "NOT_POE2_FOREGROUND";
+                if (!string.IsNullOrEmpty(expectedIdentity) && !string.Equals(expectedIdentity.Trim(), identity, StringComparison.Ordinal))
+                    return "NOT_POE2_FOREGROUND";
+
+                Native.RECT bounds;
+                if (!Native.GetWindowRect(hwnd, out bounds)) return "CAPTURE_UNAVAILABLE";
+                int width = bounds.Right - bounds.Left;
+                int height = bounds.Bottom - bounds.Top;
+                if (width < 64 || height < 64 || width > 7680 || height > 4320 || (long)width * height > 16777216L)
+                    return "CAPTURE_UNAVAILABLE";
+
+                using (var image = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (var graphics = System.Drawing.Graphics.FromImage(image))
+                    {
+                        if (Native.GetForegroundWindow() != hwnd || GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
+                            return "NOT_POE2_FOREGROUND";
+                        IntPtr hdc = graphics.GetHdc();
+                        bool captured;
+                        try { captured = Native.PrintWindow(hwnd, hdc, 2); }
+                        finally { graphics.ReleaseHdc(hdc); }
+                        if (!captured || Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity))
+                            return "NOT_POE2_FOREGROUND";
+                    }
+
+                    int first = image.GetPixel(0, 0).ToArgb();
+                    bool varied = false;
+                    for (int y = 1; y < 8 && !varied; y++)
+                        for (int x = 1; x < 8 && !varied; x++)
+                            varied = image.GetPixel(x * (width - 1) / 8, y * (height - 1) / 8).ToArgb() != first;
+                    if (!varied) return "CAPTURE_UNAVAILABLE";
+                    if (Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
+
+                    CropRegion[] crops = ComputeAutoPauseCropRects(width, height);
+                    var merged = new List<WinRtOcrHelper.OcrLineEntry>();
+                    bool anySucceeded = false;
+                    string lastErr = "OCR_UNAVAILABLE";
+
+                    for (int ci = 0; ci < crops.Length; ci++)
+                    {
+                        CropRegion c = crops[ci];
+                        if (c.Width < 16 || c.Height < 16) continue;
+                        var rect = new System.Drawing.Rectangle(c.X, c.Y, c.Width, c.Height);
+                        double scale = Math.Min(1.0, Math.Min(1280.0 / c.Width, 960.0 / c.Height));
+                        int dstW = Math.Max(1, (int)Math.Round(c.Width * scale));
+                        int dstH = Math.Max(1, (int)Math.Round(c.Height * scale));
+                        double scaleX = (double)dstW / c.Width;
+                        double scaleY = (double)dstH / c.Height;
+
+                        byte[] pngBytes;
+                        using (var cropped = image.Clone(rect, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                        {
+                            if (dstW != c.Width || dstH != c.Height)
+                            {
+                                using (var resized = new System.Drawing.Bitmap(cropped, dstW, dstH))
+                                using (var ms = new MemoryStream())
+                                {
+                                    resized.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                                    pngBytes = ms.ToArray();
+                                }
+                            }
+                            else
+                            {
+                                using (var ms = new MemoryStream())
+                                {
+                                    cropped.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                                    pngBytes = ms.ToArray();
+                                }
+                            }
+                        }
+
+                        List<WinRtOcrHelper.OcrLineEntry> regionLines;
+                        string status;
+                        if (WinRtOcrHelper.RecognizePngBytes(pngBytes, c.X, c.Y, scaleX, scaleY, width, height, out regionLines, out status))
+                        {
+                            anySucceeded = true;
+                            for (int li = 0; li < regionLines.Count; li++)
+                            {
+                                WinRtOcrHelper.OcrLineEntry cand = regionLines[li];
+                                bool dup = false;
+                                if (cand.HasBounds)
+                                {
+                                    for (int mi = 0; mi < merged.Count; mi++)
+                                    {
+                                        WinRtOcrHelper.OcrLineEntry ex = merged[mi];
+                                        if (ex.HasBounds &&
+                                            Math.Abs(ex.Y - cand.Y) <= 12 &&
+                                            Math.Abs(ex.X - cand.X) <= 40 &&
+                                            string.Equals(ex.Text, cand.Text, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            dup = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!dup && merged.Count < 160) merged.Add(cand);
+                            }
+                        }
+                        else
+                        {
+                            lastErr = status;
+                        }
+                    }
+
+                    if (Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
+                    if (!anySucceeded) return lastErr;
+                    if (merged.Count == 0)
+                    {
+                        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "CAPTURE_OCR_EMPTY|{0}|{1}x{2}", identity, width, height);
+                    }
+
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < merged.Count; i++)
+                    {
+                        WinRtOcrHelper.OcrLineEntry e = merged[i];
+                        if (i > 0) sb.Append('\n');
+                        if (e.HasBounds)
+                        {
+                            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "{0},{1},{2},{3}\t{4}", e.X, e.Y, e.Width, e.Height, e.Text);
+                        }
+                        else
+                        {
+                            sb.Append("-\t");
+                            sb.Append(e.Text);
+                        }
+                    }
+                    string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(sb.ToString()));
+                    return string.Format(System.Globalization.CultureInfo.InvariantCulture, "CAPTURE_OCR_OK|{0}|{1}x{2}|{3}", identity, width, height, b64);
+                }
+            }
+            catch
+            {
+                return "CAPTURE_UNAVAILABLE";
+            }
+            finally
+            {
+                if (previousDpi != IntPtr.Zero)
+                {
+                    try { Native.SetThreadDpiAwarenessContext(previousDpi); } catch { }
+                }
             }
         }
 
@@ -2482,6 +2840,14 @@ namespace Poe2WinHelper
 
                         case "OCR_FILE":
                             val = WinRtOcrHelper.RecognizeFile(arg);
+                            break;
+
+                        case "CAPTURE_PAUSE_OCR":
+                            val = CaptureAndOcrPauseScreen(arg);
+                            break;
+
+                        case "FOCUS_HANDOFF_STATE":
+                            val = GetFocusHandoffState(arg);
                             break;
 
                         case "CLIP_SEQ":

@@ -584,6 +584,7 @@ end
 -- The UI returns both full trigger labels and abbreviated child labels.
 local function requestedSkillName(label)
   local text = tostring(label):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  text = text:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "")
   local child, tag = text:match("^(.-)%s+%(([^()]+)%)$")
   if tag and (tag == "meta" or tag:match("^co%w+$") or tag:match("^cast on ")
     or tag:match("^cast when ") or tag:match("invocation$")) then return child, tag end
@@ -4127,12 +4128,42 @@ local function queryPobData(req)
           if selection and selection.names then
             for _, sName in ipairs(selection.names) do
               local sTarget, sTag = requestedSkillName(sName)
-              if not sTag or matchesTrigger(triggerOf(grp, false), sTag) then
-                for _, g in ipairs(grp.gemList) do
-                  local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
-                  if not isSupp and namedGemMatches(g, sTarget) then
-                    nameHitGem = g
-                    if g.enabled ~= false and not isTriggerGem(g) then break end
+              local trigGem = sTag and triggerOf(grp, false) or nil
+              if not sTag or (trigGem and (matchesTrigger(trigGem, sTag) or namedGemMatches(trigGem, sTag))) then
+                if sTarget:find(",", 1, true) then
+                  local sParts = {}
+                  for part in sTarget:gmatch("[^,]+") do
+                    local sp = trimmed(part):lower()
+                    if sp ~= "" then table.insert(sParts, sp) end
+                  end
+                  if #sParts > 0 then
+                    local allFound, firstHit = true, nil
+                    for _, sp in ipairs(sParts) do
+                      local partHit = nil
+                      for _, g in ipairs(grp.gemList) do
+                        local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                        if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) then
+                          partHit = g
+                          if g.enabled ~= false then break end
+                        end
+                      end
+                      if not partHit then
+                        allFound = false
+                        break
+                      end
+                      if not firstHit or (firstHit.enabled == false and partHit.enabled ~= false) then
+                        firstHit = partHit
+                      end
+                    end
+                    if allFound then nameHitGem = firstHit end
+                  end
+                else
+                  for _, g in ipairs(grp.gemList) do
+                    local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                    if not isSupp and namedGemMatches(g, sTarget) then
+                      nameHitGem = g
+                      if g.enabled ~= false and not isTriggerGem(g) then break end
+                    end
                   end
                 end
               end
@@ -4140,9 +4171,9 @@ local function queryPobData(req)
             end
           end
           if not selection or indexHit or nameHitGem then
-            local activeName = ""
+            local activeName, firstActiveName = "", ""
             local supports = {}
-            local gemLevel = 0
+            local gemLevel, firstGemLevel = 0, 0
             local labelLower = tostring(grp.label or ""):lower()
             local searchBlob = labelLower
             for _, g in ipairs(grp.gemList) do
@@ -4151,9 +4182,15 @@ local function queryPobData(req)
               searchBlob = searchBlob .. " " .. gn:lower()
               if isSupp then
                 if g.enabled ~= false and gn ~= "" then table.insert(supports, gn) end
-              elseif activeName == "" and gn ~= "" then
-                activeName = gn
-                gemLevel = num(g.level, 1)
+              elseif gn ~= "" then
+                if firstActiveName == "" then
+                  firstActiveName = gn
+                  firstGemLevel = num(g.level, 1)
+                end
+                if g.enabled ~= false and activeName == "" then
+                  activeName = gn
+                  gemLevel = num(g.level, 1)
+                end
               end
             end
             if compTrigger and compSpells then
@@ -4223,12 +4260,18 @@ local function queryPobData(req)
             else
               local rank = 0
               local matchedGem = nil
+              local matchedDisabledName, matchedDisabledLevel = nil, 0
               if qStr == "" then
                 rank = 3
-                if nameHitGem and nameHitGem.enabled ~= false and not isTriggerGem(nameHitGem) then
-                  matchedGem = nameHitGem
-                  activeName = tostring((nameHitGem.gemData and nameHitGem.gemData.name) or nameHitGem.nameSpec or activeName)
-                  gemLevel = num(nameHitGem.level, 1)
+                if nameHitGem and not isTriggerGem(nameHitGem) then
+                  if nameHitGem.enabled ~= false then
+                    matchedGem = nameHitGem
+                    activeName = tostring((nameHitGem.gemData and nameHitGem.gemData.name) or nameHitGem.nameSpec or activeName)
+                    gemLevel = num(nameHitGem.level, 1)
+                  else
+                    matchedDisabledName = tostring((nameHitGem.gemData and nameHitGem.gemData.name) or nameHitGem.nameSpec or "")
+                    matchedDisabledLevel = num(nameHitGem.level, 1)
+                  end
                 end
               else
                 local isComposite = qStr:find(",", 1, true) ~= nil
@@ -4240,12 +4283,15 @@ local function queryPobData(req)
                       if not isTriggerGem(g) and namedGemMatches(g, qStr) then
                         if g.enabled ~= false then
                           matchedGem = g
+                          matchedDisabledName = nil
                           activeName = tostring((g.gemData and g.gemData.name) or g.nameSpec or activeName)
                           gemLevel = num(g.level, 1)
                           rank = 3
                           break
                         elseif rank < 2 then
                           rank = 2
+                          matchedDisabledName = tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
+                          matchedDisabledLevel = num(g.level, 1)
                         end
                       elseif rank < 2 and gn:find(qStr, 1, true) then
                         rank = 2
@@ -4262,9 +4308,15 @@ local function queryPobData(req)
               end
               if rank > 0 then
                 if rank >= 2 then hasActiveMatch = true end
+                local rowDisabledTarget = matchedDisabledName ~= nil and matchedGem == nil
+                local rowEnabled = (grp.enabled ~= false) and (not rowDisabledTarget) and (activeName ~= "")
+                local displayActiveName = rowDisabledTarget and matchedDisabledName
+                  or (activeName ~= "" and activeName or (firstActiveName ~= "" and firstActiveName or tostring(grp.label or ("Group #" .. i))))
+                local displayLevel = rowDisabledTarget and matchedDisabledLevel
+                  or (activeName ~= "" and gemLevel or firstGemLevel)
                 local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
-                local measuredSkill = activeName
-                if grp.enabled ~= false and activeName ~= "" then
+                local measuredSkill = displayActiveName
+                if rowEnabled then
                   if matchedGem then
                     activateBestSubSkillForGroup(i, matchedGem)
                   else
@@ -4284,10 +4336,10 @@ local function queryPobData(req)
                 table.insert(rows, {
                   matchRank = rank,
                   socketGroupIndex = i,
-                  enabled = (grp.enabled ~= false),
-                  activeSkill = activeName ~= "" and activeName or tostring(grp.label or ("Group #" .. i)),
+                  enabled = rowEnabled,
+                  activeSkill = displayActiveName,
                   measuredSkill = measuredSkill,
-                  level = gemLevel,
+                  level = displayLevel,
                   supports = supports,
                   dps = dps,
                   averageDamage = avgDmg,

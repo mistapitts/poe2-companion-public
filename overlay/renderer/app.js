@@ -2642,12 +2642,15 @@ function closeFeedbackReviewModal() {
   $('feedback-review-modal')?.classList.add('hidden');
 }
 
+let activePauseConfirmGen = 0;
+
 function closeModal(keepInteractive = false, dismissToGame = true) {
   closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
   $('voice-dictation-notice').classList.add('hidden');
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
+  activePauseConfirmGen = 0;
   showPauseAnswer(null);
   $('modal-shell').classList.add('hidden');
   stopDictationOnLeave();
@@ -8028,7 +8031,7 @@ async function init() {
   }
 
   // Main-process IPC listeners
-  api.onOpenAsk(({ itemText, copyStatus, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenAsk(({ itemText, copyStatus, screenshotBase64, captureError, zone, openGen, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
     const safeItemText = typeof itemText === 'string' ? itemText : '';
     if (safeItemText || screenshotBase64) startNewAskDraft();
@@ -8036,6 +8039,7 @@ async function init() {
     if (screenshotBase64) addAskScreenshotDataUrl(screenshotBase64);
     renderAskChips();
     openModal('ask');
+    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
     if (!safeItemText && copyStatus) {
       const copyErrMsg = describeItemCopyFailure(copyStatus);
       if (copyErrMsg) showToast('Item not captured', copyErrMsg);
@@ -8050,7 +8054,7 @@ async function init() {
     }
     showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
-  api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, openGen, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
     const safeItemText = typeof itemText === 'string' ? itemText : '';
     const fbWrap = $('price-ritual-fallback-wrap');
@@ -8071,7 +8075,13 @@ async function init() {
         if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
       }
     }
+    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
     showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
+  });
+  api.onPauseConfirmed?.((data) => {
+    if (!data || !state.modalOpen) return;
+    if (data.openGen && activePauseConfirmGen && data.openGen !== activePauseConfirmGen) return;
+    showPauseAnswer(data);
   });
   $('ask-exit-coach-btn')?.addEventListener('click', () => {
     exitAskCoachMode({ silent: true });
@@ -8157,8 +8167,9 @@ async function init() {
     }
   });
   renderAskChatThread();
-  api.onOpenDrawer(({ tab, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenDrawer(({ tab, openGen, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
+    activePauseConfirmGen = Number.isInteger(openGen) && openGen > 0 ? openGen : 0;
     if (typeof gamePaused === 'boolean' || pauseReason) showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   api.onForceCloseModal?.(() => {
