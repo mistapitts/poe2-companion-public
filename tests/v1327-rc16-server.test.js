@@ -46,17 +46,15 @@ const ITEMS = [
   { id: 'armour', entries: [{ type: 'Trimmed Greaves' }] },
   { id: 'map', entries: [{ type: 'Waystone (Tier 15)' }] },
 ];
-const ninjaPage = (exalted) => ({
-  core: { primary: 'exalted', rates: exalted.divine ? { divine: 1 / exalted.divine } : {}, items: Object.keys(exalted).map((id) => ({ id, name: { divine: 'Divine Orb', chaos: 'Chaos Orb' }[id] })) },
-  lines: Object.keys(exalted).map((id) => ({ id, primaryValue: exalted[id] })),
-});
+const ninjaPage = (exalted) => require('./helpers/fake-internet').historyBody(LEAGUE,
+  Object.entries(exalted).filter(([,price])=>Number.isFinite(price) && price>0).map(([id,price])=>[id,'exalted',1,price]));
 
 /** The real hub. Only the internet is replaced: `net.log` lists every request, and `net.<kind>` answers it. */
 async function startHub(t, settings = {}, options = {}) {
   const realFetch = globalThis.fetch;
   const net = {
     log: [],
-    ninja: () => { throw new Error('poe.ninja is down'); },
+    ninja: () => { throw new Error('exchange history is down'); },
     trade: (url) => (/\/search\//.test(url) ? json({ id: 'q1', total: 0, result: [] })
       : json({ result: /\/stats$/.test(url) ? STATS : /\/items$/.test(url) ? ITEMS : [] })),
     ai: () => { throw new Error('no AI answer is prepared'); },
@@ -65,8 +63,11 @@ async function startHub(t, settings = {}, options = {}) {
   };
   const fakeFetch = async (input, init = {}) => {
     const url = String(input?.url || input);
-    const kind = /poe\.ninja/.test(url) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai|googleapis\.com|openai\.com/.test(url) ? 'ai' : '';
-    if (!kind) return realFetch(input, init);
+    const kind = require('./helpers/fake-internet').isOfficialExchangeRequest(url,init) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai|googleapis\.com|openai\.com/.test(url) ? 'ai' : '';
+    if (!kind) {
+      if (new URL(url).hostname === '127.0.0.1') return realFetch(input, init);
+      throw new Error('An external fixture request was not mocked');
+    }
     net.log.push({ kind, url, signal: init.signal, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body });
     init.signal?.throwIfAborted();
     return net[kind](url, init);

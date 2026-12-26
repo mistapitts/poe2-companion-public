@@ -15,12 +15,8 @@ const never = (signal) => new Promise((_resolve, reject) => { signal?.addEventLi
 
 /** poe.ninja's currency page. `exalted` holds what one unit costs in Exalted Orbs. */
 function ninjaPage(exalted) {
-  const names = { divine: 'Divine Orb', mirror: 'Mirror of Kalandra', chaos: 'Chaos Orb', annul: 'Orb of Annulment' };
-  const ids = Object.keys(exalted);
-  return {
-    core: { primary: 'exalted', rates: exalted.divine ? { divine: 1 / exalted.divine } : {}, items: ids.map((id) => ({ id, name: names[id] })) },
-    lines: ids.map((id) => ({ id, primaryValue: exalted[id] })),
-  };
+  return require('./helpers/fake-internet').historyBody(LEAGUE,
+    Object.entries(exalted).filter(([,price])=>Number.isFinite(price) && price>0).map(([id,price])=>[id,'exalted',1,price]));
 }
 
 const aiPlan = (shoppingOptions) => json({ choices: [{ message: { content: JSON.stringify({ summary: 'Plan', recommendedOption: 'A', shoppingOptions }) }, finish_reason: 'stop' }] });
@@ -34,7 +30,7 @@ async function startHub(t, settings = {}) {
   const realFetch = globalThis.fetch;
   const net = {
     log: [],
-    ninja: () => { throw new Error('poe.ninja is down'); },
+    ninja: () => { throw new Error('exchange history is down'); },
     trade: (url) => json(/\/search\//.test(url) ? { id: 'q1', total: 0, result: [] } : { result: [] }),
     ai: () => aiPlan({ A: { title: 'Ring', items: [rare('Ring 1')] } }),
     count: (kind) => net.log.filter((entry) => entry.kind === kind).length,
@@ -43,8 +39,11 @@ async function startHub(t, settings = {}) {
   };
   const fakeFetch = async (input, init = {}) => {
     const url = String(input?.url || input);
-    const kind = /poe\.ninja/.test(url) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai/.test(url) ? 'ai' : '';
-    if (!kind) return realFetch(input, init);
+    const kind = require('./helpers/fake-internet').isOfficialExchangeRequest(url,init) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai/.test(url) ? 'ai' : '';
+    if (!kind) {
+      if (new URL(url).hostname === '127.0.0.1') return realFetch(input, init);
+      throw new Error('An external fixture request was not mocked');
+    }
     net.log.push({ kind, url, signal: init.signal, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
     init.signal?.throwIfAborted();
     return net[kind](url, init);
@@ -205,9 +204,7 @@ test('RC14 P2 real exchange rates are used as they are, however low, and unknown
   net.trade = (url) => json(/\/search\//.test(url)
     ? { id: 'q1', total: ids.length, result: ids }
     : /\/fetch\//.test(url) ? { result: url.match(/\/fetch\/([^?]+)/)[1].split(',').map(listing) } : { result: [] });
-  net.ninja = (url) => json(/Delirium/i.test(url)
-    ? { core: { primary: 'exalted', rates: { divine: 1 / 7.25 }, items: [{ id: 'greed', name: 'Liquid Greed' }] }, lines: [{ id: 'greed', primaryValue: 3 }] }
-    : ninjaPage({ divine: 7.25 }));
+  net.ninja = () => json(ninjaPage({divine:7.25,'liquid-greed':3}));
   const plan = await call('/api/build/advise', { build: BUILD, budget: '90 ex' });
   const [item] = plan.body.plan.shoppingOptions.A.items;
   const more = await call('/api/trade/fetch-more', { queryId: item.liveQueryId, ids: item.extraListingIds, continuationToken: item.continuationToken, league: LEAGUE });
@@ -219,7 +216,7 @@ test('RC14 P2 real exchange rates are used as they are, however low, and unknown
 
   const known = await call(`/api/build/emotion-prices?league=${encodeURIComponent(LEAGUE)}`);
   assert.deepEqual([known.body.divineExaltedRate, known.body.exaltedConversionVerified, known.body.emotions.greed.exaltedValue], [7.25, true, 3]);
-  net.ninja = () => { throw new Error('poe.ninja is down'); };
+  net.ninja = () => { throw new Error('exchange history is down'); };
   const unknown = await call('/api/build/emotion-prices?league=Unknown');
   assert.deepEqual([unknown.body.divineExaltedRate, unknown.body.exaltedConversionVerified, unknown.body.emotions], [null, false, {}], 'RC13 said 100');
 });

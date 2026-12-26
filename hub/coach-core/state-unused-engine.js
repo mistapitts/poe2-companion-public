@@ -59,8 +59,8 @@ function matchPatchDiffs(pack, inputs, question = '') {
   const ids = tokens(inputs), q = norm(question);
   const weight = k => ({ condition: 0, wording: 1, numbers: 2 })[k] ?? 3;
   return rows(pack.patchDiffs, 'entries').filter(row => {
-    const names = [row.id,row.nodeId,row.name,row.normalizedName].map(norm).filter(Boolean);
-    return names.some(key => ids.has(key)) || [row.name,row.normalizedName].map(norm).some(name =>
+    const names = [row.id,row.nodeId,row.name,row.normalizedName,row.normalizedKey].map(norm).filter(Boolean);
+    return names.some(key => ids.has(key)) || [row.name,row.normalizedName,row.normalizedKey].map(norm).some(name =>
       name.length >= 4 && (' ' + q.replace(/[^\p{L}\p{N}' -]+/gu,' ') + ' ').includes(' ' + name + ' '));
   }).sort((a,b) => weight(a.changeType || a.kind || a.classification)-weight(b.changeType || b.kind || b.classification)
     || String(a.name).localeCompare(String(b.name))).slice(0,5);

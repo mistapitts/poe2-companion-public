@@ -64,27 +64,25 @@ test('Public auto-price eligibility is restricted to identified equipment and th
 
 // Tests below exercise only synthetic fixtures, injected HTTP responders and local loopback service.
 
-test('currency quotes advertise Exalted conversion only when the upstream response establishes it', async (t) => {
-  const dir = fixture(t, 'poe2-rare-currency-');
-  let payload;
-  const client = new CurrencyRatesClient(dir, { fetchImpl: async () => new Response(JSON.stringify(payload)) });
-  function fixtureQuote(primary, rates) {
-    return { core: { ...(primary ? { primary } : {}), rates, items: [{ id: 'divine', name: 'Divine Orb' }, { id: 'chaos', name: 'Chaos Orb' }] }, lines: [{ id: 'divine', primaryValue: 1 }, { id: 'chaos', primaryValue: 0.1 }] };
-  }
-  payload = fixtureQuote('divine', { exalted: 120 });
-  const verified = await client.getCategory(league, 'Currency');
-  assert.equal(verified.exaltedConversionVerified, true);
-  assert.equal(verified.divineExaltedRate, 120);
-  assert.equal(verified.pricePrimaryCurrency, 'divine');
-  payload = fixtureQuote('divine', {});
-  const unknown = await client.getCategory(league, 'Currency', { forceRefresh: true });
-  assert.equal(unknown.exaltedConversionVerified, false);
-  payload = fixtureQuote('exalted', {});
-  assert.equal((await client.getCategory(league, 'Currency', { forceRefresh: true })).exaltedConversionVerified, true);
-  payload = fixtureQuote(undefined, {});
-  const missingPrimary = await client.getCategory(league, 'Currency', { forceRefresh: true });
-  assert.equal(missingPrimary.pricePrimaryCurrency, null);
-  assert.equal(missingPrimary.exaltedConversionVerified, false);
+const {isOfficialExchangeRequest,historyBody}=require('./helpers/fake-internet');
+
+test('currency quotes use completed trades and do not guess an Exalted conversion', async (t) => {
+  const dir=fixture(t,'poe2-rare-currency-');
+  let rows=[['divine','exalted',2,240],['divine','chaos',2,20]];
+  const client=new CurrencyRatesClient(dir,{fetchImpl:async(url,options)=>{
+    assert.equal(isOfficialExchangeRequest(url,options),true);
+    return new Response(JSON.stringify(historyBody(league,rows)));
+  }});
+  const verified=await client.getCategory(league,'Currency');
+  assert.equal(verified.exaltedConversionVerified,true);
+  assert.equal(verified.divineExaltedRate,120);
+  assert.equal(verified.pricePrimaryCurrency,'exalted');
+  assert.equal(verified.rates.find(x=>x.name==='Chaos Orb').exaltedValue,12);
+  rows=[['divine','chaos',2,20]];
+  const unknown=await client.getCategory(league,'Currency',{forceRefresh:true});
+  assert.equal(unknown.exaltedConversionVerified,false);
+  assert.equal(unknown.divineExaltedRate,null);
+  assert.deepEqual(unknown.rates,[]);
 });
 
 test('Public auto-price HTTP route validates legal/local-token/Origin gates and only prices the actual pasted item', async (t) => {
@@ -161,27 +159,21 @@ test('Public auto-price HTTP route validates legal/local-token/Origin gates and 
   }
 });
 
-test('a pricing request can refresh an old cached quote that lacks conversion evidence without sending its old validator', async (t) => {
-  const dir = fixture(t, 'poe2-rare-currency-migrate-');
-  const seen = [];
-  const client = new CurrencyRatesClient(dir, { fetchImpl: async (_url, options) => {
+test('a completed-hour lookup ignores a legacy cache without conversion evidence and never sends its validator', async (t) => {
+  const dir=fixture(t,'poe2-rare-currency-migrate-');
+  const seen=[];
+  const client=new CurrencyRatesClient(dir,{fetchImpl:async(url,options)=>{
+    assert.equal(isOfficialExchangeRequest(url,options),true);
     seen.push(options.headers['If-None-Match']);
-    return new Response(JSON.stringify({ core: { primary: 'divine', rates: { exalted: 120 }, items: [{ id: 'divine', name: 'Divine Orb' }] }, lines: [{ id: 'divine', primaryValue: 1 }] }), { headers: { ETag: '"new-proof"' } });
-  } });
-  await client.getCategory(league, 'Currency');
-  const cachePath = client._cachePath(league, 'Currency');
-  const record = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-  delete record.data.exaltedConversionVerified;
-  delete record.data.pricePrimaryCurrency;
-  record.etag = '"old-quote-without-proof"';
-  fs.writeFileSync(cachePath, JSON.stringify(record));
-  // Schema v2 fails closed on legacy caches missing conversion verification and refreshes without the stale ETag validator
-  const refreshed = await client.getCategory(league, 'Currency', { requireConversionEvidence: true });
-  assert.equal(refreshed.exaltedConversionVerified, true);
-  assert.equal(seen.length, 2);
-  assert.equal(seen[1], undefined);
-  assert.equal((await client.getCategory(league, 'Currency', { requireConversionEvidence: true })).cached, true);
-  assert.equal(seen.length, 2);
+    return new Response(JSON.stringify(historyBody(league,[['divine','exalted',1,120]])));
+  }});
+  fs.writeFileSync(client._cachePath(league,'Currency'),JSON.stringify({etag:'"old-quote"',data:{rates:[{name:'Divine Orb',exaltedValue:1}]}}));
+  const verified=await client.getCategory(league,'Currency',{requireConversionEvidence:true});
+  assert.equal(verified.exaltedConversionVerified,true);
+  assert.equal(verified.divineExaltedRate,120);
+  assert.deepEqual(seen,[undefined]);
+  assert.equal((await client.getCategory(league,'Currency')).cached,true);
+  assert.equal(seen.length,1);
 });
 
 test('advanced clipboard preserves tier, explicit modifier-level proof, origins and rune occupancy uncertainty', () => {

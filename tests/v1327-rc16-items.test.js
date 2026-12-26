@@ -302,160 +302,97 @@ test('RC16 an item from a client in another language is recognised, and nothing 
   }
 });
 
-// ---------------------------------------------------------------- poe.ninja
-
-const pageOf = (divine, lines = [{ id: 'chaos', primaryValue: 0.1 }]) => ({
-  core: { primary: 'exalted', rates: divine ? { divine: 1 / divine } : {} }, items: [{ id: 'chaos', name: 'Chaos Orb' }], lines,
-});
-const uniquePage = (...names) => ({ core: { primary: 'exalted', rates: {} }, lines: names.map((line, id) => ({ id, primaryValue: 200, ...(typeof line === 'string' ? { name: line } : line) })) });
-const reply = (body, etag = null, status = 200) => new Response(status === 304 ? null : JSON.stringify(body), { status, headers: etag ? { etag } : {} });
-function ninjaClient(answer, options = {}) {
-  const requests = [];
-  const client = new CurrencyRatesClient(tempDir(), {
-    ...options,
-    fetchImpl: async (url, init) => {
-      const type = new URL(url).searchParams.get('type') || 'index';
-      requests.push(type);
-      return answer(type, init, requests.length);
-    },
-  });
-  return { client, requests };
+// ---------------------------------------------------------------- Official exchange and opt-in price feeds
+const {historyBody,isOfficialExchangeRequest}=require('./helpers/fake-internet');
+const market=(rate,others=[])=>Response.json(historyBody(LEAGUE,[['divine','exalted',1,rate],...others]));
+function exchangeClient(answer,options={}){
+  const requests=[];
+  const client=new CurrencyRatesClient(tempDir(),{...options,fetchImpl:async(url,init)=>{
+    assert.equal(isOfficialExchangeRequest(url,init),true);
+    requests.push({hour:Number(url.split('/').at(-1)),signal:init.signal});
+    return answer(init,requests.length);
+  }});
+  return {client,requests};
 }
-const rateOf = async (client, options) => (await client.getCategory(LEAGUE, 'Currency', options)).divineExaltedRate;
+const rateOf=async(client,options)=>(await client.getCategory(LEAGUE,'Currency',options)).divineExaltedRate;
 
-test('RC16 an older poe.ninja answer that arrives late does not replace a newer one', async () => {
-  let releaseOld;
-  const { client, requests } = ninjaClient((_type, _init, count) => (count === 1 ? new Promise((resolve) => { releaseOld = () => resolve(reply(pageOf(110))); }) : reply(pageOf(120))));
-  const old = rateOf(client, { forceRefresh: true });
-  assert.equal(await rateOf(client, { forceRefresh: true }), 120);
+test('RC16 a late prior-hour exchange response must not replace a new finished hour',async()=>{
+  let clock=Date.UTC(2025,11,1,12,0,0), releaseOld, started;
+  const waiting=new Promise(resolve=>{started=resolve;});
+  const {client,requests}=exchangeClient((_init,count)=>count===1?new Promise(resolve=>{
+    releaseOld=()=>resolve(market(110));started();
+  }):market(120),{now:()=>clock});
+  const old=rateOf(client,{forceRefresh:true});
+  await waiting;
+  clock+=3600000;
+  assert.equal(await rateOf(client,{forceRefresh:true}),120);
   releaseOld();
-  assert.equal(await old, 120, 'the earlier request gets the newer answer too');
-  assert.equal(await rateOf(client), 120);
-  assert.equal(requests.length, 2);
-
-  let releaseIndex;
-  const index = (name) => reply({ items: { Currency: [{ name }] } });
-  const search = ninjaClient((_type, _init, count) => (count === 1 ? new Promise((resolve) => { releaseIndex = () => resolve(index('Old')); }) : index('New')));
-  const oldIndex = search.client.getSearchIndex(LEAGUE);
-  await search.client.getSearchIndex(LEAGUE, { forceRefresh: true });
-  releaseIndex();
-  assert.equal((await oldIndex).Currency[0].name, 'New');
-  assert.equal((await search.client.getSearchIndex(LEAGUE)).Currency[0].name, 'New');
+  assert.equal(await old,120);
+  assert.equal(await rateOf(client),120);
+  assert.equal(requests[1].hour-requests[0].hour,3600);
 });
-
-test('RC16 a poe.ninja request that never answers ends as "unavailable" in limited time', { timeout: 20000 }, async () => {
-  const limits = { answerTimeoutMs: 40, downloadTimeoutMs: 40 };
-  const silent = ninjaClient(() => new Promise(() => {}), limits).client;
-  // A connection that is open keeps the process alive; a fake one needs this.
-  const alive = setInterval(() => {}, 1000);
-  try {
-    const page = await silent.getCategory(LEAGUE, 'Currency');
-    assert.deepEqual([page.unavailable, page.rates], [true, []]);
-    assert.equal((await silent.searchAll(LEAGUE, 'chaos')).unavailable, true);
-    const signals = [];
-    const stalledBody = ninjaClient((_type, init) => { signals.push(init.signal); return { ok: true, status: 200, json: () => new Promise(() => {}) }; }, limits).client;
-    assert.equal((await stalledBody.getCategory(LEAGUE, 'Currency')).unavailable, true);
-    assert.equal(signals[0].aborted, true, 'the connection is closed');
-  } finally {
-    clearInterval(alive);
+test('RC16 official exchange header and body stalls end as unavailable and abort the request',async()=>{
+  const options={answerTimeoutMs:40,downloadTimeoutMs:40};
+  const silent=exchangeClient(()=>new Promise(()=>{}),options);
+  assert.equal((await silent.client.getCategory(LEAGUE,'Currency')).unavailable,true);
+  assert.equal(silent.requests[0].signal.aborted,true);
+  assert.equal((await silent.client.searchAll(LEAGUE,'chaos')).unavailable,true);
+  const body=exchangeClient(()=>({ok:true,json:()=>new Promise(()=>{})}),options);
+  assert.equal((await body.client.getCategory(LEAGUE,'Currency')).unavailable,true);
+  assert.equal(body.requests[0].signal.aborted,true);
+});
+test('RC16 a prior-hour price does not reprice an item in the latest hour',async()=>{
+  let clock=Date.UTC(2025,11,1,12,0,0);
+  const {client}=exchangeClient((_init,n)=>n===1?market(150,[['chaos','exalted',1,10]])
+    :Response.json(historyBody(LEAGUE,[['chaos','exalted',1,20]])),{now:()=>clock});
+  const first=await client.lookupItem(LEAGUE,'Chaos Orb','Stackable Currency',null,'Currency');
+  assert.equal(first.exaltedValue,10);
+  assert.equal(first.divineExaltedRate,150);
+  clock+=3600000;
+  const latest=await client.lookupItem(LEAGUE,'Chaos Orb','Stackable Currency',null,'Currency');
+  assert.equal(latest.exaltedValue,20);
+  assert.equal(latest.divineExaltedRate,null);
+  assert.equal(latest.divineValue,null);
+});
+test('RC16 prices work without a writable cache and a missing hour is not cached',async(t)=>{
+  t.mock.method(fs,'renameSync',()=>{throw Object.assign(new Error('disk full'),{code:'ENOSPC'});});
+  const {client,requests}=exchangeClient((_init,n)=>n===1?new Response(null,{status:404}):market(160,[['chaos','exalted',1,10]]));
+  assert.equal((await client.getCategory(LEAGUE)).unavailable,true);
+  assert.equal(await rateOf(client),160);
+  assert.equal(await rateOf(client),160);
+  assert.ok((await client.getSearchIndex(LEAGUE)).Currency.some(row=>row.name==='Chaos Orb'));
+  assert.equal(requests.length,2);
+});
+test('RC16 unavailable quotes, no match and manual-only equipment stay distinct',async()=>{
+  const down=exchangeClient(()=>{throw Error('unavailable');}).client;
+  const up=exchangeClient(()=>market(150,[['chaos','exalted',1,10]])).client;
+  assert.equal((await down.searchAll(LEAGUE,'chaos')).unavailable,true);
+  assert.equal((await down.lookupItem(LEAGUE,'Chaos Orb','Stackable Currency',null,'Currency')).unavailable,true);
+  assert.equal(await up.lookupItem(LEAGUE,'Mystery Orb','Stackable Currency',null,'Currency'),null);
+  assert.equal((await up.getCategory(LEAGUE,'UniqueAccessories')).source,'manual-trade-site');
+  assert.equal((await up.lookupItem(LEAGUE,'Chaos Orb','Stackable Currency',null,'Currency')).exaltedValue,10);
+});
+test('RC16 an opt-in feed can search exact base types and variants that the exchange does not price',async()=>{
+  const client=new CurrencyRatesClient(tempDir(),{configuredPriceFeed:async({category})=>({
+    pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,rates:category==='UniqueArmours'?
+      [{name:'Fixture Toe',baseType:'Trimmed Greaves',variant:'Runeforged',primaryValue:200}]:[],
+  }),fetchImpl:()=>{throw Error('unexpected direct network lookup');}});
+  for(const query of ['fixture toe','trimmed greaves','greaves','runeforged']){
+    const {rates}=await client.searchAll(LEAGUE,query);
+    assert.deepEqual(rates.map(row=>row.name),['Fixture Toe']);
   }
 });
-
-test('RC16 an expired Divine rate is never applied to fresh prices', async (t) => {
-  let currency = () => reply(pageOf(150), 'c1');
-  const { client, requests } = ninjaClient((type) => (type === 'Currency' ? currency() : type === 'index' ? reply({ items: { UniqueWeapons: [{ name: 'Fixture Relic' }] } }) : reply(uniquePage('Fixture Relic'), 'u1')));
-  assert.equal(await rateOf(client), 150);
-  let [quote] = (await client.getCategory(LEAGUE, 'UniqueWeapons')).rates;
-  assert.equal(quote.divineValue, 1.33333, 'a fresh rate is used');
-
-  const start = Date.now();
-  t.mock.method(Date, 'now', () => start + 30 * 24 * 3600 * 1000);
-  currency = () => { throw new Error('offline'); };
-  const page = await client.getCategory(LEAGUE, 'UniqueWeapons');
-  [quote] = page.rates;
-  assert.deepEqual([quote.exaltedValue, quote.divineValue, page.divineExaltedRate], [200, undefined, null]);
-  assert.equal((await client.searchAll(LEAGUE, 'relic')).divineExaltedRate, null);
-  assert.ok(requests.length > 2);
+test('RC16 all sampled Abyssal bones retain their own exchange prices',async()=>{
+  const bones=['Gnawed Rib','Preserved Rib','Ancient Rib','Preserved Cranium','Preserved Vertebrae','Gnawed Collarbone','Ancient Jawbone','Altered Collarbone'];
+  const {client}=exchangeClient(()=>market(150,bones.map(name=>[name.toLowerCase().replace(/ /g,'-'),'exalted',1,3])));
+  for(const name of bones)assert.equal((await client.lookupItem(LEAGUE,name,'Stackable Currency',null,'Currency'))?.exaltedValue,3,name);
+  assert.ok(!guessNinjaCategories('Crib Scroll','Stackable Currency','Currency').includes('Abyss'));
 });
-
-test('RC16 a 304 does not renew a Divine rate that the page did not state itself', async (t) => {
-  const { client } = ninjaClient((type, init) => (type === 'Currency' ? reply(pageOf(150), 'c1') : init.headers['If-None-Match'] ? reply(null, 'u1', 304) : reply(uniquePage('Fixture Relic'), 'u1')));
-  await rateOf(client);
-  assert.equal((await client.getCategory(LEAGUE, 'UniqueWeapons')).divineExaltedRate, 150);
-  const start = Date.now();
-  t.mock.method(Date, 'now', () => start + 24 * 3600 * 1000);
-  assert.equal((await client.getCategory(LEAGUE, 'UniqueWeapons')).divineExaltedRate, null);
-});
-
-test('RC16 prices that were downloaded are shown and kept when the cache cannot be written', async (t) => {
-  let answer = () => reply(pageOf(150), 'c1');
-  const { client, requests } = ninjaClient((type) => (type === 'index' ? reply({ items: { Currency: [{ name: 'Chaos Orb' }] } }, 'i1') : answer()));
-  assert.equal(await rateOf(client), 150);
-  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); });
-  answer = () => reply(pageOf(160), 'c2');
-  assert.equal(await rateOf(client, { forceRefresh: true }), 160, '200');
-  assert.equal(await rateOf(client), 160, 'the older file on disk does not come back');
-  assert.equal(requests.length, 2);
-  answer = () => reply(null, 'c2', 304);
-  const unchanged = await client.getCategory(LEAGUE, 'Currency', { forceRefresh: true });
-  assert.deepEqual([unchanged.divineExaltedRate, unchanged.error], [160, undefined], '304');
-  assert.equal((await client.getSearchIndex(LEAGUE)).Currency[0].name, 'Chaos Orb');
-  t.mock.restoreAll();
-  answer = () => reply(pageOf(170), 'c3');
-  assert.equal(await rateOf(client, { forceRefresh: true }), 170);
-  assert.equal(JSON.parse(fs.readFileSync(client._cachePath(LEAGUE, 'Currency'), 'utf8')).data.divineExaltedRate, 170);
-});
-
-test('RC16 "poe.ninja has no such item" and "poe.ninja could not be asked" differ', async () => {
-  const down = ninjaClient(() => { throw new Error('down'); }).client;
-  assert.equal((await down.lookupItem(LEAGUE, 'Headhunter', 'Belts', null, 'Unique')).unavailable, true);
-  assert.equal((await down.searchAll(LEAGUE, 'headhunter')).unavailable, true);
-  assert.equal((await down.getRates(LEAGUE)).unavailable, true);
-  const up = ninjaClient((type) => (type === 'index' ? reply({ items: { Currency: [{ name: 'Chaos Orb' }] } }) : reply(pageOf(150)))).client;
-  assert.equal(await up.lookupItem(LEAGUE, 'Headhunter', 'Belts', null, 'Unique'), null);
-  assert.equal((await up.lookupItem(LEAGUE, 'Chaos Orb', 'Stackable Currency', null, 'Currency')).unavailable, undefined);
-  const nothing = await up.searchAll(LEAGUE, 'headhunter');
-  assert.deepEqual([nothing.totalMatches, nothing.matchedCategories, nothing.unavailable], [0, 0, undefined]);
-  // One category that fails makes the search incomplete, and what was found is still there.
-  const partly = ninjaClient((type) => {
-    if (type === 'UniqueArmours') return new Response('busy', { status: 503 });
-    return type === 'index' ? reply({ items: { Currency: [{ name: 'Chaos Orb' }] } }) : type === 'Currency' ? reply(pageOf(150)) : reply(uniquePage());
-  }).client;
-  const found = await partly.searchAll(LEAGUE, 'chaos orb');
-  assert.deepEqual([found.totalMatches, found.matchedCategories, found.unavailable], [1, 1, true]);
-});
-
-test('RC16 the Economy search finds base types and variants that the index does not name', async () => {
-  const trample = { name: 'Fixture Toe', baseType: 'Trimmed Greaves', variant: 'Runeforged' };
-  const { client } = ninjaClient((type) => (type === 'index' ? reply({ items: { UniqueArmours: [{ name: 'Fixture Toe' }], Runes: [{ name: 'Greaves Rune' }] } })
-    : reply(type === 'UniqueArmours' ? uniquePage(trample, 'Other') : uniquePage())));
-  for (const query of ['fixture toe', 'trimmed greaves', 'greaves', 'runeforged']) {
-    const { rates } = await client.searchAll(LEAGUE, query);
-    assert.deepEqual(rates.map((row) => row.name), ['Fixture Toe'], query);
-  }
-});
-
-test('RC16 without the search index every saved category is searched', async () => {
-  const { client } = ninjaClient((type) => { if (type === 'index') throw new Error('down'); return reply(type === 'UniqueAccessories' ? uniquePage('Headhunter') : uniquePage('Something Else')); });
-  for (const { id } of NINJA_CATEGORIES) await client.getCategory(LEAGUE, id);
-  const result = await client.searchAll(LEAGUE, 'headhunter');
-  assert.deepEqual([result.rates.map((row) => row.name), result.unavailable], [['Headhunter'], true]);
-});
-
-test('RC16 every Abyssal bone is looked up among the Abyssal bones', async () => {
-  const bones = ['Gnawed Rib', 'Preserved Rib', 'Ancient Rib', 'Preserved Cranium', 'Preserved Vertebrae', 'Gnawed Collarbone', 'Ancient Jawbone', 'Altered Collarbone'];
-  const page = { core: { primary: 'exalted', rates: {} }, items: bones.map((name) => ({ id: name, name })), lines: bones.map((id) => ({ id, primaryValue: 3 })) };
-  const { client } = ninjaClient((type) => reply(type === 'Abyss' ? page : pageOf(150)));
-  for (const name of bones) assert.equal((await client.lookupItem(LEAGUE, name, 'Stackable Currency', null, 'Currency'))?.exaltedValue, 3, name);
-  assert.ok(!guessNinjaCategories('Crib Scroll', 'Stackable Currency', 'Currency').includes('Abyss'));
-});
-
-test('RC16 prices of a league the app does not know are only ever that league\'s own', async () => {
-  const { client } = ninjaClient(() => reply(pageOf(150)));
-  await client.getCategory('Conquerors of Wraeclast', 'Currency');
-  const asked = [];
-  client.fetchImpl = async (url) => { asked.push(new URL(url).searchParams.get('league')); return reply({ core: {}, items: [], lines: [] }); };
-  const page = await client.getCategory('HC Rise of Fixtures', 'Currency');
-  assert.deepEqual([asked, page.league, page.rates, page.divineExaltedRate], [['HC Rise of Fixtures'], 'HC Rise of Fixtures', [], null]);
-  assert.match(page.browseUrl, /\/economy\/riseoffixtureshc\/currency$/);
+test('RC16 finished-hour data never supplies another league’s quote',async()=>{
+  const {client,requests}=exchangeClient(()=>market(150));
+  assert.equal(await rateOf(client),150);
+  const page=await client.getCategory('HC Rise of Fixtures','Currency');
+  assert.deepEqual([page.league,page.rates,page.divineExaltedRate],['HC Rise of Fixtures',[],null]);
+  assert.equal(requests.length,1,'the completed hour is shared, not another league’s quote');
+  assert.match(page.browseUrl,/pathofexile\.com\/trade2\/search\/poe2\//);
 });

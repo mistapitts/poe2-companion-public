@@ -8,6 +8,7 @@ const cors = require('cors');
 
 const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase, coachLessonsForPrompt } = require('./kb');
+const { COACH_1_0_1_RULES, formatCoachContext, filterLabForHabits } = require('./coach-context');
 const { checkCoachTradeOff } = require('./coach-trade-proof');
 const { guardCoachStats } = require('./coach-stat-evidence');
 const { AgentInboxManager } = require('./agent-inbox');
@@ -1517,7 +1518,7 @@ function createLocalHubServer({
       const data = await currency.searchAll(league, q, { limit: 120 });
       res.json({ ok: true, ...data });
     } catch (err) {
-      res.status(502).json({ ok: false, error: err.message || 'poe.ninja search failed', rates: [] });
+      res.status(502).json({ ok: false, error: err.message || 'Exchange history search failed', rates: [] });
     }
   });
 
@@ -3103,7 +3104,7 @@ function createLocalHubServer({
       const cfg = configStore.load();
       const {
         build = null,
-        pobLab = null,
+        pobLab: unfilteredPobLab = null,
         shopperPlan = null,
         bundleSimB = null,
         selectedMainSkills = [],
@@ -3132,6 +3133,8 @@ function createLocalHubServer({
       if (!build || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
+      const savedHabitNotes = characterMemory?.habitNotes || [];
+      const pobLab = filterLabForHabits(unfilteredPobLab,savedHabitNotes);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
@@ -3155,7 +3158,7 @@ function createLocalHubServer({
       const snapshot = summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
         analysis, coachPlaystyle, pobLab);
       const curatedLessons = coachLessonsForPrompt();
-      const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
+      const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes }, { maxChars: 2400 });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
@@ -3327,9 +3330,18 @@ function createLocalHubServer({
           verifiedSkips = bound.skips || [];
         }
       }
+      const wantLabel = row => String(row?.label || row?.queryType || row?.kind || '').slice(0,80);
+      const checkedSynergyRow = verifiedRequests.length && Array.isArray(simulationResults)
+        ? verifiedRequests.map((request,i)=>({request,result:simulationResults.filter(row=>row?.notRun!==true)[i]}))
+          .find(({request,result})=>request.kind==='synergy' && result?.kind==='synergy' &&
+            result.ok===true && result.stateRestored===true && result.label===wantLabel(request))?.result
+        : null;
+      const selectiveContext = formatCoachContext({question,pobLab,synergyScan:checkedSynergyRow,
+        mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
+      const groundedPrompt = [fullPrompt,COACH_1_0_1_RULES,selectiveContext].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
-        ? `${fullPrompt}\n\n[Not part of the calculations above. Say so if it matters for your answer]\n${earlierNotes.map((note) => `- ${note}`).join('\n')}`
-        : fullPrompt;
+        ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
+        : groundedPrompt;
       const activeProvider = feat.provider;
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
@@ -3348,7 +3360,7 @@ function createLocalHubServer({
           .find(value => typeof value === 'string' && value.trim()) || '';
         const queued = askAgent({
           feature: 'buildCoach',
-          question: fullPrompt,
+          question: groundedPrompt,
           coachTradeContext: { mainSkillName: build.mainSkillName,
             ...(mustKeep ? { coreProfile: { mustKeep: mustKeep.slice(0, 400) } } : {}),
             selectedMainSkills: Array.isArray(selectedMainSkills) ? selectedMainSkills.slice(0, 12) : [],
@@ -3390,6 +3402,7 @@ function createLocalHubServer({
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 }
    - { "kind": "history", "label": "...", "query": "keyword from earlier chat" }
+   - { "kind": "synergy", "label": "Check conditional synergies", "skillGroupIndex": 1 } (optional selected skill; local, read-only, and not evidence of combat uptime)
 3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].
 4. WEIGH CHARGE/INFUSION SUSTAIN & CATCH PoB-WARRIOR TRAPS (Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus, Inhibitor, Rakiata's Flow vs Curses/Pen, Penetration 0% floor, Chaos 2x to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop, Mana sustain).
 5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).

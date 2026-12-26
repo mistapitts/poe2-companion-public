@@ -175,9 +175,11 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 }
 
 class CurrencyRatesClient {
-  constructor(cacheDir, { fetchImpl = fetch, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
+  constructor(cacheDir, { fetchImpl = fetch, configuredPriceFeed = null, now, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
-    this.getOfficialExchangeHistory = createExchangeHistory({ fetchImpl });
+    // Only injected, opted-in functions can provide non-exchange prices. No URL or automatic fallback is accepted.
+    this.configuredPriceFeed = typeof configuredPriceFeed==='function' ? configuredPriceFeed : null;
+    this.getOfficialExchangeHistory = createExchangeHistory({ fetchImpl, now, answerTimeoutMs, downloadTimeoutMs });
     this.answerTimeoutMs = answerTimeoutMs;
     this.downloadTimeoutMs = downloadTimeoutMs;
     this.cacheDir = path.resolve(cacheDir);
@@ -251,18 +253,45 @@ class CurrencyRatesClient {
     return path.join(this.cacheDir, `ninja_v3_${safeLg}_${safeType}.json`);
   }
 
+  async _configuredCategory(category, league, base, options) {
+    if (!this.configuredPriceFeed) return null;
+    try {
+      const answer = await this.configuredPriceFeed({ league, category:category.id, forceRefresh:options.forceRefresh===true });
+      if (!answer || !Array.isArray(answer.rates) || answer.rates.length>5000) return null;
+      const native = ['exalted','divine'].includes(answer.pricePrimaryCurrency) ? answer.pricePrimaryCurrency : null;
+      const divineRate = Number.isFinite(answer.divineExaltedRate) && answer.divineExaltedRate>0 ? answer.divineExaltedRate : null;
+      const exact = answer.exaltedConversionVerified === true && (native === 'exalted' || native === 'divine' && divineRate !== null);
+      const rates = answer.rates.filter(row => row && typeof row.name==='string' && row.name.length<=120 &&
+        Number.isFinite(row.primaryValue) && row.primaryValue>0).map(row => {
+        const quote = exact ? row.primaryValue * (native==='exalted' ? 1 : divineRate) : null;
+        return { id:String(row.id||'').slice(0,100), name:row.name, baseType:String(row.baseType||'').slice(0,120),
+          variant:String(row.variant||'').slice(0,120), detailsId:String(row.detailsId||'').slice(0,140),
+          rarity:row.rarity, listingCount:Number.isFinite(row.listingCount)?row.listingCount:null,
+          primaryValue:row.primaryValue, primaryCurrency:native, exactNativeValue:row.primaryValue, nativeCurrency:native, currency:native,
+          exaltedValue:quote, exactExaltedValue:quote,
+          divineValue:native==='divine'?row.primaryValue:(quote!==null && divineRate?quote/divineRate:null) };
+      });
+      return { ...base, rates, totalItems:rates.length, pricePrimaryCurrency:native,
+        divineExaltedRate:divineRate, exaltedConversionVerified:exact, source:'Configured price feed' };
+    } catch {
+      return { ...base, unavailable:true, source:'Configured price feed', error:'The configured price feed did not answer.' };
+    }
+  }
+
   async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', options = {}) {
     const category = NINJA_CATEGORIES.find(row => row.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
     const base = { league, category:category.id, categoryLabel:category.label, categoryGroup:category.group,
       categorySlug:category.slug, view:category.view, browseUrl:'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league),
       rates:[], totalItems:0, divineExaltedRate:null, exaltedConversionVerified:false };
+    const configured = await this._configuredCategory(category,league,base,options);
+    if(configured) return configured;
     if(category.view !== 'exchange') return { ...base, unavailable:true, source:'manual-trade-site',
       error:'This item is not listed on the Currency Exchange. Open the official trade site to check prices.' };
     try {
       const result=await this.getOfficialExchangeHistory(league,options);
       const rates=result.rates.filter(row=>guessNinjaCategories(row.name).includes(category.id) || category.id==='Currency' && / Orb$/.test(row.name));
       return { ...base, ...result, rates, totalItems:rates.length, schemaVersion:CACHE_SCHEMA_VERSION,
-        source:'GGG Currency Exchange History', pricePrimaryCurrency:'exalted', exaltedConversionVerified:rates.length>0,
+        source:'GGG Currency Exchange History', pricePrimaryCurrency:result.rates.length?'exalted':null, exaltedConversionVerified:result.rates.length>0,
         updatedAt:new Date((result.hour+3600)*1000).toISOString(), historyHour:result.hour };
     } catch {
       return { ...base, unavailable:true, source:'offline-fallback',
@@ -286,6 +315,7 @@ class CurrencyRatesClient {
   async getSearchIndex(league = 'Conquerors of Wraeclast', options = {}) {
     const row=await this.getCategory(league,'Currency',options);
     if(row.unavailable) return null;
+    if(this.configuredPriceFeed) return { Currency:row.rates };
     const result = await this.getOfficialExchangeHistory(league);
     const index = { Currency:row.rates };
     for (const rate of result.rates) {
@@ -310,6 +340,22 @@ class CurrencyRatesClient {
     }
     const tokens = q.split(/\s+/).filter(Boolean);
     const matchesQuery = (hay) => tokens.every((tok) => hay.includes(tok));
+    if (!this.configuredPriceFeed) {
+      try {
+        const val=await this.getOfficialExchangeHistory(league);
+        const result=val.rates.map(row=>{
+          const category=guessNinjaCategories(row.name)[0] || 'Currency';
+          const meta=NINJA_CATEGORIES.find(x=>x.id===category);
+          return {...row,category,categoryLabel:meta?.label||category,categoryIcon:meta?.icon||''};
+        }).filter(row=>matchesQuery((row.name+' '+row.categoryLabel).toLowerCase()))
+          .sort((a,b)=>Number(b.name.toLowerCase()===q)-Number(a.name.toLowerCase()===q)||b.exaltedValue-a.exaltedValue||a.name.localeCompare(b.name));
+        return {league,query:String(query).trim(),rates:result.slice(0,Math.max(10,Math.min(200,Number(limit)||100))),
+          totalMatches:result.length,matchedCategories:new Set(result.map(row=>row.category)).size,
+          divineExaltedRate:val.divineExaltedRate,possiblyTruncated:val.possiblyTruncated,historyHour:val.hour};
+      } catch {
+        return {league,query:String(query).trim(),rates:[],totalMatches:0,matchedCategories:0,divineExaltedRate:null,unavailable:true};
+      }
+    }
 
     let indexItems = null;
     try {
@@ -339,7 +385,8 @@ class CurrencyRatesClient {
         }
       }
       if (q.length >= 3) {
-        // Equipment is not valued by the exchange history feed.
+        // Only an explicitly configured price source may quote equipment.
+        for (const c of NINJA_CATEGORIES) if(c.view!=='exchange') matchedCatIds.add(c.id);
       }
     } else {
       // Offline/fallback: search already-cached categories on disk
@@ -438,6 +485,20 @@ class CurrencyRatesClient {
       targets.unshift(`${cleanName.toLowerCase()} (level ${gemLevel})`);
     }
 
+    if (!this.configuredPriceFeed && (exchange || candidates.some(id=>NINJA_CATEGORIES.find(c=>c.id===id)?.view==='exchange'))
+        && !wantsSpecialBase && !/^Unique$/i.test(rarity) && !equipmentCategory(itemClass) && !/waystone|tablet|charm|flask|jewel/i.test(itemClass)) {
+      try {
+        const history=await this.getOfficialExchangeHistory(league);
+        const normalized = value => String(value||'').toLowerCase().replace(/['’]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+        const matches = targets.map(normalized);
+        const row=history.rates.find(rate=>matches.includes(normalized(rate.name))||matches.includes(normalized(rate.id)));
+        if (!row) return history.possiblyTruncated ? {unavailable:true,possiblyTruncated:true} : null;
+        const category=guessNinjaCategories(row.name,itemClass,rarity)[0] || 'Currency';
+        return {...row,league,category,categoryLabel:NINJA_CATEGORIES.find(c=>c.id===category)?.label||category,
+          divineExaltedRate:history.divineExaltedRate,pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,
+          source:'GGG Currency Exchange History',historyHour:history.hour,possiblyTruncated:history.possiblyTruncated};
+      } catch { return {unavailable:true}; }
+    }
     let unavailable = false;
     if (exchange) candidates.push(null);
     for (const catId of candidates) {

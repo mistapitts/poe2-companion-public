@@ -294,15 +294,9 @@ test('RC12 P1-10, P1-14, P1-16, P2-05..P2-13, P2-19, P2-23..P2-27: Hub, AI guard
 
   // Currency cache enforces schemaVersion 2 & preserves originalCurrency when unverified
   const cur = new CurrencyRatesClient(dir, {
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      headers: new Map(),
-      json: async () => ({
-        core: { primary: 'divine', rates: {} },
-        lines: [{ id: '1', name: 'Headhunter', baseType: 'Heavy Belt', primaryValue: 25, listingCount: 10 }],
-      }),
-    }),
+    configuredPriceFeed:async()=>({pricePrimaryCurrency:'divine',exaltedConversionVerified:false,
+      rates:[{id:'1',name:'Headhunter',baseType:'Heavy Belt',primaryValue:25,listingCount:10}]}),
+    fetchImpl:async()=>{throw Error('Non-exchange item quotes cannot fetch directly');},
   });
   const unverified = await cur.lookupItem('Conquerors of Wraeclast', 'Headhunter', 'Belt', null, 'Unique', 'Heavy Belt');
   assert.equal(unverified?.exaltedConversionVerified, false);

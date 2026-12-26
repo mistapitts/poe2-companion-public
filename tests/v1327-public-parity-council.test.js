@@ -39,18 +39,11 @@ test('CurrencyRatesClient.lookupItem matches exact baseType and excludes Runemas
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-curr-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const client = new CurrencyRatesClient(tmpDir, {
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      headers: new Map(),
-      json: async () => ({
-        core: { primary: 'exalted', rates: { divine: 0.004 } },
-        lines: [
-          { id: '1', name: 'Trampletoe', baseType: 'Runemastered Trimmed Greaves', primaryValue: 6800, listingCount: 12, detailsId: 'trampletoe-runemastered' },
-          { id: '2', name: 'Trampletoe', baseType: 'Trimmed Greaves', primaryValue: 5, listingCount: 400, detailsId: 'trampletoe-trimmed-greaves' },
-        ],
-      }),
-    }),
+    configuredPriceFeed:async()=>({pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,rates:[
+      {id:'1',name:'Trampletoe',baseType:'Runemastered Trimmed Greaves',primaryValue:6800,listingCount:12,detailsId:'trampletoe-runemastered'},
+      {id:'2',name:'Trampletoe',baseType:'Trimmed Greaves',primaryValue:5,listingCount:400,detailsId:'trampletoe-trimmed-greaves'},
+    ]}),
+    fetchImpl:async()=>{throw Error('Exact equipment quotes must not use the official exchange endpoint');},
   });
   const normalHit = await client.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Trimmed Greaves');
   assert.ok(normalHit);

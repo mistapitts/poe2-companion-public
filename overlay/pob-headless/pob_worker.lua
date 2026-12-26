@@ -94,8 +94,8 @@ end
 
 local dkjson = require("dkjson")
 local build = __mainObject__.main.modes["BUILD"]
-local coachSynergy = dofile(headlessDir .. "/coach_synergy.lua")
-local coachPack = coachSynergy.open(headlessDir)
+_G.__coachSynergyState = { module = dofile(headlessDir .. "/coach_synergy.lua") }
+_G.__coachSynergyState.pack = _G.__coachSynergyState.module.open(headlessDir)
 
 local currentRawXml = nil
 local currentCharName = "Exile"
@@ -2778,7 +2778,13 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
         local m = measure({ addNodes = asSet(node.path) })
         if m and (m.dps > 0.5 or m.ehp > 0.5 or (m.defBonus or 0) >= 2.0) then
           local pts = node.pathDist
+          local always = type(node.sd) == "table" and #node.sd > 0
+          for _, line in ipairs(node.sd or {}) do
+            if type(line) ~= "string" or not line:match("^%d+%% increased [A-Za-z ]+$") then always = false; break end
+            if line:lower():match(" while ") or line:lower():match(" if ") or line:lower():match(" with ") then always = false; break end
+          end
           table.insert(nextPassives, {
+            unconditional = always,
             id = tostring(id),
             name = node.dn,
             type = node.type,
@@ -3804,7 +3810,7 @@ end
 
 -- The changes to the PoB2 configuration a request asks for, checked against the options PoB2 really has.
 local function readConfigOverrides(overrides, notes, leaveOut)
-  local changes, issues = coachSynergy.validateOverrides(coachPack, overrides)
+  local changes, issues = _G.__coachSynergyState.module.validateOverrides(_G.__coachSynergyState.pack, overrides)
   for _, issue in ipairs(issues) do leaveOut(issue) end
   for key, value in pairs(changes) do table.insert(notes, "Config " .. key .. "=" .. tostring(value)) end
   return changes
@@ -5744,7 +5750,7 @@ while true do
         local opened = openRequestedBuild(req)
         if not opened.ok then return opened end
         if cmd == "COACH_SYNERGY_SCAN" then
-          local result = coachSynergy.scan(coachPack, build, {
+          local result = _G.__coachSynergyState.module.scan(_G.__coachSynergyState.pack, build, {
             slimMode=req.slimMode == true, socketGroupIndex=req.socketGroupIndex,
             saveSelection=saveSkillSelectionState,
             restoreSelection=function(state) restoreSkillSelectionState(state, true) end,

@@ -1,3 +1,4 @@
+require('./helpers/isolated-env');
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
@@ -12,7 +13,7 @@ function card(id,game,patchFamily,confidence='checked'){
     layer2:{game,patchFamily,confidence,worksWith:['Second Signal'],example:'Example with a mock rule only.'}};
 }
 const stub={ id:'poe1-stub',game:'Stub One',patchFamily:'X.1',states:[{id:'heated',name:'Heated'}],sources:{},switches:[],patchDiffs:[],
-  bossBenchmarks:[],cards:[card('pass','Stub One','X.1.4'),card('other-game','Stub Two','X.1'),
+  bossBenchmarks:[],cards:[card('pass','Stub One','X.1'),card('other-game','Stub Two','X.1'),
     card('other-patch','Stub One','X.10'),card('joke','Stub One','X.1','joke'),card('retracted','Stub One','X.1','retracted')],
   wordingRules:{},stackRules:{},calculatorAdapter:{} };
 test('shared core is game-agnostic and imports no edition adapter',()=>{

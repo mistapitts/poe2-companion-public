@@ -2787,7 +2787,7 @@ function renderNinjaOverviewMeta() {
   const d = state.ninjaData;
   const title = `${d.league} · ${d.categoryLabel || d.category}`;
   if (d.unavailable || d.error) {
-    $('ninja-meta').textContent = `${title} · poe.ninja could not be reached`;
+    $('ninja-meta').textContent = `${title} · exchange history is unavailable`;
     return;
   }
   const divNote = d.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(d.divineExaltedRate)} ex` : '';
@@ -2860,7 +2860,7 @@ async function loadNinjaHub(forceRefresh = false) {
   const metaEl = $('ninja-meta');
   if (!listEl || !metaEl) return;
   const reqSeq = ++state.ninjaReqSeq;
-  listEl.innerHTML = '<div class="muted small">⏳ Loading live poe.ninja PoE 2 prices...</div>';
+  listEl.innerHTML = '<div class="muted small">⏳ Loading completed prices from the Path of Exile 2 exchange history...</div>';
 
   try {
     const data = await localFetch(
@@ -2872,8 +2872,8 @@ async function loadNinjaHub(forceRefresh = false) {
     renderNinjaList();
   } catch (err) {
     if (reqSeq !== state.ninjaReqSeq) return;
-    metaEl.textContent = 'Could not reach poe.ninja right now.';
-    listEl.innerHTML = `<div class="muted small">Could not load poe.ninja prices: ${escapeHtml(err.message)}</div>`;
+    metaEl.textContent = 'Exchange history is not available right now.';
+    listEl.innerHTML = `<div class="muted small">Could not load exchange prices: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -2883,8 +2883,8 @@ async function runNinjaGlobalSearch(q) {
   if (!listEl || !metaEl) return;
 
   const reqSeq = ++state.ninjaReqSeq;
-  metaEl.textContent = `Searching all 24 poe.ninja categories for "${q}"...`;
-  listEl.innerHTML = '<div class="muted small">Searching across all poe.ninja PoE 2 categories...</div>';
+  metaEl.textContent = `Searching available exchange prices for "${q}"...`;
+  listEl.innerHTML = '<div class="muted small">Searching completed Path of Exile 2 exchange trades...</div>';
   try {
     const data = await localFetch(`/api/ninja/search?league=${encodeURIComponent(getSelectedNinjaLeague())}&q=${encodeURIComponent(q)}`);
     if (reqSeq !== state.ninjaReqSeq) return;
@@ -2892,14 +2892,14 @@ async function runNinjaGlobalSearch(q) {
     const divNote = data.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(data.divineExaltedRate)} ex` : '';
     const count = `${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'}`;
     metaEl.textContent = data.unavailable
-      ? `Search "${data.query}" (${data.league}) · ${count} so far. poe.ninja did not answer everywhere, so items can be missing.${divNote}`
+      ? `Search "${data.query}" (${data.league}) · ${count} so far. Some price groups are unavailable, so items can be missing.${divNote}`
       : `Global Search "${data.query}" · ${count} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
     renderNinjaList();
   } catch (err) {
     if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaSearchResults = null;
     metaEl.textContent = 'The search did not work.';
-    listEl.innerHTML = `<div class="muted small">Could not search poe.ninja: ${escapeHtml(err?.message || 'no answer')}. Click Refresh to try again.</div>`;
+    listEl.innerHTML = `<div class="muted small">Could not search exchange history: ${escapeHtml(err?.message || 'no answer')}. Click Refresh to try again.</div>`;
   }
 }
 
@@ -2912,7 +2912,7 @@ function renderNinjaList() {
   if (!data || !Array.isArray(data.rates) || !data.rates.length) {
     listEl.innerHTML = `<div class="muted small">${escapeHtml(
       isGlobal
-        ? (data.unavailable ? `Nothing found for "${q}" yet, because poe.ninja could not be reached. Click Refresh to try again.` : `No items across any poe.ninja category matched "${q}".`)
+        ? (data.unavailable ? `Nothing found for "${q}" yet, because exchange prices are unavailable. Click Refresh to try again.` : `No items across any poe.ninja category matched "${q}".`)
         : !data ? 'No prices loaded yet. Click Refresh to try again.' : (data.error || 'No items returned for this category yet.')
     )}</div>`;
     return;
@@ -2921,7 +2921,7 @@ function renderNinjaList() {
     ? data.rates
     : (q ? data.rates.filter((r) => `${r.name || ''} ${r.baseType || ''} ${r.variant || ''}`.toLowerCase().includes(q)) : data.rates);
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="muted small">No items matched "${escapeHtml(q)}". Type 2+ characters to search across ALL 24 poe.ninja categories!</div>`;
+    listEl.innerHTML = `<div class="muted small">No items matched "${escapeHtml(q)}". Type 2+ characters to search available exchange prices!</div>`;
     return;
   }
   const sameLeagueNinjaRate = (state.ninjaData && data && String(state.ninjaData.league || '').toLowerCase() === String(data.league || '').toLowerCase())
@@ -2946,7 +2946,7 @@ function renderNinjaList() {
       <div class="ninja-row-right">
         <span class="currency-val">${formatCurrencyRateDisplay(r, divRate)}</span>
         ${formatTrendBadge(r.changePct)}
-        <button type="button" class="ninja-link-btn" title="Open price graph on poe.ninja">↗</button>
+        <button type="button" class="ninja-link-btn" title="Open price source">↗</button>
       </div>
     `;
     row.querySelector('.ninja-link-btn').onclick = () => {
@@ -4105,7 +4105,7 @@ function renderAskCoachFreshness() {
     touchAskCoachIdleTimer();
   });
   wrap.querySelector('#ask-fresh-update-btn')?.addEventListener('click', (event) => {
-    window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event.currentTarget);
+    window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event?.currentTarget || $('ask-fresh-update-btn'));
     touchAskCoachIdleTimer();
   });
 }
@@ -4339,7 +4339,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
       ? ''
       : wantedWords.length
         ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(wantedWords.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
-        : '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>';
+        : '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant prices were returned by the configured source — verify the exact base type before pricing an ordinary item.</div>';
     const rows = uniqueMatches.map((m) => {
       const hasVerifiedEx = m.exaltedConversionVerified === true && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue)) && Number(m.exaltedValue) > 0;
       let priceLabel = '';
@@ -4366,16 +4366,16 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
     }).join('');
     const incompleteHtml = isIncomplete
-      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ poe.ninja did not send all of its price lists, so a better match can be missing.</div>'
+      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ some exchange prices are unavailable, so a better match can be missing.</div>'
       : '';
     box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${incompleteHtml}${specialMismatchHtml}${rows}</div>`;
   } else {
     const name = `<strong>${escapeHtml(bestQuery)}</strong>`;
     const result = !answeredCount
-      ? `⚠ Could not reach poe.ninja right now to check ${name}. Check your connection or open Trade directly:`
+      ? `⚠ No automatic exchange quote was available for ${name}. Check your connection or open Trade directly:`
       : isIncomplete
-        ? `⚠ ${name} was not found, but poe.ninja did not send all of its price lists. Try again in a moment or open Trade directly:`
-        : `No exact poe.ninja match for ${name}:`;
+        ? `⚠ ${name} was not found, but some exchange prices are unavailable. Try again in a moment or open Trade directly:`
+        : `No exact exchange price for ${name}:`;
     box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>${result}</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
       openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
@@ -5814,7 +5814,7 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
 }
 
 const dangerFilterKey = (filter) => JSON.stringify([filter.name, filter.rules || []]);
-const NINJA_PRICE_MISSING = 'poe.ninja could not be reached, so its price is missing here.';
+const NINJA_PRICE_MISSING = 'No exchange price is available here. Use the trade site for items outside the exchange.';
 const isNinjaUnavailable = (data) => data.ninjaUnavailable === true || data.ninjaMatch?.unavailable === true;
 
 function showPriceReadStatus(text) {
@@ -8153,7 +8153,7 @@ async function init() {
     showToast('Item Attached to Build Coach!', chip.label || 'Copied Item');
     touchAskCoachIdleTimer();
   });
-  $('ask-coach-update-pob-btn')?.addEventListener('click', (event) => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event.currentTarget); touchAskCoachIdleTimer(); });
+  $('ask-coach-update-pob-btn')?.addEventListener('click', (event) => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event?.currentTarget || $('ask-coach-update-pob-btn')); touchAskCoachIdleTimer(); });
   $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
   $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-clear-btn')?.addEventListener('click', async () => {

@@ -944,4 +944,7 @@ function coachLessonsForPrompt() {
     .slice(0, 20).map(text => '- ' + text).join('\n');
 }
 
-module.exports = { KnowledgeBase, coachLessonsForPrompt, atomicWriteText, sha256, extractActNumbers, stripSourceLines };
+const { getSharedPoe2LocalIndex } = require('./coach-packs/poe2-1.0');
+const { selectCoachCardsForPrompt, exactLocalPoE2Evidence } = require('./coach-context');
+
+module.exports = { getSharedPoe2LocalIndex, selectCoachCardsForPrompt, exactLocalPoE2Evidence, KnowledgeBase, coachLessonsForPrompt, atomicWriteText, sha256, extractActNumbers, stripSourceLines };

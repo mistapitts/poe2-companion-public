@@ -1295,6 +1295,7 @@
       return {
         coreProfile: bState.memory?.coreProfile ? { ...bState.memory.coreProfile } : undefined,
         decisions: (bState.memory?.decisions || []).map((decision) => ({ ...decision })),
+        habitNotes: (bState.memory?.habitNotes || []).slice(0,100),
         dreamNotes: [...(bState.memory?.dreamNotes || [])],
         playstyle: { ...bState.playstyle, focusTick: getEffectiveFocusTick() },
       };
@@ -4430,7 +4431,7 @@
         </details>
       `;
 
-      $('build-fresh-update-btn')?.addEventListener('click', event => updateCharacterSheet(event.currentTarget));
+      $('build-fresh-update-btn')?.addEventListener('click', event => updateCharacterSheet(event?.currentTarget || $('build-fresh-update-btn')));
       $('build-fresh-ok-btn')?.addEventListener('click', () => {
         bState.freshnessConfirmedAt = Date.now();
         box.classList.add('hidden');
@@ -5462,6 +5463,17 @@
         : '';
     }
 
+    async function tryPlayerHabitCommand(question) {
+      const op = window.POE2_COACH_HABITS?.operationFromExplicitText?.(question);
+      if (!op) return null;
+      if (!bState.build || bState.build.isReferenceBuild) return {ok:false, reply:'Choose your own saved character before keeping a build note.',modelLabel:'Build Coach'};
+      const saved = await persistMemoryPatch({habitNoteOps:{playerText:question}});
+      const reply = saved ? (op.op === 'add' ? 'Saved a kept-choice note for this character.' : 'Removed that kept-choice note from active use for this character.')
+        : 'That local note was not saved. Check which character is open and try again.';
+      showToast('Character memory',reply);
+      return {ok:saved,reply,modelLabel:'Build Coach',localOnly:true};
+    }
+
     async function executeCoachTurn({
       question = '',
       answeringFor = null,
@@ -5492,6 +5504,10 @@
       }
       if (bState.loadingChat || clearChatInFlight) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
+      }
+      if (source === 'coach' && window.POE2_COACH_HABITS?.operationFromExplicitText?.(q)) {
+        const localHabitReply = await tryPlayerHabitCommand(q);
+        if (localHabitReply) return localHabitReply;
       }
       const mismatch = answeringFor && findAnswerMismatch(answeringFor);
       if (mismatch) return { ok: false, reply: mismatch, modelLabel: 'Build Coach' };
@@ -6322,7 +6338,7 @@
 
       api.onZoneChanged?.(({ inSafeZone }) => { isLastZoneSafe = inSafeZone ?? null; });
 
-      $('build-smart-pob-btn')?.addEventListener('click', event => updateCharacterSheet(event.currentTarget));
+      $('build-smart-pob-btn')?.addEventListener('click', event => updateCharacterSheet(event?.currentTarget || $('build-smart-pob-btn')));
 
       $('build-paste-toggle-btn')?.addEventListener('click', () => {
         $('build-paste-box')?.classList.toggle('hidden');

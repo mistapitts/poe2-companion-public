@@ -147,11 +147,21 @@ function M.scan(pack, build, opts)
     return { ok=false, error="This Path of Building setup does not offer synergy checks." }
   end
   local started = os.clock()
-  local seconds = opts.slimMode and 3 or 6
+  local capMs = opts.slimMode and 3000 or 6000
+  local reserveMs = opts.slimMode and 750 or 1050 -- cleanup plus one in-flight calculation
+  local observedMs = 0
   local truncated = false
+  local function elapsed() return (os.clock() - started) * 1000 end
   local function expired()
-    if os.clock() - started >= seconds then truncated = true end
+    if elapsed() + math.max(reserveMs, observedMs * 1.5 + 350) >= capMs then truncated = true end
     return truncated
+  end
+  local function limited(fn, ...)
+    if expired() then return nil end
+    local begin = elapsed()
+    local a, b = fn(...)
+    observedMs = math.max(observedMs, elapsed() - begin)
+    return a, b
   end
   local tab, input = build.configTab, build.configTab.input
   local original = copy(input)
@@ -161,6 +171,11 @@ function M.scan(pack, build, opts)
   local cfgSet = tab.configSets and tab.configSets[tab.activeConfigSetId]
   local blocks = cfgSet and cfgSet.customModsList
   local savedBlocks = blocks and copy(blocks)
+  local function sameMap(a, b)
+    for k, v in pairs(a) do if b[k] ~= v then return false end end
+    for k, v in pairs(b) do if a[k] ~= v then return false end end
+    return true
+  end
   local function modelModifier(line, fn)
     local existing = input.customMods
     local tempBlock
@@ -172,7 +187,7 @@ function M.scan(pack, build, opts)
       end
     end
     if not tempBlock then input.customMods = (existing and existing ~= "" and existing .. "\n" or "") .. line end
-    local ok, value = pcall(function() opts.rebuild(); return fn() end)
+    local ok, value = pcall(function() limited(opts.rebuild); if not expired() then return fn() end end)
     if tempBlock then
       for i = #blocks, 1, -1 do if blocks[i] == tempBlock then table.remove(blocks,i) end end
     else input.customMods = existing end
@@ -186,6 +201,10 @@ function M.scan(pack, build, opts)
     if blocks then cfgSet.customModsList = blocks; replace(blocks, savedBlocks) end
     opts.restoreSelection(groupSelected)
     opts.rebuild()
+    return tab.input == input and sameMap(tab.input, original)
+      and build.mainSocketGroup == selected and (not item or item.weaponSet == weapon)
+      and input.customMods == original.customMods
+      and (not blocks or (cfgSet.customModsList == blocks and sameMap(blocks, savedBlocks)))
   end
   local ok, result = pcall(function()
     local spec, index, available = build.spec, {}, {}
@@ -197,7 +216,7 @@ function M.scan(pack, build, opts)
       if not groups[selectedGroup] or groups[selectedGroup].enabled == false then
         return { ok=false, error="That skill group is not enabled." }
       end
-      opts.select(selectedGroup)
+      limited(opts.select, selectedGroup)
     end
     -- Stage 0: current-tree index. Census identities must still match the live node.
     local registryKeys = {}
@@ -246,7 +265,8 @@ function M.scan(pack, build, opts)
     table.sort(index, function(a,b) if a.score == b.score then return a.key < b.key end return a.score > b.score end)
     local wake, pairsOut, stacks, secondary = {}, {}, {}, {}
     if expired() then return { ok=true, states=available } end
-    local calculator, off = opts.calculator()
+    local calculator, off = limited(opts.calculator)
+    if not calculator then return {ok=true, states=available} end
     local baseline = profile(off)
     local maxStates, maxPairs = opts.slimMode and 6 or 12, opts.slimMode and 16 or 40
     local offMemo = {}
@@ -255,14 +275,14 @@ function M.scan(pack, build, opts)
       for i, group in ipairs(build.skillsTab.socketGroupList) do
         if expired() or #secondary >= (opts.slimMode and 3 or 6) then break end
         if i ~= primary and group.enabled ~= false then
-          local okSecondary, out = pcall(calculator, { mainSocketGroup=i })
+          local okSecondary, out = pcall(limited, calculator, { mainSocketGroup=i })
           if okSecondary and type(out) == "table" then secondary[#secondary + 1] = { index=i, stats=profile(out) } end
         end
       end
     end
     local function modified(cf, row, base)
       local change = row.active and { removeNodes=row.set } or { addNodes=row.set }
-      local out = cf(change)
+      local out = limited(cf, change)
       if type(out) ~= "table" then return end
       out = profile(out)
       if row.active then return gain(base, out) end
@@ -275,7 +295,8 @@ function M.scan(pack, build, opts)
         if expired() then break end
         if descriptorAccepts(state.desc, v) and v ~= input[state.key] then
           local saved = copy(input)
-          local freshOff, freshBase = opts.calculator()
+          local freshOff, freshBase = limited(opts.calculator)
+          if not freshOff then break end
           freshBase = profile(freshBase)
           for j, row in ipairs(state.b) do
             if j > 24 or expired() then break end
@@ -284,8 +305,9 @@ function M.scan(pack, build, opts)
           if expired() then break end
           for _, k in ipairs(state.desc[6]) do if on(input[k]) then input[k] = nil end end
           input[state.key] = v
-          opts.rebuild()
-          local cf, out = opts.calculator()
+          limited(opts.rebuild)
+          local cf, out = limited(opts.calculator)
+          if not cf then replace(input, saved); break end
           local base = profile(out)
           for j, row in ipairs(state.b) do
             if j > 24 or expired() then break end
@@ -299,7 +321,7 @@ function M.scan(pack, build, opts)
                 probe=v, deltaOff=offMemo[resultKey], deltaOn=delta, conditional=true }
             end
           end
-          replace(input, saved); opts.rebuild()
+          replace(input, saved); limited(opts.rebuild)
         end
       end
       -- Stage 2: producer/reward candidates, never measure a fabricated toggle as earned uptime.
@@ -314,13 +336,14 @@ function M.scan(pack, build, opts)
               pair.confidence = "mechanics_map_plus_pob2_probe"
               pair.caution = "Part of this interaction is not read by Path of Building."
             elseif not a.active and not b.active then
-              local cf, raw = opts.calculator()
+              local cf, raw = limited(opts.calculator)
+              if not cf then break end
               local base = profile(raw)
               local adding = copy(a.set)
               for k in pairs(b.set) do adding[k] = true end
-              local xa = cf({ addNodes=a.set })
-              local xb = not expired() and cf({ addNodes=b.set })
-              local xy = not expired() and cf({ addNodes=adding })
+              local xa = limited(cf, { addNodes=a.set })
+              local xb = limited(cf, { addNodes=b.set })
+              local xy = limited(cf, { addNodes=adding })
               if type(xa) == "table" and type(xb) == "table" and type(xy) == "table" then
                 local aa, bb, ab = gain(profile(xa), base), gain(profile(xb), base), gain(profile(xy), base)
                 pair.aDelta, pair.bDelta, pair.pairDelta = aa, bb, ab
@@ -353,8 +376,8 @@ function M.scan(pack, build, opts)
           if not seen[candidate[3]] then
             seen[candidate[3]] = true
             local after = modelModifier(candidate[3], function()
-              local _, out = opts.calculator()
-              return profile(out)
+              local calculate, out = limited(opts.calculator)
+              return calculate and profile(out) or nil
             end)
             if after and after.duration then
               local before = baseline.duration
@@ -373,11 +396,19 @@ function M.scan(pack, build, opts)
     return { ok=true, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
       limitations={ "Scenario switches do not prove uptime.", "Per-slot attribution is shown only where measured.", "Missing values are not zero." } }
   end)
-  local restored = pcall(restore)
-  if not restored then return { ok=false, stateRestoreFailed=true, error="Path of Building could not restore the original calculation." } end
-  if not ok then return { ok=false, error="Path of Building could not finish these synergy checks." } end
-  expired()
-  result.truncated, result.budgetMsUsed = truncated, math.floor((os.clock() - started) * 1000 + 0.5)
+  local cleanupOk, restored = pcall(restore)
+  local used = math.ceil(elapsed())
+  if not cleanupOk or not restored then
+    return { ok=false, stateRestored=false, stateRestoreFailed=true, budgetMsUsed=used,
+      error="Path of Building could not restore the original calculation." }
+  end
+  if used > capMs then
+    -- A native calculation cannot be interrupted here. Never report an over-budget run as a pass.
+    return { ok=false, stateRestored=true, truncated=true, budgetMsUsed=used,
+      error="Path of Building took too long for this check." }
+  end
+  if not ok then return { ok=false, stateRestored=true, budgetMsUsed=used, error="Path of Building could not finish these synergy checks." } end
+  result.stateRestored, result.truncated, result.budgetMsUsed = true, truncated, used
   return result
 end
 return M

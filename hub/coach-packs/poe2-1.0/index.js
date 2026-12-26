@@ -80,4 +80,5 @@ function dataLessons(){
   const rows=require('../../../kb/coach_lessons.json');
   return (Array.isArray(rows) ? rows : rows.lessons || []).map(row => row.lesson || row.text).filter(Boolean);
 }
-module.exports={pack,localIndex,permitsSwitch,validateConfigOverrides};
+function getSharedPoe2LocalIndex() { return localIndex; }
+module.exports={pack,localIndex,getSharedPoe2LocalIndex,permitsSwitch,validateConfigOverrides};

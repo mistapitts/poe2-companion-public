@@ -4,13 +4,16 @@ const { rows } = require('./pack-contract');
 const normalize = s => String(s || '').normalize('NFKC').toLowerCase().trim();
 const values = v => Array.isArray(v) ? v : [];
 const words = s => normalize(s).match(/[\p{L}\p{N}_'-]+/gu) || [];
-const PREAMBLE = 'Judgment patterns guide what to check and show creator trade-offs. Local calculations and your saved goals and habits remain authoritative.';
+const PREAMBLE = "Judgment patterns below guide what to check and surface creator trade-offs; local calculations and the player's saved goals/habits remain authoritative.";
 const badStatus = s => ['joke','retracted'].includes(normalize(s));
 function compatible(pack, card) {
-  const raw = card.layer2?.patchFamily || card.layer2?.patch;
+  const family = card.layer2?.patchFamily;
+  if (family !== undefined && family !== pack.patchFamily) return false;
+  const raw = family || card.layer2?.patch;
   const patch = String(raw || '');
   return card.layer2?.game === pack.game && (patch === pack.patchFamily || patch.startsWith(pack.patchFamily + '.')) &&
-    ![card.confidence,card.verifiedStatus,card.layer1?.confidence,card.layer2?.confidence,card.layer2?.verifiedStatus].some(badStatus);
+    ![card.confidence,card.verifiedStatus,card.layer1?.confidence,card.layer2?.confidence,card.layer2?.verifiedStatus].some(badStatus) &&
+    !values(card.layer2?.citations).some(cite => badStatus(cite?.status) || badStatus(cite?.confidence));
 }
 function createCardRetriever(pack, { pinnedLessons = [] } = {}) {
   const cards = rows(pack.cards,'cards').filter(card => compatible(pack,card));

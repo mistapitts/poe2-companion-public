@@ -24,6 +24,7 @@ function applyHabitNote(memory, action, { playerConfirmed = false, characterId, 
   if(action.op==='retire') {
     return prior ? { ...memory,habitNotes:notes.map(row=>row===prior?{...row,status:'retired',updatedAt:ts}:row) } : memory;
   }
+  if (!prior && notes.length >= 100) return memory;
   const [row] = normalizeHabitNotes([{ ...action,id:prior?.id,scope:'character_only',createdAt:prior?.createdAt || ts,updatedAt:ts,status:'active' }]);
   return row ? { ...memory,habitNotes:[...notes.filter(x=>x!==prior),row] } : memory;
 }

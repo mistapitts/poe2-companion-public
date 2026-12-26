@@ -44,13 +44,15 @@ const enter = (zone) => [line('Got Instance Details from login server', 'DEBUG')
 const levelUp = (name, level) => line(`: ${name} (Huntress) is now level ${level}`);
 const logText = (...lines) => lines.flat().map((l) => `${l}\r\n`).join('');
 
+const { isOfficialExchangeRequest } = require('./helpers/fake-internet');
+
 /** Answers for the internet, and remembers what the app asked it. */
 function fakeInternet(t) {
   const realFetch = globalThis.fetch;
   const net = {
     realFetch,
     requests: [],
-    prices: async () => { throw new Error('poe.ninja is down'); },
+    prices: async () => { throw new Error('official exchange history is down'); },
     trade: async (url) => reply(/\/search\//.test(url) ? { id: 'q1', total: 0, result: [] } : { result: [] }),
     ai: async () => ({ answer: 'Fine.' }),
     /** Price caps of the Trade searches so far. */
@@ -61,7 +63,7 @@ function fakeInternet(t) {
     const url = String(input?.url || input);
     if (new URL(url).hostname === '127.0.0.1') return realFetch(input, init);
     net.requests.push({ url, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
-    if (/poe\.ninja/.test(url)) return net.prices(url);
+    if (isOfficialExchangeRequest(url,init)) return net.prices(url);
     if (/pathofexile\.com/.test(url)) return net.trade(url);
     if (/openrouter\.ai/.test(url)) return reply({ choices: [{ message: { content: JSON.stringify(await net.ai()) }, finish_reason: 'stop' }] });
     throw new Error(`Unexpected request to ${url}`);
@@ -498,7 +500,7 @@ test('RC14 audit, Sol P2-10: an item stored as CDATA and skills after a note wit
 test('RC14 audit, Sol P2-11: a cancelled Upgrade Shopper never reaches the paid AI', async (t) => {
   const app = await startApp(t, { withAi: true });
   let answerPrices;
-  app.net.prices = () => new Promise((_resolve, reject) => { answerPrices = () => reject(new Error('poe.ninja is down')); });
+  app.net.prices = () => new Promise((_resolve, reject) => { answerPrices = () => reject(new Error('official exchange history is down')); });
   const request = http.request({ host: '127.0.0.1', port: app.port, path: '/api/build/advise', method: 'POST', headers: app.headers });
   request.on('error', () => {});
   request.end(JSON.stringify({ build: BUILD, budget: '5 div' }));
@@ -514,7 +516,7 @@ test('RC14 audit, Sol P2-11: a cancelled Upgrade Shopper never reaches the paid 
 test('RC14 audit, Sol P2-11 in the window: changing the character stops the Upgrade Shopper before it reaches the paid AI', async (t) => {
   const net = fakeInternet(t);
   let answerPrices;
-  net.prices = () => new Promise((_resolve, reject) => { answerPrices = () => reject(new Error('poe.ninja is down')); });
+  net.prices = () => new Promise((_resolve, reject) => { answerPrices = () => reject(new Error('official exchange history is down')); });
   const page = await win.openHero(t, { subTab: 'shopper', settings: win.WITH_AI, ai: [{ summary: 'A plan' }], builds: [win.savedBuild('Hero'), win.savedBuild('Rival')] });
   page.el('build-generate-btn').click();
   await page.app.waitFor(() => answerPrices, 'the exchange rates to be requested');

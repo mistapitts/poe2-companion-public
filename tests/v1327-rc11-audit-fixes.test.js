@@ -462,16 +462,10 @@ test('RC11 Opus P2-2, Sol P2-19, P2-22, P2-23, P2-24, P2-25 & Sol P3: Hub settin
   const dir = makeTempDir(t);
 
   // 1. Sol P2-25: CurrencyRatesClient preserves primary currency & null exaltedValue when conversion is unverified
-  const curClient = new CurrencyRatesClient(path.join(dir, 'cur_cache'), {
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => ({
-        core: { primary: 'divine', rates: {} },
-        lines: [{ id: 'hh', name: 'Headhunter', primaryValue: 1.5, detailsId: 'headhunter' }],
-      }),
-    }),
+  const curClient = new CurrencyRatesClient(path.join(dir,'cur_cache'),{
+    configuredPriceFeed:async()=>({pricePrimaryCurrency:'divine',exaltedConversionVerified:false,
+      rates:[{id:'hh',name:'Headhunter',primaryValue:1.5,detailsId:'headhunter'}]}),
+    fetchImpl:async()=>{throw Error('Non-exchange item quotes cannot fetch directly');},
   });
   const catRes = await curClient.getCategory('Standard', 'UniqueAccessory');
   assert.equal(catRes.exaltedConversionVerified, false);

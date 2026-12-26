@@ -90,6 +90,8 @@ const amazonQuestion = q => /\b(?:amazon|excess (?:attack )?hit)\b/i.test(q) && 
 function evidence(q, kb) {
   const topic = route(q);
   const notes = [];
+  const indexed = require('./coach-context').exactLocalPoE2Evidence(q);
+  if (indexed) notes.push(indexed);
   if (topic && topic !== 'formula' && topic !== 'skill flags') {
     for (const row of kb?.sections || []) {
       if (row.sourceFile === 'poe2_ask_mechanics.md' && row.heading.includes(topic)) notes.push(row.heading + '\n' + row.body);
@@ -99,7 +101,7 @@ function evidence(q, kb) {
   if (topic === 'Shockburst Shards') notes.push('Projectile examples at 0% and +200% common increased damage', siegePrefixes(), siegePrefixes({ commonIncrease: 200 }));
   if (amazonQuestion(q)) notes.push('Critical Strike adds 25% of excess attack hit chance before crit scaling. Verify the panel quantity and allocated node. Match distance and evasion first.');
   if (/morior|enhanced effectiveness/i.test(q)) notes.push('Morior requires level 65 and 41 of each attribute. Adaptive Capability is gems only. Enhanced Effectiveness gives 20% less Attributes.');
-  return notes.length ? '\nPatch 1.0.0c HF5 mechanics (PoB2 0.27.0)\n' + notes.map(note => typeof note === 'string' ? note : JSON.stringify(note)).join('\n') : '';
+  return notes.length ? '\nPoE 2 1.0 mechanics and current local references\n' + notes.map(note => typeof note === 'string' ? note : JSON.stringify(note)).join('\n') : '';
 }
 
 function sanctificationEligible(rarity, name) {

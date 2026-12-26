@@ -11,7 +11,7 @@ function exchangeUrl(hour,now=Date.now()){
   return ROOT+'/'+hour;
 }
 function displayName(id) {
-  const aliases={exalted:'Exalted Orb',divine:'Divine Orb',chaos:'Chaos Orb',mirror:'Mirror of Kalandra'};
+  const aliases={exalted:'Exalted Orb',divine:'Divine Orb',chaos:'Chaos Orb',mirror:'Mirror of Kalandra',annul:'Orb of Annulment',aug:'Orb of Augmentation',augment:'Orb of Augmentation'};
   return Object.hasOwn(aliases,id)?aliases[id]:id.split('-').map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(' ');
 }
 const canonical = id => ({'exalted-orb':'exalted','divine-orb':'divine','chaos-orb':'chaos'}[id]||id);
@@ -40,16 +40,25 @@ function aggregate(markets,league) {
   const divine=price('divine','exalted'), chaos=price('chaos','exalted');
   const rates=[];
   for(const id of sums.keys()) {
-    const quote=id==='exalted'?1:price(id,'exalted');
+    const direct=price(id,'exalted'), inDivine=price(id,'divine');
+    const quote=id==='exalted'?1:(direct ?? (divine && inDivine ? inDivine*divine : null));
     if(!finite(quote)||quote<=0)continue; // do not fill in a missing price from a low offer or guess
     rates.push({id,name:displayName(id),exaltedValue:quote,exactExaltedValue:quote,
       primaryValue:quote,exactNativeValue:quote,nativeCurrency:'exalted',currency:'exalted',
-      divineValue:divine&&quote>=divine?quote/divine:null});
+      divineValue:divine ? quote/divine : null});
   }
   rates.sort((a,b)=>b.exaltedValue-a.exaltedValue||a.name.localeCompare(b.name));
   return {rates,divineExaltedRate:divine,chaosExaltedRate:chaos};
 }
-function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now}={}) {
+function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now,answerTimeoutMs=8000,downloadTimeoutMs=12000}={}) {
+  async function deadline(work, ms, control) {
+    let timer;
+    const abort = new Promise((_,reject) => { timer=setTimeout(() => {
+      control.abort(); reject(new Error('Exchange history did not answer in time.'));
+    },ms); });
+    try { return await Promise.race([Promise.resolve().then(work),abort]); }
+    finally { clearTimeout(timer); }
+  }
   let saved=null, inFlight=null;
   return async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
@@ -58,16 +67,19 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
       if(inFlight?.hour!==hour) {
         const request={hour};
         request.promise=(async()=>{
-          const response=await fetchImpl(exchangeUrl(hour,now()),{headers:{'User-Agent':USER_AGENT,Accept:'application/json'},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)});
+          const control=new AbortController();
+          const response=await deadline(() => fetchImpl(exchangeUrl(hour,now()),
+            {headers:{'User-Agent':USER_AGENT,Accept:'application/json'},redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
           if(!response.ok)throw new Error(response.status===404?'That finished exchange hour has not been published yet.':'Exchange history is temporarily unavailable.');
-          const body=await response.json();
+          const body=await deadline(() => response.json(),downloadTimeoutMs,control);
           if(!Array.isArray(body?.markets)||body.markets.length>10000)throw new Error('Exchange history format was not recognized.');
           if(!saved||saved.hour<=hour)saved={hour,markets:body.markets};
           return {hour,markets:body.markets};
         })().finally(()=>{if(inFlight===request)inFlight=null;});
         inFlight=request;
       }
-      const answer=await inFlight.promise;
+      const completed=await inFlight.promise;
+      const answer=saved && saved.hour>completed.hour?saved:completed;
       cached=false;
       return { ...aggregate(answer.markets,league),hour:answer.hour,cached,possiblyTruncated:answer.markets.length>=5000 };
     }

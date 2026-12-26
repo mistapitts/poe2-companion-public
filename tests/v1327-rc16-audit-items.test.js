@@ -16,12 +16,14 @@ const SEP = '--------';
 const tempDir = (name) => fs.mkdtempSync(path.join(isolated.root, `audit-items-${name}-`));
 const itemText = (head, ...sections) => [head, ...sections].map((lines) => [].concat(lines).join('\n')).join(`\n${SEP}\n`);
 
-test('RC16 an augment without "Rune" in its name gets its poe.ninja price', async () => {
-  const lists = { Runes: ["Serle's Triumph"], SoulCores: ["Jiquani's Thesis"], Idols: [] };
-  const client = new CurrencyRatesClient(tempDir('ninja'), {
-    fetchImpl: async (address) => {
-      const names = lists[new URL(address).searchParams.get('type')] || [];
-      return Response.json({ core: { primary: 'exalted', rates: { divine: 0.005 } }, items: names.map((name) => ({ id: name, name })), lines: names.map((name) => ({ id: name, primaryValue: 30 })) });
+test('RC16 an augment without "Rune" in its name gets its official exchange price', async () => {
+  const {isOfficialExchangeRequest,historyBody}=require('./helpers/fake-internet');
+  const client = new CurrencyRatesClient(tempDir('exchange'), {
+    fetchImpl: async (url, options) => {
+      assert.equal(isOfficialExchangeRequest(url,options),true);
+      return Response.json(historyBody(LEAGUE,[
+        ['serles-triumph','exalted',1,30],['jiquanis-thesis','exalted',1,30],
+      ]));
     },
   });
   for (const name of ["Serle's Triumph", "Jiquani's Thesis"]) {

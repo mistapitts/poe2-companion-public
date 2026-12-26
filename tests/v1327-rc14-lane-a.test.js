@@ -786,88 +786,57 @@ test('RC14 an answer that arrives after cancelling is not cached or listed', asy
   assert.equal(client._continuationCache?.size || 0, 0);
 });
 
-// ---------------------------------------------------------------- poe.ninja prices
-
-function laneACurrencyClient(t, pages) {
-  const requests = [];
-  const client = new CurrencyRatesClient(laneATempDir(t), {
-    fetchImpl: async (url, { headers }) => {
-      const type = new URL(url).searchParams.get('type');
-      requests.push({ type, etag: headers['If-None-Match'] || null });
-      if (!pages[type]) throw new Error('offline');
-      return Response.json(pages[type], { headers: { ETag: '"page-1"' } });
-    },
-  });
-  return { client, requests };
+// ---------------------------------------------------------------- Currency evidence
+const {historyBody,isOfficialExchangeRequest}=require('./helpers/fake-internet');
+function laneACurrencyClient(t,pages){
+  const requests=[];
+  const client=new CurrencyRatesClient(laneATempDir(t),{configuredPriceFeed:async({category})=>{
+    requests.push({type:category});
+    const page=pages[category]; if(!page)throw Error('fixture offline');
+    return page;
+  },fetchImpl:()=>{throw Error('Unexpected network for configured fixture.');}});
+  return {client,requests};
 }
-
-const laneACurrencyPage = (core, chaos = 0.0041234) => ({
-  core: { items: [{ id: 'chaos', name: 'Chaos Orb' }, { id: 'divine', name: 'Divine Orb' }], ...core },
-  lines: [{ id: 'chaos', primaryValue: chaos }, { id: 'broken-row', primaryValue: -1 }],
+test('RC14 official currencies use traded volume and never substitute a listing floor',async(t)=>{
+  const client=new CurrencyRatesClient(laneATempDir(t),{fetchImpl:async(url,init)=>{
+    assert.equal(isOfficialExchangeRequest(url,init),true);
+    return Response.json(historyBody(laneALeague,[['divine','exalted',2,10],['divine','exalted',1,14],['chaos','exalted',10,5]]));
+  }});
+  const page=await client.getCategory(laneALeague,'Currency');
+  assert.equal(page.divineExaltedRate,8);
+  assert.equal(page.rates.find(row=>row.id==='chaos').exaltedValue,.5);
+  assert.equal(page.exaltedConversionVerified,true);
 });
-
-test('RC14 poe.ninja prices are converted only with a rate their own page states', async (t) => {
-  for (const [core, expected] of [
-    [{ primary: 'divine', rates: { exalted: 8.4 } }, { rate: 8.4, chaosEx: 0.0346366, unit: 'divine' }],
-    [{ primary: 'exalted', rates: { divine: 0.125 } }, { rate: 8, chaosEx: 0.0041234, unit: 'exalted' }],
-    [{ primary: 'chaos', rates: { exalted: 0.4, divine: 0.04 } }, { rate: 10, chaosEx: 0.00164936, unit: 'chaos' }],
-    [{ primary: 'chaos', rates: {} }, { rate: null, chaosEx: null, unit: 'chaos' }],
-    [{ primary: 'divine', rates: {} }, { rate: null, chaosEx: null, unit: 'divine' }],
-    [{ rates: { exalted: 120 } }, { rate: null, chaosEx: null, unit: null }],
-  ]) {
-    const { client } = laneACurrencyClient(t, { Currency: laneACurrencyPage(core) });
-    const page = await client.getCategory(laneALeague, 'Currency');
-    const chaos = page.rates.find((row) => row.id === 'chaos');
-    assert.deepEqual(
-      { rate: page.divineExaltedRate, chaosEx: chaos.exaltedValue, unit: chaos.primaryCurrency, verified: page.exaltedConversionVerified },
-      { ...expected, verified: expected.chaosEx !== null },
-      JSON.stringify(core)
-    );
-    assert.equal(chaos.primaryValue, 0.0041234);
-    assert.ok(!page.rates.some((row) => row.id === 'broken-row'));
-    // The page lists no Divine Orb, so its row comes from the stated rate or stays away.
-    assert.equal(page.rates.find((row) => row.id === 'divine')?.exaltedValue ?? null, expected.rate);
-  }
-  const { client } = laneACurrencyClient(t, {});
-  const offline = await client.getCategory(laneALeague, 'Currency');
-  assert.deepEqual([offline.divineExaltedRate, offline.exaltedConversionVerified, offline.rates], [null, false, []]);
-});
-
-test('RC14 unique item prices are converted only with a rate their own page states', async (t) => {
-  for (const [core, expected] of [
-    [{ primary: 'divine', rates: { exalted: 8.4 } }, { ex: 16.8, unit: 'divine' }],
-    [{ primary: 'divine', rates: {} }, { ex: null, unit: 'divine' }],
-    [{ rates: { exalted: 120 } }, { ex: null, unit: null }],
-  ]) {
-    const lines = [{ id: 1, name: 'Fixture Relic', primaryValue: 2 }, { id: 2, name: 'Broken Row', primaryValue: -2 }];
-    const { client } = laneACurrencyClient(t, { UniqueWeapons: { core, lines } });
-    const { rates } = await client.getCategory(laneALeague, 'UniqueWeapons');
-    assert.deepEqual(rates.map((row) => ({ ex: row.exaltedValue, unit: row.primaryCurrency })), [expected], JSON.stringify(core));
+test('RC14 configured Unique quotes are only converted when their own feed verifies the rate',async(t)=>{
+  for(const market of [
+    {pricePrimaryCurrency:'divine',divineExaltedRate:8.4,exaltedConversionVerified:true,expected:16.8},
+    {pricePrimaryCurrency:'divine',divineExaltedRate:8.4,exaltedConversionVerified:false,expected:null},
+    {pricePrimaryCurrency:'divine',divineExaltedRate:null,exaltedConversionVerified:true,expected:null},
+  ]){
+    const {client}=laneACurrencyClient(t,{UniqueWeapons:{...market,rates:[
+      {name:'Fixture Relic',primaryValue:2},{name:'Broken Row',primaryValue:-2},
+    ]}});
+    const page=await client.getCategory(laneALeague,'UniqueWeapons');
+    assert.deepEqual(page.rates.map(row=>[row.exaltedValue,row.primaryCurrency]),[[market.expected,'divine']]);
   }
 });
-
-test('RC14 a price page saved by an older version is fetched again, not reused or revalidated', async (t) => {
-  const uniques = { core: { primary: 'exalted', rates: {} }, lines: [{ id: 1, name: 'Fixture Relic', primaryValue: 2 }] };
-  const { client, requests } = laneACurrencyClient(t, { Currency: laneACurrencyPage({ primary: 'divine', rates: { exalted: 8.4 } }), UniqueWeapons: uniques, UniqueArmours: uniques });
-  await client.getCategory(laneALeague, 'Currency');
-  assert.equal((await client.getCategory(laneALeague, 'UniqueWeapons')).divineExaltedRate, 8.4, 'known from the Currency page');
-  const file = client._cachePath(laneALeague, 'Currency');
-  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  Object.assign(saved.data, { schemaVersion: 2, divineExaltedRate: 120 });
-  fs.writeFileSync(file, JSON.stringify(saved));
-
-  assert.equal((await client.getCategory(laneALeague, 'UniqueArmours')).divineExaltedRate, null, 'the old Currency page is no source either');
-  assert.equal((await client.getCategory(laneALeague, 'Currency')).divineExaltedRate, 8.4);
-  assert.deepEqual(requests.filter(({ type }) => type === 'Currency'), [{ type: 'Currency', etag: null }, { type: 'Currency', etag: null }]);
-  const sent = requests.length;
-  assert.equal((await client.getCategory(laneALeague, 'Currency')).cached, true);
-  assert.equal(requests.length, sent);
+test('RC14 legacy price validators are not re-used for completed exchange hours',async(t)=>{
+  const requests=[];
+  const client=new CurrencyRatesClient(laneATempDir(t),{fetchImpl:async(url,init)=>{
+    assert.equal(isOfficialExchangeRequest(url,init),true);
+    requests.push(new Headers(init.headers).get('if-none-match'));
+    return Response.json(historyBody(laneALeague,[['divine','exalted',1,8]]));
+  }});
+  fs.writeFileSync(client._cachePath(laneALeague,'Currency'),JSON.stringify({etag:'"v2"',data:{schemaVersion:2,divineExaltedRate:120}}));
+  assert.equal((await client.getCategory(laneALeague,'Currency')).divineExaltedRate,8);
+  assert.equal((await client.getCategory(laneALeague,'Currency')).cached,true);
+  assert.deepEqual(requests,[null]);
 });
 
 test('RC14 the unique price lookup knows every equipment class', async (t) => {
   const pages = {};
   for (const type of ['UniqueWeapons', 'UniqueArmours', 'UniqueAccessories']) {
-    pages[type] = { core: { primary: 'exalted', rates: {} }, lines: [{ id: type, name: 'Fixture Relic', baseType: type, primaryValue: 7 }] };
+    pages[type] = { pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,rates: [{ id: type, name: 'Fixture Relic', baseType: type, primaryValue: 7 }] };
   }
   const { client, requests } = laneACurrencyClient(t, pages);
   const classes = {

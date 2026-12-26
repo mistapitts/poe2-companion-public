@@ -1,3 +1,6 @@
+const { applyHabitNote } = require('../hub/coach-core/habit-memory-bridge');
+const { operationFromExplicitText } = require('../hub/coach-habit-command');
+
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -1959,7 +1962,17 @@ class Pob2Bridge {
       }
     }
     const preserveExistingGoalsOnDream = Boolean(patch.isDreamConsolidation);
-    const next = normalizeCharacterMemory({
+    // A model, latent preview or memory snapshot cannot author habit edits.
+     // Re-read only the player's explicit local command and use the current saved character.
+     const requestedHabit = operationFromExplicitText(patch.habitNoteOps?.playerText);
+     const habitResult = requestedHabit ? applyHabitNote(cur, requestedHabit, {
+      playerConfirmed: true, characterId: cur.memoryId || cur.characterName,
+    }) : cur;
+    if (requestedHabit && habitResult === cur) {
+      return { ok:false, code:'HABIT_NOT_CHANGED', error:'No matching note changed, or this character already has the maximum saved choices.' };
+    }
+    const savedHabits = habitResult.habitNotes;
+     const next = normalizeCharacterMemory({
       ...baseMerged,
       characterName: characterName || cur.characterName || 'Exile',
       updatedAt: nextUpdatedIso,
@@ -1972,6 +1985,7 @@ class Pob2Bridge {
         ? cur.coreProfile
         : (exactGoalState ? exactGoalState.coreProfile : { ...cur.coreProfile, ...(patch.coreProfile || {}) }),
       decisions: mergedDecisions,
+      habitNotes: savedHabits,
       memorySchemaVersion: 2,
       chatMessages: nextMsgs,
       chatArchive: dedupedArchive.slice(-400),
@@ -1987,6 +2001,7 @@ class Pob2Bridge {
       featureAnswers: cur.featureAnswers,
     }, characterName || cur.characterName);
     // Transport-only commands and undo snapshots must not become part of durable character memory.
+    delete next.habitNoteOps;
     delete next.goalUpdate;
     delete next.undoGoalUpdate;
     delete next.goalChange;

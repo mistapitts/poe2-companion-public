@@ -39,12 +39,8 @@ function hubSoon(promise, what) {
 
 /** poe.ninja's currency page. `exalted` holds what one unit costs in Exalted Orbs. */
 function hubNinjaPage(exalted) {
-  const names = { divine: 'Divine Orb', mirror: 'Mirror of Kalandra', chaos: 'Chaos Orb' };
-  const ids = Object.keys(exalted);
-  return {
-    core: { primary: 'exalted', rates: exalted.divine ? { divine: 1 / exalted.divine } : {}, items: ids.map((id) => ({ id, name: names[id] })) },
-    lines: ids.map((id) => ({ id, primaryValue: exalted[id] })),
-  };
+  return require('./helpers/fake-internet').historyBody(LEAGUE,
+    Object.entries(exalted).filter(([,price])=>Number.isFinite(price) && price>0).map(([id,price])=>[id,'exalted',1,price]));
 }
 
 const HUB_STATS = [
@@ -73,7 +69,7 @@ async function startTestHub(t, { settings = {}, saved = null, safeStorage } = {}
   const realFetch = globalThis.fetch;
   const net = {
     log: [],
-    ninja: () => { throw new Error('poe.ninja is down'); },
+    ninja: () => { throw new Error('exchange history is down'); },
     trade: (url) => (/\/search\//.test(url) ? hubJson({ id: 'q1', total: 0, result: [] })
       : hubJson({ result: /\/stats$/.test(url) ? HUB_STATS : /\/items$/.test(url) ? HUB_ITEMS : [] })),
     ai: () => { throw new Error('no AI answer is prepared'); },
@@ -82,8 +78,11 @@ async function startTestHub(t, { settings = {}, saved = null, safeStorage } = {}
   };
   const fakeFetch = async (input, init = {}) => {
     const url = String(input?.url || input);
-    const kind = /poe\.ninja/.test(url) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai/.test(url) ? 'ai' : '';
-    if (!kind) return realFetch(input, init);
+    const kind = require('./helpers/fake-internet').isOfficialExchangeRequest(url,init) ? 'ninja' : /pathofexile\.com/.test(url) ? 'trade' : /openrouter\.ai/.test(url) ? 'ai' : '';
+    if (!kind) {
+      if (new URL(url).hostname === '127.0.0.1') return realFetch(input, init);
+      throw new Error('An external fixture request was not mocked');
+    }
     net.log.push({ kind, url, signal: init.signal, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
     init.signal?.throwIfAborted();
     return net[kind](url, init);

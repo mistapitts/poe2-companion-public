@@ -1,6 +1,17 @@
 {
-  "latestVersion": "1.3.37",
+  "latestVersion": "1.3.38",
   "releases": [
+    {
+      "version": "1.3.38",
+      "date": "2026-12-26",
+      "changes": [
+        "Build Coach can compare how a choice works with a condition on and off and explain what you still need to check in a fight.",
+        "You can save a kept-choice note for one character. Build Coach can ask why you chose a quiet passive instead of telling you to refund it.",
+        "Ask AI and Build Coach share updated answers about curses, exposure, Withered, and charm slots.",
+        "Fixed round-trip character update controls, and made it clearer which build links need a pasted export code.",
+        "Exchange estimates now use completed trades from the official exchange history. For items outside the exchange, use the trade site."
+      ]
+    },
     {
       "version": "1.3.37",
       "date": "2026-12-26",

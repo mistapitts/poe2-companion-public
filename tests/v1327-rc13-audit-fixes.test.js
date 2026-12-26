@@ -263,7 +263,10 @@ test('RC13 Sol P1-9, P2 market/shopping/currency/XML/AI/KB/inbox/export/diag fix
   assert.equal(roundPrice(0.004), 0.004);
   const tmpCurDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-rc13-cur-'));
   try {
-    const curSvc = new CurrencyRatesClient(tmpCurDir, { fetchImpl: async () => { throw new Error('offline'); } });
+    const curSvc = new CurrencyRatesClient(tmpCurDir, { fetchImpl: async (url, options) => {
+    assert.equal(require('./helpers/fake-internet').isOfficialExchangeRequest(url, options),true);
+    throw new Error('offline');
+  } });
     const offlineCat = await curSvc.getCategory('Conquerors of Wraeclast', 'Currency', { forceRefresh: true });
     assert.equal(offlineCat.exaltedConversionVerified, false);
     assert.equal(offlineCat.verified, false);

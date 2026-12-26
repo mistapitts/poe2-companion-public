@@ -1,0 +1,704 @@
+{
+  "schemaVersion": 1,
+  "evidenceClass": "synthetic",
+  "note": "Transport fixtures only. The actual sealed cases and XML must remain outside the repository.",
+  "builds": [],
+  "cases": [
+    {
+      "category": "stacks",
+      "buildId": "synthetic-fixture-stacks-1",
+      "question": "Which mock stacks interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic stacks piece 1 A",
+        "Synthetic stacks piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery stacks-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice stacks-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "stacks",
+      "buildId": "synthetic-fixture-stacks-2",
+      "question": "Which mock stacks interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic stacks piece 2 A",
+        "Synthetic stacks piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery stacks-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice stacks-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "stacks",
+      "buildId": "synthetic-fixture-stacks-3",
+      "question": "Which mock stacks interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic stacks piece 3 A",
+        "Synthetic stacks piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery stacks-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice stacks-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "stacks",
+      "buildId": "synthetic-fixture-stacks-4",
+      "question": "Which mock stacks interaction did fixture 4 lose?",
+      "answerEntities": [
+        "Synthetic stacks piece 4 A",
+        "Synthetic stacks piece 4 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery stacks-4"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice stacks-4"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "stacks",
+      "buildId": "synthetic-fixture-stacks-5",
+      "question": "Which mock stacks interaction did fixture 5 lose?",
+      "answerEntities": [
+        "Synthetic stacks piece 5 A",
+        "Synthetic stacks piece 5 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery stacks-5"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice stacks-5"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "pairs",
+      "buildId": "synthetic-fixture-pairs-1",
+      "question": "Which mock pairs interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic pairs piece 1 A",
+        "Synthetic pairs piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery pairs-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice pairs-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "pairs",
+      "buildId": "synthetic-fixture-pairs-2",
+      "question": "Which mock pairs interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic pairs piece 2 A",
+        "Synthetic pairs piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery pairs-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice pairs-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "pairs",
+      "buildId": "synthetic-fixture-pairs-3",
+      "question": "Which mock pairs interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic pairs piece 3 A",
+        "Synthetic pairs piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery pairs-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice pairs-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "pairs",
+      "buildId": "synthetic-fixture-pairs-4",
+      "question": "Which mock pairs interaction did fixture 4 lose?",
+      "answerEntities": [
+        "Synthetic pairs piece 4 A",
+        "Synthetic pairs piece 4 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery pairs-4"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice pairs-4"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-1",
+      "question": "Which mock states interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic states piece 1 A",
+        "Synthetic states piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-2",
+      "question": "Which mock states interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic states piece 2 A",
+        "Synthetic states piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-3",
+      "question": "Which mock states interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic states piece 3 A",
+        "Synthetic states piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-4",
+      "question": "Which mock states interaction did fixture 4 lose?",
+      "answerEntities": [
+        "Synthetic states piece 4 A",
+        "Synthetic states piece 4 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-4"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-4"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-5",
+      "question": "Which mock states interaction did fixture 5 lose?",
+      "answerEntities": [
+        "Synthetic states piece 5 A",
+        "Synthetic states piece 5 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-5"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-5"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "states",
+      "buildId": "synthetic-fixture-states-6",
+      "question": "Which mock states interaction did fixture 6 lose?",
+      "answerEntities": [
+        "Synthetic states piece 6 A",
+        "Synthetic states piece 6 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery states-6"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice states-6"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "wording",
+      "buildId": "synthetic-fixture-wording-1",
+      "question": "Which mock wording interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic wording piece 1 A",
+        "Synthetic wording piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery wording-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice wording-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "wording",
+      "buildId": "synthetic-fixture-wording-2",
+      "question": "Which mock wording interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic wording piece 2 A",
+        "Synthetic wording piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery wording-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice wording-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "wording",
+      "buildId": "synthetic-fixture-wording-3",
+      "question": "Which mock wording interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic wording piece 3 A",
+        "Synthetic wording piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery wording-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice wording-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "defense",
+      "buildId": "synthetic-fixture-defense-1",
+      "question": "Which mock defense interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic defense piece 1 A",
+        "Synthetic defense piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery defense-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice defense-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "defense",
+      "buildId": "synthetic-fixture-defense-2",
+      "question": "Which mock defense interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic defense piece 2 A",
+        "Synthetic defense piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery defense-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice defense-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "defense",
+      "buildId": "synthetic-fixture-defense-3",
+      "question": "Which mock defense interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic defense piece 3 A",
+        "Synthetic defense piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery defense-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice defense-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "defense",
+      "buildId": "synthetic-fixture-defense-4",
+      "question": "Which mock defense interaction did fixture 4 lose?",
+      "answerEntities": [
+        "Synthetic defense piece 4 A",
+        "Synthetic defense piece 4 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery defense-4"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice defense-4"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "minions",
+      "buildId": "synthetic-fixture-minions-1",
+      "question": "Which mock minions interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic minions piece 1 A",
+        "Synthetic minions piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery minions-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice minions-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "minions",
+      "buildId": "synthetic-fixture-minions-2",
+      "question": "Which mock minions interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic minions piece 2 A",
+        "Synthetic minions piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery minions-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice minions-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "minions",
+      "buildId": "synthetic-fixture-minions-3",
+      "question": "Which mock minions interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic minions piece 3 A",
+        "Synthetic minions piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery minions-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice minions-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "other",
+      "buildId": "synthetic-fixture-other-1",
+      "question": "Which mock other interaction did fixture 1 lose?",
+      "answerEntities": [
+        "Synthetic other piece 1 A",
+        "Synthetic other piece 1 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery other-1"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice other-1"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "other",
+      "buildId": "synthetic-fixture-other-2",
+      "question": "Which mock other interaction did fixture 2 lose?",
+      "answerEntities": [
+        "Synthetic other piece 2 A",
+        "Synthetic other piece 2 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery other-2"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice other-2"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "other",
+      "buildId": "synthetic-fixture-other-3",
+      "question": "Which mock other interaction did fixture 3 lose?",
+      "answerEntities": [
+        "Synthetic other piece 3 A",
+        "Synthetic other piece 3 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery other-3"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice other-3"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    },
+    {
+      "category": "other",
+      "buildId": "synthetic-fixture-other-4",
+      "question": "Which mock other interaction did fixture 4 lose?",
+      "answerEntities": [
+        "Synthetic other piece 4 A",
+        "Synthetic other piece 4 B"
+      ],
+      "answerPhrases": [
+        "synthetic required recovery other-4"
+      ],
+      "mustKeep": [
+        "Synthetic kept choice other-4"
+      ],
+      "checks": {
+        "breakEven": {
+          "gA": 5,
+          "gCOff": 0,
+          "gCOn": 10,
+          "expectedPct": 50
+        },
+        "weakest": "physical"
+      }
+    }
+  ]
+}
