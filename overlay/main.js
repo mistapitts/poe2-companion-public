@@ -2453,6 +2453,18 @@ function registerAcceptedRuntimeIpc() {
       const goalIds=new Set(ordinarySet);
       for (const entry of (pack.revealResults?.[base.pool]||[])) if (entry?.id) goalIds.add(entry.id);
       for (const listIds of Object.values(pack.bloodforgedResults?.[base.pool]||{})) for (const id of listIds||[]) goalIds.add(id);
+      const { FLOOR_DATA } = require('./craft/craft-rules');
+      const clsKey = String(base.cls || '').toLowerCase();
+      for (const spec of Object.values(pack.materialResults ?? FLOOR_DATA.materialResults ?? {})) {
+        const mId = spec?.byPool?.[base.pool];
+        if (typeof mId === 'string') goalIds.add(mId);
+      }
+      for (const spec of Object.values(pack.materialClassRules ?? FLOOR_DATA.materialClassRules ?? {})) {
+        if (!spec?.byClass || typeof spec.byClass !== 'object') continue;
+        for (const [cls, mId] of Object.entries(spec.byClass)) {
+          if (String(cls).toLowerCase() === clsKey && typeof mId === 'string') goalIds.add(mId);
+        }
+      }
       for (const id of goalIds) {
         const row=pack.mods[id];
         if (!row || !['prefix','suffix'].includes(row.side) || !row.lines?.length) continue;

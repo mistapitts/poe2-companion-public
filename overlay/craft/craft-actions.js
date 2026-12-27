@@ -130,6 +130,8 @@ function actionsFor(model, req, { coarse=false, fastStarter=false, prune=Infinit
       }
     }
     add('forge',null,{where:"Varric's bench in Clearfell",check:['U13','U15']});
+  } else if (req?.item?.mods?.some(m => m.mark)) {
+    add('forge',null,{where:"Varric's bench in Clearfell",check:['U13','U15']});
   }
   return actions;
 }
@@ -314,7 +316,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   } else if (active==='mark' && rarity>0 && !hasLock && !hasMark && (!a.flag || !(a.flag&BLOOD) || !slots.some(s=>s&BLOOD))) {
     const candidates=removable(a.side).filter(([slot])=>!(slot&MARK)&&
       (!(a.flag&UP) || (!rowFor(slot).virtual && !rowFor(slot).abstract && rowFor(slot).level<=35 &&
-       model.rows.some(r=>r&&r.family===rowFor(slot).family&&r.level>rowFor(slot).level))));
+       model.rows.some(r=>r&&!r.virtual&&!r.abstract&&r.family===rowFor(slot).family&&r.side===rowFor(slot).side&&r.level>rowFor(slot).level&&r.level<=model.itemLevel))));
     for (const [slot,i] of candidates) {
       // A mark frees the original crafted and desecrated slots immediately.
       let marked=(slot&ID)|MARK|a.flag;
@@ -329,7 +331,8 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     let eligible=rollPool(rest,rarity,side,slot&MP?50:slot&MG?35:0);
     if (slot&UP) {
       const r=rowFor(slot);
-      const better=model.rows.filter(o=>o&&o.family===r.family&&o.side===side&&o.level>r.level);
+      const better=model.rows.filter(o=>o&&!o.virtual&&!o.abstract&&o.family===r.family&&o.side===side&&o.level>r.level&&o.level<=model.itemLevel);
+      if (!better.length) return false;
       const next=Math.min(...better.map(row=>row.level));
       eligible=better.filter(row=>row.level===next);
     } else if (slot&BLOOD) {

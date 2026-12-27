@@ -42,6 +42,7 @@ function startWorker(port,meta) {
     request=next;
     recentCounts=null;
     const effectivePrices=Object.fromEntries(Object.entries(request.prices).map(([name,q])=>{
+      if(name.toLowerCase()==='exalted orb')return [name,q];
       if(!q||typeof q!=='object'||!(q.thin===true || (Number.isFinite(q.units)&&q.units<20)))return [name,q];
       return [name,{...q,buy:Math.max(q.buy*2,q.high||0),thin:true}];
     }));
@@ -169,12 +170,22 @@ function startWorker(port,meta) {
         }
         case 'variant': {
           if(!active||!request)fail('REPLAN_REQUIRED','Make a new plan before comparing alternatives.');
-          checkpoint(true);
-          const options={...settings(true),makeVariantTick:()=>makeBudget({slim:meta.slim===true,check:()=>checkpoint(true),maxMs:15000})};
-          const result=msg.kind==='ban'?banPrice(active,active.request,msg.material,options):
-            msg.kind==='shorter'?shorterShopping(active,active.request,recentCounts,options):
-              rankedPlans(active,active.request,{options});
-          emit(msg.id,'reply',{ok:true,result});break;
+          try {
+            checkpoint(true);
+            const options={...settings(true),makeVariantTick:()=>makeBudget({slim:meta.slim===true,check:()=>checkpoint(true),maxMs:15000})};
+            const result=msg.kind==='ban'?banPrice(active,active.request,msg.material,options):
+              msg.kind==='shorter'?shorterShopping(active,active.request,recentCounts,options):
+                rankedPlans(active,active.request,{options});
+            emit(msg.id,'reply',{ok:true,result});
+          } catch (error) {
+            if(error.code==='STEP_INTERRUPT') {
+              Atomics.store(signal,STEP_REQ,0);
+              emit(msg.id,'reply',{ok:false,code:'CANCELLED',error:'A pasted item check took priority.'});
+              break;
+            }
+            throw error;
+          }
+          break;
         }
         case 'cancel':
           active=null;request=null;pendingLord=null;port.close();break;

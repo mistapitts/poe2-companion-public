@@ -273,7 +273,7 @@ function readCraftClipboardOnce(readClipboard) {
       const nextLocks=new Set(String(after.ownerKey||'').split(';').filter(Boolean));
       return nextLocks.size>=prevLocks.length&&prevLocks.every(k=>nextLocks.has(k));
     }
-    const matchesGoal=(g,x)=>g.side===x.side&&(Array.isArray(g.modIds)&&g.modIds.length?g.modIds.includes(x.id):g.families.includes(x.group))&&x.level>=g.minLevel;
+    const matchesGoal=(g,x)=>g.side===x.side&&(Array.isArray(g.modIds)&&g.modIds.length?g.modIds.includes(x.id):(!x.from||x.from==='roll')&&g.families.includes(x.group))&&x.level>=g.minLevel;
     function diffPastes(before,after,cut,hadReset=false){
       if(!before)return {kind:'first',message:''};
       if(!sameOrFractured(before,after,cut,hadReset))return {kind:'other',message:'This looks like a different item. Track it instead?'};
@@ -283,7 +283,9 @@ function readCraftClipboardOnce(readClipboard) {
       const removed=[...prior].filter(([k])=>!later.has(k)).map(([,x])=>x);
       const changed=[...later].filter(([k,x])=>prior.has(k)&&prior.get(k).label!==x.label).map(([,x])=>x);
       const newlyLocked=after.ownerKey!==before.ownerKey;
-      if(!added.length&&!removed.length&&!changed.length&&!newlyLocked&&before.rarity===after.rarity)return {kind:'same',message:'Nothing has changed yet. Did the currency go on this item?'};
+      const limitsChanged=list(before.limits).join(',')!==list(after.limits).join(',');
+      if(!added.length&&!removed.length&&!changed.length&&!newlyLocked&&!limitsChanged&&before.rarity===after.rarity)return {kind:'same',message:'Nothing has changed yet. Did the currency go on this item?'};
+      if(limitsChanged&&!added.length&&!removed.length&&!changed.length&&!newlyLocked)return {kind:'unexpected',message:'Slot limits changed. Updating the plan for this copy.'};
       const expected=/Chaos|Essence|Alloy/i.test(cut)?(added.length===1&&removed.length<=1)||(!added.length&&!removed.length&&changed.length>0):
         /Annulment/i.test(cut)?removed.length===1&&!added.length:
         /Fracturing/i.test(cut)?newlyLocked&&!added.length&&!removed.length:
@@ -308,12 +310,12 @@ function readCraftClipboardOnce(readClipboard) {
       if(state.stepChecking!=null&&raw===state.raw)return;
       const p=++state.pasteRev;
       if(!craftApi?.pasteV2){notify(WORDS.UNAVAILABLE);return;}
-      if(raw.length>16000){await cancel();state.item=null;state.raw='';notify(WORDS.SHORT_TEXT);render(false);return;}
+      if(raw.length>16000){await cancel();state.confirming=null;state.item=null;state.raw='';notify(WORDS.SHORT_TEXT);render(false);return;}
       const out=await craftApi.pasteV2(raw);
       if(p!==state.pasteRev||!state.active)return;
       if(!out?.ok){
         await cancel();
-        state.item=null;state.raw='';
+        state.confirming=null;state.item=null;state.raw='';
         notify(WORDS[out?.code]||WORDS.INPUT);
         if(out?.code==='UNKNOWN_STAT')state.editor=true;
         render(false);return;
@@ -419,6 +421,7 @@ function readCraftClipboardOnce(readClipboard) {
       if(result.step){
         state.step=result.step;
         if(result.step.click?.lord)state.pendingLord={side:result.step.click.side,lord:result.step.click.lord};
+        else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
       }
       if(result.risk)state.risk=result.risk;
       if(state.step){
@@ -482,7 +485,7 @@ function readCraftClipboardOnce(readClipboard) {
           render();
         }):null;
       return [title('What are we making?'),button("Paste the item I'm holding",readOnce,{primary:true,id:'craft-v2-paste'}),
-        note(DISCLOSURE),note('Or start from a fresh base:'),commandRow(...groups.map(g=>button(g[0],()=>chooseGroup(g[0])))),resume];
+        note(DISCLOSURE.replace('Pressing F3','Pressing '+state.captureKey)),note('Or start from a fresh base:'),commandRow(...groups.map(g=>button(g[0],()=>chooseGroup(g[0])))),resume];
     }
     function bar(){
       const limits=list(state.item?.limits||state.base?.limits);
@@ -626,6 +629,7 @@ function readCraftClipboardOnce(readClipboard) {
         note('Usually '+fmt(r.middle_half[0])+' to '+fmt(r.middle_half[1])+' Ex.'):null,
       number(r.one_in_ten_above)?note('1 in 10 costs over '+cost(r.one_in_ten_above)+'.'):null,
       number(r.insideBudgetPct)&&number(state.budget)?note('Inside '+cost(state.budget)+': '+fmt(r.insideBudgetPct)+'%.'):null,
+      r.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Use the average cost estimate.'):null,
     ];
     function plansScreen(){
       const rows=state.plans;
@@ -690,7 +694,7 @@ function readCraftClipboardOnce(readClipboard) {
           const v=number(quote)?quote:quote?.buy;
           return note(name+': '+cost(v)+(number(quote?.units)?' - '+fmt(quote.units)+' units per hour':''));
         }),
-        ...list(p.if_miss).slice(0,3).map(m=>note((number(m.share)?fmt(m.share*100)+'% - ':'')+text(m.next)+(number(m.worth)?' - '+cost(m.worth):''))),
+        ...list(p.if_miss).slice(0,3).map(m=>note((!noPct&&number(m.share)?fmt(m.share*100)+'% - ':'')+text(m.next)+(number(m.worth)?' - '+cost(m.worth):''))),
         ...list(state.plans).filter(r=>r.kind!=='overall').map(r=>note(r.title+' - '+text(r.step?.click?.use))),
         weight,
         commandRow(state.raw&&craftApi?.openCraftOfExile?button('Open item in Craft of Exile',async()=>{
@@ -776,9 +780,10 @@ function readCraftClipboardOnce(readClipboard) {
       const rows=Object.entries(risk?.materialCounts||{}).filter(([name])=>name.length<=110).slice(0,100);
       const regex=list(state.ranking?.stashRegex).filter(x=>typeof x==='string'&&x.length>0&&x.length<=250);
       return [header('What to buy',()=>show(state.choice?'step':'plans')),
+        risk?.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Use the average cost estimate.'):null,
         ...(rows.length?rows.map(([material,v])=>el('section',null,{class:'craft-v2-panel'},[
-          el('h4',material),note('Buy first (enough half the time): '+(number(v.usePct)&&v.usePct>=50?fmt(v.median):'buy only when needed')),
-          note('1 in 10 needs more than: '+(number(v.p90)?fmt(v.p90):'not measured')),
+          el('h4',material),note('Buy first (enough half the time): '+(v.incomplete?'not measured (long craft)':number(v.usePct)&&v.usePct>=50&&number(v.median)?fmt(v.median):'buy only when needed')),
+          note('1 in 10 needs more than: '+(!v.incomplete&&number(v.p90)?fmt(v.p90):'not measured')),
           button('Copy name',()=>safeCopy(material)),
         ])):[note('There is no checked shopping list yet.')]),
         number(state.gold?.knownGold)?note((state.gold.complete?'Needs about ':'Known fees are at least ')+fmt(state.gold.knownGold)+' Gold. This is separate from Exalted Orbs.'):
@@ -812,7 +817,10 @@ function readCraftClipboardOnce(readClipboard) {
       return [header('Which item level?',()=>show('kind')),note(state.base.name),comparison,
         ...list(state.levels).slice(0,3).map(r=>button(r.title+' - '+r.itemLevel+
           (number(r.worthPayingUpToForBase)?' - up to '+cost(r.worthPayingUpToForBase)+' for the base':''),
-          async()=>{state.level=r.itemLevel;await findStats('');show('goals');})),
+          async()=>{
+            if(state.item&&state.item.itemLevel!==r.itemLevel){state.item=null;state.raw='';state.pendingLord=null;}
+            state.level=r.itemLevel;await findStats('');show('goals');
+          })),
         !state.levels.some(r=>number(r.worthPayingUpToForBase))?note('A price comparison for these levels is not available yet.'):null,
         button('Other bases',()=>otherBases())];
     }
@@ -852,6 +860,7 @@ function readCraftClipboardOnce(readClipboard) {
       $('craft-v2-reset')?.addEventListener('click',async()=>{
         state.pasteRev++;await cancel();state.base=null;state.item=null;state.raw='';state.goals=[];state.pending=null;
         state.budget=null;state.basePrice=null;state.finPrice=null;state.prices={};state.bans=new Set();state.presets={};state.spent=0;
+        state.shortList=null;state.pendingLord=null;
         state.bestAsked=false;state.choice=null;state.confirming=null;state.editor=false;notify('');show('start');
       });
       $('craft-v2-price-status')?.addEventListener('click',()=>refreshPrices().catch(()=>notify(WORDS.OFFLINE)));
@@ -876,11 +885,13 @@ function readCraftClipboardOnce(readClipboard) {
       if(typeof payload?.hotkey==='string'&&payload.hotkey.trim())state.captureKey=payload.hotkey.trim();
       const raw=typeof payload?.itemText==='string'?payload.itemText:'';
       if(!raw.trim()){
-        notify(payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press '+state.captureKey+'.':WORDS.NO_ITEM);
+        notify(payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press '+state.captureKey+'.':
+          payload?.copyStatus==='clipboard-recovery-pending'?'Your previous clipboard is still being restored. Wait a moment, then try again.':WORDS.NO_ITEM);
         render(false);
         return;
       }
       await loadPaste(raw);
+      if(payload?.clipboardRestoreFailed) notify('Item captured, but your previous clipboard could not be restored.');
     }
     function onTabOpened(){
       state.active=true;

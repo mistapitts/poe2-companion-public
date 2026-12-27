@@ -430,3 +430,47 @@ test('RC3/RC4 P1 regressions: Ring 54/82, Chaos retry cycle, Annul Omen starter,
   const uiSrc=fs.readFileSync(path.resolve(__dirname,'../overlay/renderer/craft-helper.js'),'utf8');
   assert.match(uiSrc,/function setChildren/);
 });
+
+test('RC5 P1 regressions: user local weight preserved, compact Sanguar Oil upgrade, fractured Annul+Essence finish, truncated MC nullification, special Essence catalog', async ()=>{
+  const [ringId,rb]=lookup('Ruby Ring');
+  // 1. User local weight preserved in Public Edition
+  const userWp={resolve:(id)=>id==='IncreasedLife8'?{weight:1000,basis:'user',estimated:true}:{weight:1,basis:'equal',estimated:true}};
+  const mUser=buildModel({baseId:ringId,pool:rb.pool,itemLevel:82,goals:[{side:'prefix',families:['IncreasedLife'],minLevel:54}],basePrice:1,prices:{'Orb of Transmutation':.2}},{weightProvider:userWp});
+  assert.equal(mUser.rows[mUser.byId.get('IncreasedLife8')].weight,1000);
+
+  // 2. Compact Upgrading Forgemark (Sanguar Oil) upgrades Hale Ruby Ring instead of Start over
+  const lowLifeId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedLife'&&pack.mods[id].level===1);
+  const lm=pack.mods[lowLifeId];
+  const haleRaw=raw('Ruby Ring','Magic',[strata(lowLifeId,lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0])))]);
+  const upSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:82,item:pastedItem(haleRaw,ringId,rb.pool,pack),
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:6}],basePrice:1,prices:{'Sanguar Oil':1,'Orb of Transmutation':1},manualAction:true});
+  assert.equal(stepCard(upSol).click.use,'Sanguar Oil');
+  assert.ok(stepCard(upSol).remaining.average<3);
+
+  // 3. Fractured non-goal + low Life ring still finds Annul + Greater Essence of the Body (1.50 Ex) at basePrice=50
+  const fireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level>=40);
+  const fm=pack.mods[fireId];
+  const fracRaw=raw('Ruby Ring','Magic',[
+    strata(fireId,fm.lines[0].replace(/\(\d+-\d+\)/,String(fm.rolls[0][0]))+' (fractured)'),
+    strata(lowLifeId,lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0]))),
+  ]);
+  const fracSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:82,item:pastedItem(fracRaw,ringId,rb.pool,pack),
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46}],basePrice:50,
+    prices:{'Orb of Transmutation':.2,'Orb of Annulment':.5,'Greater Essence of the Body':1},manualAction:true});
+  assert.equal(stepCard(fracSol).click.use,'Orb of Annulment');
+  assert.ok(stepCard(fracSol).remaining.average<3);
+
+  // 4. Truncated MC nullification + special Essence catalog + decimal catalyst roll
+  const bowPair=lookup('Crude Bow');
+  const bowSol=solveCraft({baseId:bowPair[0],pool:bowPair[1].pool,itemLevel:82,
+    goals:[{side:'prefix',families:['LocalPhysicalDamagePercent'],minLevel:82},{side:'suffix',families:['LocalIncreasedAttackSpeed'],minLevel:37}],
+    basePrice:2,budget:10000,prices:{'Orb of Alchemy':1.16},manualAction:true});
+  const truncRisk=sampleRisk(bowSol,{trials:100,maxClicks:50});
+  assert.ok(truncRisk.truncatedTrials>0);
+  assert.equal(truncRisk.insideBudgetPct,null);
+  assert.equal(truncRisk.materialCounts['Orb of Alchemy'].median,null);
+  const catDec=raw('Ruby Ring','Rare',['{ Suffix Modifier "of the Locust" (Tier: 1) — 25% Increased }\nLeech 8(7.5-8.6)% of Physical Attack Damage as Life']);
+  assert.equal(pastedItem(catDec,ringId,rb.pool,pack).mods.length,1);
+  const goalList=await craftMain().call('catalog-v2',{mode:'goals',baseId:ringId,query:'maximum quality'});
+  assert.ok(goalList.rows.some(r=>r.modIds?.includes('EssenceBreach')));
+});

@@ -457,7 +457,7 @@ function fakeCheckout(locked = '45.8.2') {
     fs.writeFileSync(path.join(__dirname, 'path.txt'), 'electron.exe');
     fs.writeFileSync(path.join(__dirname, 'asked.json'), JSON.stringify({ arch, remote: process.env.electron_use_remote_checksums || '' }));
   `);
-  const distStep = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts['dist:win'].split('&&')[0].trim().split(/\s+/);
+  const distStep = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts['dist:win'].split('&&').find((s) => /provision-electron/.test(s)).trim().split(/\s+/);
   const run = () => spawnSync(process.execPath, distStep.slice(1), {
     cwd: root, encoding: 'utf8', env: { ...process.env, ELECTRON_INSTALL_ARCH: '', electron_use_remote_checksums: '1' },
   });

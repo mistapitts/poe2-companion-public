@@ -102,7 +102,7 @@ class CraftOptimizerHost {
     let request;
     try{request=normalizePlan(input,this.pack());}
     catch(error){await this.cancel();throw error;}
-    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r5',pack:this.pack().client,
+    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r6',pack:this.pack().client,
       weights:this.readWeightDoc()});
     if(this.worker&&this.completed&&this.waiters.size===0&&this.job?.request.planShape===request.planShape&&
         request.priceHour!==null&&request.priceHour>this.job.request.priceHour){
@@ -146,6 +146,7 @@ class CraftOptimizerHost {
       if(event==='progress'){this.onProgress({...result,stage:event});}
       const waiter=this.waiters.get(id);
       if(waiter&&(event==='first'||event==='progress'||event==='result'||event==='reply')){
+        if(event==='reply'&&waiter.type==='step'&&result.ok&&result.step) this.ready=result.step;
         this.waiters.delete(id);waiter.resolve(result);
       }
     });
@@ -173,7 +174,7 @@ class CraftOptimizerHost {
       return {ok:false,code:'REPLAN_REQUIRED',error:'This item has a different level or locked modifiers. Make a new plan.'};
     }
     if(!this.safe&&!this.completed) return {ok:false,code:'PAUSED',error:'The full craft plan waits until you are in town or your hideout.'};
-    if(!this.completed&&this.signal) {
+    if(this.signal&&(!this.completed||this.waiters.size>0)) {
       Atomics.store(this.signal,STEP_REQ,1);
       Atomics.notify(this.signal,BLOCKED);
     }

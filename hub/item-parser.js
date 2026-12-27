@@ -144,9 +144,10 @@ function catalystBaseRoll(line, boostPct) {
   const number = /[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g;
   const inline = /([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*\(\s*([+-]?[\d,.]+)\s*-\s*([+-]?[\d,.]+)\s*\)/g;
   const factor = 1 + boostPct / 100;
-  const undo = raw => {
+  const undo = (raw, minPrecision = 0) => {
     const shown = Number(raw.replace(/,/g, ''));
-    const units = 10 ** Math.min(raw.split('.')[1]?.length ?? 0, 6);
+    const precision = Math.max(minPrecision, raw.split('.')[1]?.length ?? 0);
+    const units = 10 ** Math.min(precision, 6);
     const exactBase = shown * units / factor;
     const candidates = [Math.round(exactBase), Math.ceil(exactBase), Math.floor(exactBase)].map(c => c / units);
     const matched = candidates.find(cand =>
@@ -156,9 +157,10 @@ function catalystBaseRoll(line, boostPct) {
   };
   let count = 0;
   const expected = /^\s*Adds\s+[-+\d,.]+\s+to\s+[-+\d,.]+\b/i.test(line) ? 2 : 1;
-  const craftRollText = [...line.matchAll(inline)].length ? line.replace(inline, (_, value, low, high) =>
-    undo(value) + '(' + undo(low) + '-' + undo(high) + ')') :
-    line.replace(number, raw => ++count <= expected ? undo(raw) : raw);
+  const craftRollText = [...line.matchAll(inline)].length ? line.replace(inline, (_, value, low, high) => {
+    const p = Math.max(value.split('.')[1]?.length || 0, low.split('.')[1]?.length || 0, high.split('.')[1]?.length || 0);
+    return undo(value, p) + '(' + undo(low, p) + '-' + undo(high, p) + ')';
+  }) : line.replace(number, raw => ++count <= expected ? undo(raw) : raw);
   return { boostPct, craftRollText, baseNumbers: normalizeModTemplate(craftRollText).numbers };
 }
 

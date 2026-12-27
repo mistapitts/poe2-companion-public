@@ -84,7 +84,7 @@ function rankedPlans(best,request,{solve=solveCraft,options={},trials=20000}={})
       if(row.type==='safe'&&budgetOrder({risk},rows[0])>=0)continue;
       candidates.push({...row,cost,risk,step:stepCard(calculated)});
     }catch(error){
-      if(error.code==='CANCELLED') throw error;
+      if(error.code==='CANCELLED'||error.code==='STEP_INTERRUPT') throw error;
       rejected.push({tradeoff:row.tradeoff,reason:error.code||'UNAVAILABLE'});
     }
   }
@@ -105,7 +105,7 @@ function itemLevelOptions(options){
 }
 function banPrice(best,request,material,options={}){
   if(typeof material!=='string'||!material.trim())fail('INPUT','Choose one material to leave out.');
-  const alternate=solveCraft({...request,bans:[...(request.bans||[]),material]},{...options,coarseX:best.hasWhite?best.X*1.5:undefined});
+  const alternate=solveCraft({...request,bans:[...(request.bans||[]),material]},options);
   return { material,extra:alternate.values[alternate.start]-best.values[best.start] };
 }
 function shorterShopping(best,request,counts,options={}){

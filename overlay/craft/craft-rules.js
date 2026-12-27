@@ -87,13 +87,13 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     if (!Number.isFinite(w.weight) || w.weight <= 0 || w.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
     return [id, w];
   });
-  const knownEmpirical = rawPoolWeights
-    .filter(([, w]) => w.basis === 'user' || w.basis === 'community')
+  const communityWeights = rawPoolWeights
+    .filter(([, w]) => w.basis === 'community')
     .map(([, w]) => w.weight)
     .sort((a, b) => a - b);
-  const empiricalCoverage = ids.length ? knownEmpirical.length / ids.length : 0;
-  const fallbackPoolToEqual = knownEmpirical.length > 0 && empiricalCoverage < 0.5;
-  const poolMedianWeight = knownEmpirical.length ? knownEmpirical[Math.floor(knownEmpirical.length / 2)] : 1;
+  const communityCoverage = ids.length ? communityWeights.length / ids.length : 0;
+  const fallbackCommunityToEqual = communityWeights.length > 0 && communityCoverage < 0.5;
+  const poolMedianWeight = communityWeights.length ? communityWeights[Math.floor(communityWeights.length / 2)] : 1;
   const rawWeightById = new Map(rawPoolWeights);
   function add(id, data, extra = {}) {
     if (!idKey(id) || !data || !SIDES.includes(data.side) || !idKey(data.family) ||
@@ -102,9 +102,9 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     const rawW = rawWeightById.get(id) || weightProvider?.resolve(id, { itemClass: base?.cls || '', stat: data.family }) || { weight: 1, basis: 'equal' };
     if (!Number.isFinite(rawW.weight) || rawW.weight <= 0 || rawW.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
     let effWeight = rawW.weight, effBasis = rawW.basis;
-    if (!extra.virtual && knownEmpirical.length > 0) {
-      if (fallbackPoolToEqual) { effWeight = 1; effBasis = 'equal'; }
-      else if (rawW.basis !== 'user' && rawW.basis !== 'community') { effWeight = poolMedianWeight; effBasis = 'mixed estimates'; }
+    if (!extra.virtual && rawW.basis !== 'user' && communityWeights.length > 0) {
+      if (fallbackCommunityToEqual) { effWeight = 1; effBasis = 'equal'; }
+      else if (rawW.basis !== 'community') { effWeight = poolMedianWeight; effBasis = 'mixed estimates'; }
     }
     const row = { ...data, ...extra, index: rows.length, id, side: SIDES.indexOf(data.side), weight: effWeight };
     const isOrdinary = !row.from || row.from === 'roll';
@@ -209,8 +209,22 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const exactFamilyKeep = new Set([...activeMaterialRules.map(m=>m.row.family)]);
   const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
   const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
+  const upMarkPriced = ['Sanguar Resin','Sanguar Thread','Sanguar Oil'].some(name =>
+    !bannedKeys.has(key(name)) && (!pricedKeys || pricedKeys.has(key(name))));
+  const keepConcreteIds = new Set();
+  if (compact && upMarkPriced && Array.isArray(request.item?.mods)) {
+    for (const m of request.item.mods) {
+      if (!m?.id || m.fractured || m.unrevealed || m.mark) continue;
+      const rIdx = byId.get(m.id);
+      const r = rIdx ? rows[rIdx] : null;
+      if (r && !r.virtual && r.level <= 35 && goalFamilies.has(r.family) &&
+          regular.some(o => o.family === r.family && o.side === r.side && o.level > r.level && o.level <= itemLevel)) {
+        keepConcreteIds.add(r.id);
+      }
+    }
+  }
   if (compact) for (const row of rows.slice(1)) {
-    if (row.virtual) continue;
+    if (row.virtual || keepConcreteIds.has(row.id)) continue;
     const preserveFamily=keepFamilies.has(row.family);
     // Keep exact non-goal or sub-minGoalLevel guaranteed Essence rows; goal-level Essences share the goal bucket cleanly.
     if (activeMaterialRules.some(m=>m.row===row) && (row.goal < 0 || row.level < minGoalLevel)) continue;
@@ -263,7 +277,7 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   return { pack, base, pool:request.pool, goals, limits, baseLimits, hasExtraLimits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
     bloodforgedRules, compact,collapse,canonical,junkFamilyCount,keepFamilies,catalystRules,
     hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
-    ruleVersion: LEDGER.ruleVersion + '/planner-2-r5' };
+    ruleVersion: LEDGER.ruleVersion + '/planner-2-r6' };
 }
 
 function hitMask(model, slots) {

@@ -23,7 +23,7 @@ const HELPER_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'win
 const GAME = 'Path of Exile 2';
 const BROWSER = 'Example - Mozilla Firefox';
 const COMPANION = 'PoE2 Companion';
-const KEYS_IN_GAME = ['Alt+A', 'Alt+C', 'Alt+H', 'Alt+L', 'Alt+Q', 'Alt+S', 'Alt+Z', 'CommandOrControl+D', 'F5', 'F6', 'F7'];
+const KEYS_IN_GAME = ['Alt+A', 'Alt+C', 'Alt+H', 'Alt+L', 'Alt+Q', 'Alt+S', 'Alt+Z', 'CommandOrControl+D', 'F3', 'F5', 'F6', 'F7'];
 const GERMAN_HELMET = 'Gegenstandsklasse: Helme\nSeltenheit: Selten\nNeue Krone\nEiserne Krone\n--------\nRüstung: 40\n--------\nGegenstandsstufe: 80\n--------\n+90 zu maximalem Leben';
 
 const keysOf = (app) => [...app.hotkeys.keys()].sort();

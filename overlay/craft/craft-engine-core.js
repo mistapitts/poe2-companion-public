@@ -122,8 +122,6 @@ function createProblem(request, options={}) {
     if(done(s)) continue;
     const hMask = hitMask(model, s.slots);
     const hasMark = s.slots.some(c => c & MARK);
-    if(hasWhiteOpener && idx !== start && base <= 50 && hMask === 0 &&
-        s.slots.some(c => (c & LOCK) && model.rows[c & ID].goal < 0)) continue;
     for(const action of actions) {
       if(hasMark && action.kind !== 'forge' && !(action.kind === 'annul' && s.slots.filter(c=>c&MARK).length > 1)) continue;
       if(hasWhiteOpener && idx !== start && action.kind === 'mark' && !(action.flag & (BLOOD | UP)) &&

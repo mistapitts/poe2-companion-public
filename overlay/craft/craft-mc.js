@@ -18,7 +18,7 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
   if(!Number.isInteger(trials)||trials<1||trials>20000||!Number.isInteger(maxClicks)||maxClicks<1||maxClicks>4500) {
     fail('INPUT','Check the number of simulated crafting attempts.');
   }
-  const edgeCache=new Map(), cacheLimit=4096, rowCap=256;
+  const edgeCache=new Map(), cacheLimit=4096, rowCap=1024;
   const matNames=[], matIdByName=new Map();
   const matId=name=>{
     let id=matIdByName.get(name);
@@ -38,7 +38,7 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
   };
   const counts=[];
   const costs=new Float64Array(trials);
-  let finished=0,inside=0,baseSum=0,total=0,bestAt20=0,nearFailures=0,lateSampleCount=0,failureCount=0;
+  let finished=0,inside=0,truncatedUnderBudget=0,baseSum=0,total=0,bestAt20=0,nearFailures=0,lateSampleCount=0,failureCount=0;
   const source=solved.start, goalCount=solved.model.goals.length;
   const budget=solved.cap;
   const edgeList=i=>{
@@ -99,6 +99,7 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     finished+=Number(row.done);
     if(row.done)total+=row.cost;
     const success=row.done&&row.gross<=budget;
+    if(!row.done&&row.gross<=budget)truncatedUnderBudget++;
     inside+=Number(success);
     if(!success){failureCount++;nearFailures+=Number(row.best>=Math.max(1,goalCount-1));}
     if(row.late){lateSampleCount++;bestAt20+=Number(row.near20);}
@@ -119,6 +120,7 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     const replay=run(chosen,true);
     return { cost:replay.cost, steps:replay.trace, truncated:replay.trace.length===120 };
   };
+  const incompleteSim=finished<trials;
   const materialCounts={};
   for(let mid=0;mid<matNames.length;mid++){
     const c=counts[mid];
@@ -126,12 +128,16 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     let sum=0, used=0;
     for(let t=0;t<trials;t++){ const q=c[t]; sum+=q; if(q>0)used++; }
     c.sort();
-    materialCounts[matNames[mid]]={median:percentile(c,.5),p90:percentile(c,.9),average:sum/trials,usePct:100*used/trials};
+    materialCounts[matNames[mid]]=incompleteSim
+      ? {median:null,p90:null,average:null,usePct:100*used/trials,incomplete:true}
+      : {median:percentile(c,.5),p90:percentile(c,.9),average:sum/trials,usePct:100*used/trials};
   }
   return {
     trials,seed,finished,truncatedTrials:trials-finished,average:finished===trials?total/trials:null,
-    middle_half:[percentile(sorted,.25),percentile(sorted,.75)],half_below:median,
-    one_in_ten_above:p90,p95:percentile(sorted,.95),insideBudgetPct:Number.isFinite(budget)?100*inside/trials:null,
+    middle_half:incompleteSim?[null,null]:[percentile(sorted,.25),percentile(sorted,.75)],
+    half_below:incompleteSim?null:median,
+    one_in_ten_above:incompleteSim?null:p90,p95:incompleteSim?null:percentile(sorted,.95),
+    insideBudgetPct:Number.isFinite(budget)&&truncatedUnderBudget===0?100*inside/trials:null,
     expectedBases:finished===trials?baseSum/trials:null,materialCounts,
     bestSoFar:{ atBudgetLeftPct:20, pctAtThreshold:lateSampleCount?100*bestAt20/lateSampleCount:null,
       pctInUnfinishedOrOverBudget:failureCount?100*nearFailures/failureCount:null },
