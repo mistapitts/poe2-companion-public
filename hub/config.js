@@ -123,6 +123,7 @@ function migrateRetiredModelId(modelId, providerId = null) {
 function getDefaultModelCouncil() {
   return {
     enabled: true,
+    configured: false,
     slotCount: 2,
     arbiterSlotIndex: 0,
     slots: [
@@ -162,6 +163,7 @@ function normalizeModelCouncil(raw, fallbackCfg = null) {
   }
   return {
     enabled: src.enabled !== false,
+    configured: Boolean(src.configured),
     slotCount,
     arbiterSlotIndex,
     slots,
@@ -465,6 +467,7 @@ function applyConfigPatch(current, patch) {
       {
         ...(current.modelCouncil || getDefaultModelCouncil()),
         ...patch.modelCouncil,
+        configured: true,
         slots: mergedSlots,
       },
       next

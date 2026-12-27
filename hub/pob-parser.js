@@ -1938,14 +1938,14 @@ const PLACEHOLDER_UNIQUE_NAME_RE = /^(?:tbd|todo|to\s+be\s+determined|pending|pl
 // Models also write "Headhunter, Heavy Belt", "Headhunter (Corrupted)" or "Headhunter - Heavy Belt". No unique name
 // contains any of these marks; a hyphen inside a name has no spaces around it.
 const UNIQUE_NAME_END_RE = /\s*[,;:|()[\]"\u201c\u201d]\s*|\s+[-\u2013\u2014/]\s+/;
-const UNIQUE_VARIANT_RE = /\b(double\s+corrupted|corrupted|uncorrupted|reliquary|foil|runemastered|runeforged|foulborn|replica|anointed)\b/gi;
+const UNIQUE_VARIANT_RE = /\b(double\s+corrupted|corrupted|uncorrupted|reliquary|foil|runemastered|runeforged|cultivated|replica|anointed)\b/gi;
 
 /** The name alone, as the trade site knows it, or '' if there is none. */
 function normalizeUniqueName(raw, baseType = '') {
   const base = String(baseType || '').trim().toLowerCase();
   const parts = (typeof raw === 'string' ? raw : '').split(UNIQUE_NAME_END_RE).map((part) => part.trim()).filter(Boolean);
   let name = parts.find((part) => part.toLowerCase() !== base && !/^unique\b/i.test(part)) || '';
-  name = name.replace(/^(?:(?:double\s+)?corrupted|uncorrupted|foil|anointed|runemastered|runeforged|foulborn|replica)\s+/i, '');
+  name = name.replace(/^(?:(?:double\s+)?corrupted|uncorrupted|foil|anointed|runemastered|runeforged|cultivated|replica)\s+/i, '');
   // "Headhunter Heavy Belt". A base of one word ("Ring") can be the end of the name itself.
   if (base.includes(' ') && name.toLowerCase().endsWith(` ${base}`)) name = name.slice(0, -base.length).trim();
   return PLACEHOLDER_UNIQUE_NAME_RE.test(name) ? '' : name;
@@ -2468,7 +2468,7 @@ function buildUpgradeTradeQuery({
     // descriptive stats that merely describe the Unique itself!
     const isRollOrVariantConstraint = (rawMod, lbl) => {
       if (rawMod && typeof rawMod === 'object' && (hasFiniteBound(rawMod.min) || hasFiniteBound(rawMod.max))) return true;
-      return /\b(?:roll(?:ed)?|high\s+roll|near[- ]max|double\s+corrupted|corrupted|uncorrupted|foil|reliquary|runemastered|runeforged|foulborn|replica|socket(?:s|ed)?|anoint(?:ed)?|enchant(?:ed)?|variant|implicit|double\s+corrupt|quality)\b/i.test(lbl) ||
+      return /\b(?:roll(?:ed)?|high\s+roll|near[- ]max|double\s+corrupted|corrupted|uncorrupted|foil|reliquary|runemastered|runeforged|cultivated|replica|anointed|socket(?:s|ed)?|anoint(?:ed)?|enchant(?:ed)?|variant|implicit|double\s+corrupt|quality)\b/i.test(lbl) ||
         /\b(?:at\s+least|at\s+most|no\s+less\s+than|no\s+more\s+than|minimum|maximum|min|max|over|under|above|below)\s*\d/i.test(lbl) ||
         /(?:>=|<=|>|<)\s*\d/.test(lbl) ||
         /(?:\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);

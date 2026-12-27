@@ -2895,7 +2895,7 @@ function createLocalHubServer({
         const wornMods = [worn.implicits, worn.explicits, worn.mods].flatMap((list) => (Array.isArray(list) ? list : [])).filter((line) => typeof line === 'string');
         const wornText = [worn.name, worn.baseType, worn.variant, worn.corrupted ? 'corrupted' : '', ...wornMods].join(' ').toLowerCase();
         const version = request.replace(cleanCopyRe, ' ');
-        if (['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica']
+        if (['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'cultivated', 'replica']
           .some((word) => new RegExp(`\\b${word}\\b`).test(version) && !wornText.includes(word))) return true;
         const sockets = version.match(/(extra|additional|another|more|\+)?\s*(\d+)?[-\s]*(?:rune[-\s]+)?sockets?\b/);
         if (sockets && (sockets[1] || Number(sockets[2] || 1) > Number(worn.socketCount || 0))) return true;
@@ -3490,6 +3490,24 @@ function createLocalHubServer({
             ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
           }, cfg)
         : null;
+      const soloArbiterRequested = useCouncil !== true && cfg.aiMode === 'api' && (
+        (councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined) ||
+        cfg.modelCouncil?.configured === true
+      );
+      const soloArbiterCheck = soloArbiterRequested
+        ? normalizeModelCouncil({
+            ...cfg.modelCouncil,
+            ...(Array.isArray(councilSlots) ? { slots: councilSlots } : {}),
+            ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
+            ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
+          }, cfg)
+        : null;
+      const soloArbiterSlot = soloArbiterCheck ? soloArbiterCheck.slots[soloArbiterCheck.arbiterSlotIndex] : null;
+      const hasReadySoloArbiter = Boolean(
+        soloArbiterSlot && (
+          soloArbiterSlot.provider === 'ollama' || Boolean(String(cfg.apiKeys?.[soloArbiterSlot.provider] || '').trim())
+        )
+      );
       const hasReadyCouncilSlot = Boolean(
         councilCheck &&
         councilCheck.slots.slice(0, councilCheck.slotCount).some((slot) =>
@@ -3498,6 +3516,7 @@ function createLocalHubServer({
       );
       const hasKey = cfg.aiMode === 'api' && (
         hasReadyCouncilSlot ||
+        hasReadySoloArbiter ||
         cfg.aiProvider === 'ollama' ||
         Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim())
       );
@@ -3536,7 +3555,40 @@ function createLocalHubServer({
         `Question: ${question}`,
       ].filter(Boolean).join('\n\n');
 
-      const feat = resolveFeatureAi(cfg, 'buildCoach');
+      const rawFeat = resolveFeatureAi(cfg, 'buildCoach');
+      const useSoloArbiter = useCouncil !== true && cfg.aiMode === 'api' && (
+        (councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined) ||
+        cfg.modelCouncil?.configured === true
+      );
+      let feat = rawFeat;
+      let soloArbiterSlotIndex = null;
+      let soloArbiterLabel = null;
+      if (useSoloArbiter) {
+        const soloCouncil = normalizeModelCouncil({
+          ...cfg.modelCouncil,
+          ...(Array.isArray(councilSlots) ? { slots: councilSlots } : {}),
+          ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
+          ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
+        }, cfg);
+        const arbIdx = soloCouncil.arbiterSlotIndex;
+        const arbSlot = soloCouncil.slots[arbIdx];
+        const arbReady = Boolean(arbSlot && (
+          arbSlot.provider === 'ollama' || Boolean(String(cfg.apiKeys?.[arbSlot.provider] || '').trim())
+        ));
+        if (arbReady) {
+          const arbProviderInfo = PROVIDERS[arbSlot.provider] || {};
+          feat = {
+            ...rawFeat,
+            provider: arbSlot.provider,
+            apiKey: String(cfg.apiKeys?.[arbSlot.provider] || '').trim(),
+            model: arbSlot.model || cfg.aiModels?.[arbSlot.provider] || arbProviderInfo.defaultModel || rawFeat.model,
+            baseUrl: arbSlot.provider === 'ollama' ? (cfg.ollamaUrl || rawFeat.baseUrl || '') : '',
+            reasoningEffort: arbSlot.effort || rawFeat.reasoningEffort,
+          };
+          soloArbiterSlotIndex = arbIdx;
+          soloArbiterLabel = `Slot ${arbIdx + 1} (${arbProviderInfo.badge || arbSlot.provider} · ${feat.model || 'default'})`;
+        }
+      }
       const currentProviderFingerprint = computeCoachProviderFingerprint(cfg, {
         useCouncil: useCouncil === true,
         councilCheck,
@@ -3784,8 +3836,8 @@ Return STRICT JSON ONLY (no markdown fences):
         modelLabel: councilMeta ? councilMeta.modelLabel : `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`,
         councilUsed: Boolean(councilMeta?.councilUsed),
         councilStages: councilMeta?.stages || [],
-        arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : null,
-        arbiterLabel: councilMeta?.arbiterLabel || null,
+        arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : soloArbiterSlotIndex,
+        arbiterLabel: councilMeta?.arbiterLabel || soloArbiterLabel || null,
         arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
         skippedSlots: councilMeta?.skippedSlots || [],
         failedStages: councilMeta?.failedStages || [],

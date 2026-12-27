@@ -5617,24 +5617,32 @@
           : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null));
         const getCurrentProviderSnap = () => {
           const liveUseCouncil = Boolean($('build-council-enabled-chk')?.checked);
+          const liveArbEl = $('build-council-arbiter-select');
+          const hasLiveArb = Boolean(liveArbEl && liveArbEl.value !== '');
           return JSON.stringify({
             settingsRevision: Number(state.hubSettings?.settingsRevision || 0),
             aiMode: state.hubSettings?.aiMode || '',
             aiProvider: state.hubSettings?.aiProvider || '',
             aiModel: state.hubSettings?.aiModel || '',
             useCouncil: liveUseCouncil,
-            ...(liveUseCouncil ? {
+            ...(liveUseCouncil || hasLiveArb ? {
               councilSlotCount: Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2),
-              councilArbiter: Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0),
+              councilArbiter: Number(hasLiveArb ? liveArbEl.value : (state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0)),
               councilSlots: getLiveCouncilSlots(),
             } : {}),
           });
         };
         const turnProviderSnap = getCurrentProviderSnap();
-        const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
-        const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
-        const councilSlotsNow = useCouncilNow ? getLiveCouncilSlots() : null;
-        if (state.hubSettings?.aiMode === 'api' && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
+        const arbSelectEl = $('build-council-arbiter-select');
+        const hasChosenArbiter = Boolean(arbSelectEl && arbSelectEl.value !== '');
+        const councilSlotCountNow = (useCouncilNow || hasChosenArbiter)
+          ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2)
+          : null;
+        const councilArbiterNow = (useCouncilNow || hasChosenArbiter)
+          ? Number(hasChosenArbiter ? arbSelectEl.value : (state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0))
+          : null;
+        const councilSlotsNow = (useCouncilNow || hasChosenArbiter) ? getLiveCouncilSlots() : null;
+        if (state.hubSettings?.aiMode === 'api' && useCouncilNow && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
           throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
             + ' Choose another Council model or refresh models in AI Setup.');
         }
