@@ -157,3 +157,15 @@ test('Public Settings wraps the three hotkey controls in the narrow column', () 
   assert.equal((html.match(/class="settings-ask-hotkey"/g)||[]).length,3);
   assert.match(css,/\.settings-ask-hotkeys \{ flex-wrap: wrap; \}/);
 });
+
+
+test('Public keeps its explicit Model Council switch without adding a fictional consent prompt or automatic paid escalation', () => {
+  const direct = read('overlay','renderer','build-advisor.js');
+  const server = read('hub','server.js');
+  assert.match(html, /id="build-council-enabled-chk"\s*\/>\s*<span>Model Council<\/span>/);
+  assert.doesNotMatch(html, /id="(?:coach-v2-send-preview|coach-v2-skip-confirm|set-coach-skip-confirm|coach-v2-auto-council|set-coach-auto-council)"/);
+  assert.doesNotMatch(direct, /\b(?:autoCouncilOnNuance|skipSendConfirm)\b/);
+  assert.match(direct, /const useCouncilNow = Boolean\(\$\('build-council-enabled-chk'\)\?\.checked\);/);
+  assert.match(direct, /useCouncil: useCouncilNow,/);
+  assert.match(server, /if \(useCouncil === true\) \{\s*councilMeta = await runPublicModelCouncil\(/);
+});
