@@ -1209,7 +1209,8 @@ test('Shopper checks stale notable listings strictly within 1 search + 1 fetch (
     assert.equal(net.searches().length, 1, 'strict 1+1 Shopper never sends an automatic 2nd search');
     assert.equal(item.liveListings.length, 0);
     assert.equal(item.relaxedSearch, false);
-    assert.match(item.tradeSearchNote, /Shattering Daze/);
+    if (jewel) assert.match(item.tradeSearchNote, /Shattering Daze/);
+    else assert.match(item.tradeSearchNote, /No exact live listings matched/);
   }
 });
 
