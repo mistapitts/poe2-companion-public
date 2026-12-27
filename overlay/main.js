@@ -3487,7 +3487,7 @@ function abortShutdown() {
 }
 
 async function drainWorkers() {
-  await craftOptimizer?.cancel?.();
+  if (typeof craftOptimizer !== 'undefined' && craftOptimizer) await craftOptimizer.cancel();
   const pobResult = await pobEngine.close();
   if (!pobResult?.workerExited) throw new Error('Worker exit unconfirmed.');
   if (!pobResult.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');
