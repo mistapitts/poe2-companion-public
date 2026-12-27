@@ -34,8 +34,8 @@ function readCraftClipboardOnce(readClipboard) {
     'Divine Orb','Vaal Orb',"Hinekora's Lock",'Mirror of Kalandra'];
   const special = new Set(["Hinekora's Lock",'Mirror of Kalandra']);
   const WORDS = Object.freeze({
-    NO_ITEM:'No item found. Hover it in game, press Ctrl+C, then paste here.',
-    SHORT_TEXT:'This text is missing details. Copy the item from the game with Ctrl+C.',
+    NO_ITEM:'No item found. Hover it in game, press Ctrl+Alt+C, then paste here.',
+    SHORT_TEXT:'This text is missing details. Copy the item from the game with Ctrl+Alt+C.',
     UNIDENTIFIED:'Identify the item in game, then copy and paste it again.',
     LOCKED_ITEM:'This item cannot be crafted any further.',
     LOCKED_STAT:'One stat is locked for good, so you cannot use the bench on this item.',
@@ -62,7 +62,7 @@ function readCraftClipboardOnce(readClipboard) {
     UNVERIFIED_TRANSITION:'There is not enough information to show a safe next step.',
     INPUT:'Check this item and your choices, then try again.',
   });
-  const DISCLOSURE = 'Pressing F3 while hovering an item in game reads that item once. You can also press Ctrl+C in game and paste it here.';
+  const DISCLOSURE = 'Pressing F3 while hovering an item in game reads that item once. You can also press Ctrl+Alt+C (or Ctrl+C with advanced mod descriptions) in game and paste it here.';
   const FOOT = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way.";
   const number = x=>typeof x==='number'&&Number.isFinite(x);
   const fmt=x=>number(x)?new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(x):'';
@@ -88,8 +88,14 @@ function readCraftClipboardOnce(readClipboard) {
     const $=id=>document.getElementById(id);
     const state={screen:'start',active:false,group:'',itemClass:'',base:null,level:null,levels:[],goals:[],
       market:null,prices:{},budget:null,basePrice:null,finPrice:null,presets:{},bans:new Set(),priceOf:{},spent:0,
-      item:null,raw:'',receipt:null,plans:[],ranking:null,risk:null,step:null,choice:null,pinned:false,
+      item:null,raw:'',receipt:null,plans:[],ranking:null,risk:null,step:null,choice:null,pinned:false,pendingLord:null,captureKey:'F3',
       pending:null,stepAwaiting:false,rolled:false,score:null,variantReplan:false,newId:0,revision:0,pasteRev:0,busy:false,confirming:null,bestAsked:false,progressOff:null};
+    function setChildren(node, ...kids){
+      if(!node)return;
+      if(typeof node.replaceChildren==='function'){ node.replaceChildren(...kids); return; }
+      node.textContent='';
+      for(const k of kids)if(k!=null)node.append(k);
+    }
     function getStored(key){try{return JSON.parse(storage?.getItem(key)||'null');}catch{return null;}}
     function put(key,value){try{storage?.setItem(key,JSON.stringify(value));}catch{}}
     function notify(message){const node=$('craft-v2-status');if(node)node.textContent=message||'';}
@@ -256,18 +262,21 @@ function readCraftClipboardOnce(readClipboard) {
       state.goals=state.goals.filter(x=>goalId(x)!==goalId(g));saveProject();render(false);
     }
     const fingerprint = row=>[row.side,row.id||row.group||row.label,row.hidden||false,row.mark||''].join('|');
-    function sameOrFractured(before,after,cut=''){
+    function sameOrFractured(before,after,cut='',hadReset=false){
       if(!before||!after)return false;
       if(before.baseId!==after.baseId||before.itemLevel!==after.itemLevel)return false;
       if(before.ownerKey===after.ownerKey)return true;
-      if(!/Fracturing/i.test(cut))return false;
+      if(hadReset&&after.rarity==='Normal'&&!list(after.observed).length)return true;
+      const benchOrFracture=/Fracturing|Finish the marked|Varric|bench|Bloodvial/i.test(cut)||list(before.observed).some(x=>x.mark);
+      if(!benchOrFracture)return false;
       const prevLocks=String(before.ownerKey||'').split(';').filter(Boolean);
       const nextLocks=new Set(String(after.ownerKey||'').split(';').filter(Boolean));
       return nextLocks.size>=prevLocks.length&&prevLocks.every(k=>nextLocks.has(k));
     }
-    function diffPastes(before,after,cut){
+    const matchesGoal=(g,x)=>g.side===x.side&&(Array.isArray(g.modIds)&&g.modIds.length?g.modIds.includes(x.id):g.families.includes(x.group))&&x.level>=g.minLevel;
+    function diffPastes(before,after,cut,hadReset=false){
       if(!before)return {kind:'first',message:''};
-      if(!sameOrFractured(before,after,cut))return {kind:'other',message:'This looks like a different item. Track it instead?'};
+      if(!sameOrFractured(before,after,cut,hadReset))return {kind:'other',message:'This looks like a different item. Track it instead?'};
       const prior=new Map(list(before.observed).map(x=>[fingerprint(x),x]));
       const later=new Map(list(after.observed).map(x=>[fingerprint(x),x]));
       const added=[...later].filter(([k])=>!prior.has(k)).map(([,x])=>x);
@@ -280,10 +289,10 @@ function readCraftClipboardOnce(readClipboard) {
         /Fracturing/i.test(cut)?newlyLocked&&!added.length&&!removed.length:
         /Divine/i.test(cut)?!added.length&&!removed.length&&changed.length>0:
         /Regal|Transmutation|Augmentation|Exalt/i.test(cut)?added.length>=1&&added.length<=2&&!removed.length:null;
-      const win=added.some(x=>state.goals.some(g=>g.side===x.side&&g.families.includes(x.group)&&x.level>=g.minLevel));
+      const win=added.some(x=>state.goals.some(g=>matchesGoal(g,x)));
       if(expected===false)return {kind:'unexpected',message:'That is not what we expected. The new copy is what matters.'};
-      if(win)return {kind:'win',message:'Hit: '+(added.find(x=>state.goals.some(g=>g.families.includes(x.group)))?.label||'a stat you wanted')+'.'};
-      if(removed.some(x=>state.goals.some(g=>g.families.includes(x.group))))return {kind:'miss',message:'A stat you wanted is gone. Check the next step.'};
+      if(win)return {kind:'win',message:'Hit: '+(added.find(x=>state.goals.some(g=>matchesGoal(g,x)))?.label||'a stat you wanted')+'.'};
+      if(removed.some(x=>state.goals.some(g=>matchesGoal(g,x))))return {kind:'miss',message:'A stat you wanted is gone. Check the next step.'};
       return {kind:'miss',message:added.length?'Missed. Added: '+added[0].label+'.':newlyLocked?'A stat is now locked for good. Check the next step.':'The values changed. The new copy is what matters.'};
     }
     async function readOnce(){
@@ -299,20 +308,20 @@ function readCraftClipboardOnce(readClipboard) {
       if(state.stepChecking!=null&&raw===state.raw)return;
       const p=++state.pasteRev;
       if(!craftApi?.pasteV2){notify(WORDS.UNAVAILABLE);return;}
-      if(raw.length>16000){notify(WORDS.SHORT_TEXT);if(state.step){state.step=null;state.plans=[];}render(false);return;}
+      if(raw.length>16000){await cancel();state.item=null;state.raw='';notify(WORDS.SHORT_TEXT);render(false);return;}
       const out=await craftApi.pasteV2(raw);
       if(p!==state.pasteRev||!state.active)return;
       if(!out?.ok){
+        await cancel();
+        state.item=null;state.raw='';
         notify(WORDS[out?.code]||WORDS.INPUT);
         if(out?.code==='UNKNOWN_STAT')state.editor=true;
-        if(state.step||state.pending||state.busy){
-          state.pending=null;state.busy=false;state.step=null;state.plans=[];state.stepAwaiting=false;
-        }
         render(false);return;
       }
       const previous=state.item||(state.base&&state.step?{baseId:state.base.id,itemLevel:state.level,
         ownerKey:'',observed:[],rarity:'Normal'}:null);
-      const diff=diffPastes(previous,out.item,state.step?.click?.use||'');
+      const hadReset=Boolean(state.step?.stop||/^Start over/i.test(state.step?.click?.use||''));
+      const diff=diffPastes(previous,out.item,state.step?.click?.use||'',hadReset);
       if(diff.kind==='other'){
         state.confirming={item:out.item,raw};notify(diff.message);render(false);return;
       }
@@ -332,6 +341,8 @@ function readCraftClipboardOnce(readClipboard) {
       if(state.raw!==raw||epoch!==state.pasteRev||revision!==state.revision)return;
       if(reply?.ok&&reply.step){
         state.stepAwaiting=false;state.step=reply.step;state.risk=null;state.ranking=null;
+        if(reply.step.click?.lord)state.pendingLord={side:reply.step.click.side,lord:reply.step.click.lord};
+        else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
         const overall={kind:'overall',title:'Best overall value',step:state.step,risk:null};
         state.plans=[overall];state.choice=overall;
         saveProject();show('step');
@@ -347,21 +358,22 @@ function readCraftClipboardOnce(readClipboard) {
     async function acceptPaste(item,raw,diff={kind:'first',message:''}){
       state.confirming=null;
       const epoch=state.pasteRev;
-      const same=state.item?sameOrFractured(state.item,item,state.step?.click?.use||''):
+      const hadReset=Boolean(state.step?.stop||/^Start over/i.test(state.step?.click?.use||''));
+      const same=state.item?sameOrFractured(state.item,item,state.step?.click?.use||'',hadReset):
         state.base?.id===item.baseId&&state.level===item.itemLevel;
       const hasPlan=Boolean(state.step||state.stepAwaiting);
       const consumed=state.step?.click?.cost;
-      const hadReset=Boolean(state.step?.stop||/^Start over/i.test(state.step?.click?.use||''));
       if(!same){
         await cancel();
         if(!state.active||epoch!==state.pasteRev)return;
         state.base={id:item.baseId,pool:item.pool,name:item.name,itemClass:item.itemClass,
           itemLevel:item.itemLevel,limits:item.limits};
-        state.itemClass=item.itemClass;state.level=item.itemLevel;state.spent=0;state.bestAsked=false;state.goals=[];
+        state.itemClass=item.itemClass;state.level=item.itemLevel;state.spent=0;state.bestAsked=false;state.goals=[];state.pendingLord=null;
       } else if(hadReset&&item.rarity==='Normal'&&!item.observed.length&&number(state.basePrice)) {
-        state.spent+=state.basePrice;
+        state.spent+=state.basePrice;state.pendingLord=null;
       }
       state.item=item;state.raw=raw;
+      if(!item.observed.some(x=>x.hidden)&&!state.step?.click?.lord)state.pendingLord=null;
       if(item.observed.some(x=>x.locked)&&!diff.message)notify(WORDS.LOCKED_STAT);
       else if(diff.message)notify(diff.message);
       if(same&&hasPlan&&diff.kind!=='unexpected'){
@@ -397,13 +409,17 @@ function readCraftClipboardOnce(readClipboard) {
       const remainingBudget=number(state.budget)?Math.max(0,state.budget-(number(state.spent)?state.spent:0)):state.budget;
       return {pool:state.base?.pool,baseId:state.base?.id,itemLevel:state.level,goals:state.goals,
         rawText:state.raw||undefined,basePrice:state.basePrice,finishedPrice:state.finPrice,budget:remainingBudget,
+        ...(state.pendingLord&&state.item?.observed?.some(x=>x.hidden)?{lordHint:state.pendingLord}:{}),
         bans:[...bans],prices,priceHour:market?.hour??null,manualAction:true};
     }
     function acceptProgress(result){
       if(!state.pending||result?.clientRequestId!==state.pending)return;
       state.busy=result.refining===true;
       state.receipt=result;
-      if(result.step)state.step=result.step;
+      if(result.step){
+        state.step=result.step;
+        if(result.step.click?.lord)state.pendingLord={side:result.step.click.side,lord:result.step.click.lord};
+      }
       if(result.risk)state.risk=result.risk;
       if(state.step){
         const old=state.plans.filter(r=>r.kind!=='overall');
@@ -515,8 +531,8 @@ function readCraftClipboardOnce(readClipboard) {
       const added=[];
       for(const [query,prefer] of specs){
         const result=await catalog({mode:'goals',baseId:state.base.id,query});
-        const ordinary=list(result.rows).filter(x=>(!x.source||x.source==='roll')&&!/enemy|low life|on kill|per enemy/i.test(x.label||''));
-        const f=ordinary.find(x=>prefer.test(x.id))||ordinary[0];
+        const ordinary=list(result.rows).filter(x=>(!x.source||x.source==='roll')&&!/enemy|low life|on kill|per enemy|minion|companion|totem|offering|penetration/i.test(x.label||''));
+        const f=ordinary.find(x=>prefer.test(x.id))||(kind==='life'?null:ordinary[0]);
         const r=list(f?.rows).filter(t=>t.level<=state.level).at(-1);
         if(!f||!r||added.some(g=>g.side===f.side&&g.families.includes(f.id)))continue;
         const max=list(state.item?.limits||state.base.limits)[f.side==='suffix'?1:0]??3;
@@ -566,7 +582,7 @@ function readCraftClipboardOnce(readClipboard) {
     }
     function limitsScreen(){
       const change=(key,value)=>{expirePlan();state[key]=checkedPrice(value);};
-      const setting=(key,label)=>button(label,()=>{expirePlan();state.presets[key]=!state.presets[key];render(false);},{pressed:state.presets[key]===true});
+      const setting=(key,label)=>button(label,()=>{expirePlan();state.presets[key]=!state.presets[key];saveProject();render(false);},{pressed:state.presets[key]===true});
       const quotes=payload().prices;
       const sampleNames=[...new Set([...MATERIALS,...Object.keys(quotes)])].slice(0,400);
       let selected='Exalted Orb',price='';
@@ -577,7 +593,7 @@ function readCraftClipboardOnce(readClipboard) {
         note('A missing price is not zero. Enter what you would pay in Exalted Orbs.'),
         commandRow(options,field('Price in Exalted Orbs','number','',v=>{price=v;},{min:0,step:'any'}),
           button('Save price',()=>{const n=checkedPrice(price);if(n===null){notify(WORDS.NO_PRICE);return;}
-            expirePlan();state.prices={...state.prices,[selected]:n};notify('Price saved for this craft.');render(false);})),
+            expirePlan();state.prices={...state.prices,[selected]:n};saveProject();notify('Price saved for this craft.');render(false);})),
       ]);
       const banPanel=el('details',null,{},[el('summary','Leave out a material'),
         ...sampleNames.map(name=>commandRow(
@@ -659,9 +675,10 @@ function readCraftClipboardOnce(readClipboard) {
           if(r?.ok){state.localWeights=r.weights;state.detailsOpen=true;render(false);}else notify(WORDS.UNAVAILABLE);
         }),
       ]);
+      const noPct=p.chance?.equalNoPercent===true||list(p.flags).includes('U14');
       return el('details',null,{class:'craft-v2-details',id:'craft-v2-details',open:state.detailsOpen===true},[
         el('summary','Details'),
-        note(number(p.chance?.kept)?'Kept chance: '+fmt(p.chance.kept*100)+'%.':'No measured chance.'),
+        note(!noPct&&number(p.chance?.kept)?'Kept chance: '+fmt(p.chance.kept*100)+'%.':'No measured chance.'),
         note('Basis: '+text(p.chance?.basis||'unknown')),
         note('Start over: '+(p.stop?'now':number(p.worth)?'not yet':'not priced')),
         note('Sell it: '+(number(p.sell_above)?'if someone pays more than '+cost(p.sell_above):'no checked price')),
@@ -694,7 +711,7 @@ function readCraftClipboardOnce(readClipboard) {
       const rawName=text(p.click?.use);
       const n=rawName==='Finish the marked modifier'?'Finish the marked stat':rawName==='Reveal the hidden modifier'?'Reveal the hidden stat':rawName;
       const where=text(p.click?.where), omens=list(p.click?.omens), prep=list(p.click?.prep);
-      const chance=p.chance?.basis==='unknown'?WORDS.NO_ODDS:wordsFor(p.chance?.kept);
+      const chance=(p.chance?.basis==='unknown'||p.chance?.equalNoPercent===true||list(p.flags).includes('U14'))?WORDS.NO_ODDS:wordsFor(p.chance?.kept);
       const kind=p.stop||/^(?:Buy|Start over|Finished)/i.test(n)?'Ways out':
         /Clearfell/i.test(where)?'Bench visit':/Well of Souls/i.test(where)?'Pick one of three':
           p.chance?.kept>=1?'Guaranteed':/Chaos Orb|Orb of Annulment/i.test(n)?'Clear a stat':
@@ -803,25 +820,25 @@ function readCraftClipboardOnce(readClipboard) {
       const target=$('craft-v2-screen');
       if(!target)return;
       switch(state.screen){
-        case 'start':target.replaceChildren(...startScreen().filter(Boolean));break;
-        case 'class':target.replaceChildren(header(state.group,()=>show('start')),
+        case 'start':setChildren(target,...startScreen().filter(Boolean));break;
+        case 'class':setChildren(target,header(state.group,()=>show('start')),
           ...list(state.classes).slice(state.classPage.page*8,state.classPage.page*8+8).map(c=>button(c,()=>chooseClass(c))),
           ...[paging(state.classPage,page=>chooseGroup(state.group,page))].filter(Boolean),
           ...(!state.classes?.length?[note('No bases available for this group.')]:[]));break;
-        case 'kind':target.replaceChildren(...[header('What kind of base?',()=>show('class')),
+        case 'kind':setChildren(target,...[header('What kind of base?',()=>show('class')),
           ...list(state.modes?.rows).map((r,i)=>el('div',null,{class:'craft-v2-panel'},[
             button(r.name,()=>chooseBase(r)), i===0&&state.modes?.page===0?
               note('Suggested first: '+r.name+' needs the lowest item level in this set.'):null,
           ])),paging(state.modes||{},page=>chooseClass(state.itemClass,page))].filter(Boolean));break;
-        case 'base':target.replaceChildren(...[header('Other bases',()=>show('level')),
+        case 'base':setChildren(target,...[header('Other bases',()=>show('level')),
           ...list(state.more?.rows).map(r=>button(r.name,()=>chooseBase(r))),paging(state.more||{},otherBases)].filter(Boolean));break;
-        case 'level':target.replaceChildren(...levelScreen().filter(Boolean));break;
-        case 'goals':target.replaceChildren(...goalScreen().filter(Boolean));break;
-        case 'limits':target.replaceChildren(...limitsScreen().filter(Boolean));break;
-        case 'plans':target.replaceChildren(...plansScreen().filter(Boolean));break;
-        case 'step':target.replaceChildren(...stepScreen().filter(Boolean));break;
-        case 'practice':target.replaceChildren(...practice().filter(Boolean));break;
-        case 'shopping':target.replaceChildren(...shopping().filter(Boolean));break;
+        case 'level':setChildren(target,...levelScreen().filter(Boolean));break;
+        case 'goals':setChildren(target,...goalScreen().filter(Boolean));break;
+        case 'limits':setChildren(target,...limitsScreen().filter(Boolean));break;
+        case 'plans':setChildren(target,...plansScreen().filter(Boolean));break;
+        case 'step':setChildren(target,...stepScreen().filter(Boolean));break;
+        case 'practice':setChildren(target,...practice().filter(Boolean));break;
+        case 'shopping':setChildren(target,...shopping().filter(Boolean));break;
       }
       if(state.confirming)target.append(el('section',null,{role:'alertdialog','aria-label':'Confirm a different item',class:'craft-v2-panel'},[
         note('This looks like a different item. Track it instead?'),
@@ -856,9 +873,10 @@ function readCraftClipboardOnce(readClipboard) {
     }
     async function onHotkeyCapture(payload){
       state.active=true;
+      if(typeof payload?.hotkey==='string'&&payload.hotkey.trim())state.captureKey=payload.hotkey.trim();
       const raw=typeof payload?.itemText==='string'?payload.itemText:'';
       if(!raw.trim()){
-        notify(payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press F3.':WORDS.NO_ITEM);
+        notify(payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press '+state.captureKey+'.':WORDS.NO_ITEM);
         render(false);
         return;
       }

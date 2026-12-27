@@ -1,7 +1,7 @@
 'use strict';
 
 const { performance } = require('node:perf_hooks');
-const { buildModel,rootState,hitMask,countBits,fail,number,LOCK,ID }=require('./craft-rules');
+const { buildModel,rootState,hitMask,countBits,fail,number,LOCK,MARK,DESECRATE,BLOOD,UP,ID }=require('./craft-rules');
 const { actionsFor,transition,whittleProof }=require('./craft-actions');
 
 const MEMORY_LIMIT=150*1024*1024;
@@ -115,11 +115,19 @@ function createProblem(request, options={}) {
     const legal=transition(model,s,a,(next,p)=>{sum+=p;cb(next,p);},{value,tick,exact});
     return legal&&Math.abs(sum-1)<1e-8;
   };
+  const hasWhiteOpener = actions.some(a => a.kind === 'transmute' || a.kind === 'alchemy');
   for(let idx=0;!terminal&&idx<states.size;idx++) {
     tick();
     const s=states.get(idx);
     if(done(s)) continue;
+    const hMask = hitMask(model, s.slots);
+    const hasMark = s.slots.some(c => c & MARK);
+    if(hasWhiteOpener && idx !== start && base <= 50 && hMask === 0 &&
+        s.slots.some(c => (c & LOCK) && model.rows[c & ID].goal < 0)) continue;
     for(const action of actions) {
+      if(hasMark && action.kind !== 'forge' && !(action.kind === 'annul' && s.slots.filter(c=>c&MARK).length > 1)) continue;
+      if(hasWhiteOpener && idx !== start && action.kind === 'mark' && !(action.flag & (BLOOD | UP)) &&
+          (s.rarity & 7) === 2 && hMask === 0) continue;
       tick();
       visit(s,action,next=>states.idOf(next,true));
     }
@@ -127,8 +135,8 @@ function createProblem(request, options={}) {
   return { request,model,root,base,buy,cap,clicked,states,white,start,actions,tick,done,resetCost,visit,wanted,terminal };
 }
 
-// Compact flat-CSR edge cache (<= 11 MB max) and flat typed-array Gauss-Seidel policy evaluation.
-function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={}) {
+// Compact flat-CSR edge cache and flat typed-array Gauss-Seidel policy evaluation.
+function solvePolicy(problem,{ maxRounds=100, evaluatePasses=6000, warmPolicy }={}) {
   const { states,white,start,buy,base,actions,tick,done,resetCost,visit,clicked }=problem;
   const n=states.size,m=actions.length,order=new Int32Array(n),policy=new Int32Array(n),rank=new Int32Array(n);
   const a=new Float64Array(n),b=new Float64Array(n),values=new Float64Array(n);
@@ -140,17 +148,63 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
     else if(Number.isFinite(buy)){ rank[i]=1;policy[i]=BUY; }
   }
-  const SLOT_CAP=Math.min(180000, Math.max(512, n*m));
-  const EDGE_CAP=Math.min(700000, Math.max(4096, SLOT_CAP*6));
+  const plainExaltByFloor = new Map();
+  for(let j=0;j<m;j++) {
+    const a=actions[j];
+    if(a.kind==='exalt' && a.side===-1 && (a.count||1)===1 && !a.tag) plainExaltByFloor.set(a.floor||0, j);
+  }
+  const useFlatIndex = n * m <= 3500000;
+  const slotOf = useFlatIndex ? new Int32Array(n * m).fill(-2) : null;
+  const SLOT_CAP=Math.min(360000, Math.max(512, n*m));
+  const EDGE_CAP=Math.min(1750000, Math.max(4096, SLOT_CAP*5));
   const cTo=new Int32Array(EDGE_CAP), cProb=new Float64Array(EDGE_CAP);
   const cOff=new Int32Array(SLOT_CAP), cLen=new Int32Array(SLOT_CAP), cInv=new Float64Array(SLOT_CAP);
-  const cMap=new Map();
+  const cMap=useFlatIndex ? null : new Map();
   let cSlots=0, cEdges=0;
+  const actionKindCode = new Int8Array(m);
+  const KIND_CODES = { transmute:1, augment:2, regal:3, 'essence-add':4, alchemy:5, exalt:6, chaos:7, annul:8, 'essence-swap':9, bone:10, reveal:11, fracture:12, mark:13, forge:14 };
+  for(let j=0;j<m;j++) actionKindCode[j]=KIND_CODES[actions[j].kind]||0;
+  const stFlags = new Uint8Array(n); // bit0:hasMark bit1:hasLock bit2:hasDesec bit3:hasHidden bit4:rarity0 bit5:rarity1 bit6:rarity2 bit7:multiMark
+  for(let i=0;i<n;i++) {
+    const s=states.get(i), sl=s.slots, r=s.rarity&7;
+    let f=r===0?16:r===1?32:64, marks=0;
+    for(let k=0;k<sl.length;k++){
+      const c=sl[k];
+      if(c&MARK){ f|=1; marks++; }
+      if(c&LOCK) f|=2;
+      if(c&DESECRATE){ f|=4; if(problem.model.rows[c&ID]?.virtual) f|=8; }
+    }
+    if(marks>1) f|=128;
+    stFlags[i]=f;
+  }
+  function actionMaybeLegal(i, j) {
+    const f=stFlags[i], kc=actionKindCode[j];
+    if(f&1) return kc===14 || (kc===8 && (f&128)!==0);
+    if(kc===14) return false;
+    if(kc===1) return (f&16)!==0;
+    if(kc===2||kc===3||kc===4) return (f&32)!==0;
+    if(kc===5) return (f&64)===0 && (f&7)===0;
+    if(kc===6||kc===7||kc===9) return (f&64)!==0;
+    if(kc===10) return (f&64)!==0 && (f&4)===0;
+    if(kc===11) return (f&64)!==0 && (f&8)!==0;
+    if(kc===12) return (f&64)!==0 && (f&2)===0;
+    if(kc===13) return (f&16)===0 && (f&2)===0;
+    if(kc===8) return (f&16)===0;
+    return true;
+  }
   function getActionSlot(i,j,scoreFn) {
+    if(!actionMaybeLegal(i,j)) return -1;
     const act=actions[j];
-    const cacheable=act.kind!=='reveal';
+    const cacheable=act.kind!=='reveal' && !(act.kind==='chaos' && plainExaltByFloor.has(act.floor||0));
     const key=cacheable?(i*m+j):-1;
-    if(cacheable&&cMap.has(key)) return cMap.get(key);
+    if(cacheable) {
+      if(slotOf) {
+        const cached = slotOf[key];
+        if(cached !== -2) return cached;
+      } else if(cMap.has(key)) {
+        return cMap.get(key);
+      }
+    }
     const s=states.get(i), dest=new Map();
     let stay=0, invalid=false;
     const legal=visit(s,act,(next,p)=>{
@@ -160,8 +214,9 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       else dest.set(k,(dest.get(k)||0)+p);
     },scoreFn);
     if(!legal||invalid||stay>=1-EPS) {
-      if(cacheable&&cSlots<SLOT_CAP){
-        const sl=cSlots++; cLen[sl]=-1; cMap.set(key,sl); return sl;
+      if(cacheable) {
+        if(slotOf) slotOf[key] = -1;
+        else if(cSlots<SLOT_CAP){ const sl=cSlots++; cLen[sl]=-1; cMap.set(key,sl); return sl; }
       }
       return -1;
     }
@@ -169,7 +224,8 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(cacheable&&cSlots<SLOT_CAP&&cEdges+sz<=EDGE_CAP) {
       const sl=cSlots++; cOff[sl]=cEdges; cLen[sl]=sz; cInv[sl]=invStay;
       for(const [k,p] of dest){ cTo[cEdges]=k; cProb[cEdges]=p; cEdges++; }
-      cMap.set(key,sl);
+      if(slotOf) slotOf[key] = sl;
+      else cMap.set(key,sl);
       return sl;
     }
     return { cost:act.cost+clicked, invStay, dest };
@@ -230,52 +286,131 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
   }
   const hasWhite=rank[white]>0;
   let safeMask=null;
-  if(!hasWhite) {
-    // Without a white-base reset, only states with a 100%-probability proper path (zero dead-end outcomes) are valid.
+  if(hasWhite) {
+    // Initialize an acyclic proper policy from white -> done with RESET everywhere else
+    // so iteration 0 never starts in a slow-converging Chaos/Annul retry loop.
+    const nextRankStep=new Int32Array(n).fill(-1);
+    const bestAction=policy.slice();
+    for(let i=0;i<n;i++) {
+      if(rank[i]===1) continue;
+      policy[i]=RESET;
+    }
+    let cur=white, guard=0;
+    while(cur>=0 && rank[cur]>1 && guard++<64) {
+      const j=bestAction[cur];
+      if(j<0) break;
+      policy[cur]=j;
+      const sl=getActionSlot(cur,j);
+      let next=-1;
+      if(typeof sl==='number' && sl>=0 && cLen[sl]>0) {
+        const off=cOff[sl], end=off+cLen[sl];
+        for(let idx=off;idx<end;idx++){ const k=cTo[idx]; if(rank[k]>0 && rank[k]<rank[cur]){ next=k; break; } }
+      } else if(sl && typeof sl==='object') {
+        for(const k of sl.dest.keys()){ if(rank[k]>0 && rank[k]<rank[cur]){ next=k; break; } }
+      }
+      if(next<0 || nextRankStep[next]>=0) break;
+      nextRankStep[cur]=next;
+      cur=next;
+    }
+  } else {
+    // Greatest-fixed-point co-safety: retain all states that can stay inside the safe set
+    // while reaching FINISHED/BUY with positive probability (allows Chaos/Annul retry cycles, rejects dead-ends).
+    const alive=new Uint8Array(n).fill(1);
+    const goalReach=new Uint8Array(n);
+    for(let iter=0;iter<64;iter++) {
+      goalReach.fill(0);
+      for(let i=0;i<n;i++) {
+        if(!alive[i])continue;
+        const s=states.get(i);
+        if(done(s)||Number.isFinite(buy)) goalReach[i]=1;
+      }
+      for(let pass=0;pass<64;pass++) {
+        let grew=false;
+        for(const i of order) {
+          tick();
+          if(!alive[i]||goalReach[i])continue;
+          for(let j=0;j<m;j++) {
+            const sl=getActionSlot(i,j);
+            if(sl===-1)continue;
+            let allAlive=true, hitsReach=false, hasEdge=false;
+            if(typeof sl==='number') {
+              if(cLen[sl]<=0)continue;
+              const off=cOff[sl], end=off+cLen[sl];
+              for(let idx=off;idx<end;idx++){
+                hasEdge=true; const k=cTo[idx];
+                if(!alive[k]){allAlive=false;break;}
+                if(goalReach[k]) hitsReach=true;
+              }
+            } else {
+              for(const k of sl.dest.keys()){
+                hasEdge=true;
+                if(!alive[k]){allAlive=false;break;}
+                if(goalReach[k]) hitsReach=true;
+              }
+            }
+            if(hasEdge&&allAlive&&hitsReach){ goalReach[i]=1; grew=true; break; }
+          }
+        }
+        if(!grew)break;
+      }
+      let pruned=false;
+      for(let i=0;i<n;i++) if(alive[i]&&!goalReach[i]){ alive[i]=0; pruned=true; }
+      if(!pruned)break;
+    }
     rank.fill(0); policy.fill(UNSET);
     for(let i=0;i<n;i++) {
+      if(!alive[i])continue;
       const s=states.get(i);
       if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
       else if(Number.isFinite(buy)){ rank[i]=1; policy[i]=BUY; }
     }
-    for(let pass=1;pass<=32;pass++) {
+    for(let pass=1;pass<=64;pass++) {
       let changed=false;
       for(const i of order) {
         tick();
-        if(rank[i])continue;
+        if(!alive[i]||rank[i])continue;
         for(let j=0;j<m;j++) {
           const sl=getActionSlot(i,j);
           if(sl===-1)continue;
-          let allSafe=true, hasEdge=false;
+          let allAlive=true, hitsRank=false, hasEdge=false;
           if(typeof sl==='number') {
             if(cLen[sl]<=0)continue;
             const off=cOff[sl], end=off+cLen[sl];
-            for(let idx=off;idx<end;idx++){ hasEdge=true; if(!rank[cTo[idx]]){allSafe=false;break;} }
+            for(let idx=off;idx<end;idx++){
+              hasEdge=true; const k=cTo[idx];
+              if(!alive[k]){allAlive=false;break;}
+              if(rank[k]) hitsRank=true;
+            }
           } else {
-            for(const k of sl.dest.keys()){ hasEdge=true; if(!rank[k]){allSafe=false;break;} }
+            for(const k of sl.dest.keys()){
+              hasEdge=true;
+              if(!alive[k]){allAlive=false;break;}
+              if(rank[k]) hitsRank=true;
+            }
           }
-          if(hasEdge&&allSafe){rank[i]=pass+1;policy[i]=j;changed=true;break;}
+          if(hasEdge&&allAlive&&hitsRank){ rank[i]=pass+1; policy[i]=j; changed=true; break; }
         }
       }
       if(!changed)break;
     }
-    safeMask=rank;
+    safeMask=alive;
   }
   if(!rank[start] || (hasWhite && policy.some(j=>j===UNSET))) fail('UNREACHABLE','No verified way to finish all goals with the allowed materials.');
   for(let i=0;i<n;i++) if(!rank[i]) values[i]=Infinity;
   let X=0;
-  const effectivePasses = n <= 400 ? Math.max(evaluatePasses, 60000) : n <= 2500 ? Math.max(evaluatePasses, 20000) : Math.max(evaluatePasses, 10000);
+  const effectivePasses = Math.max(evaluatePasses, 60000);
   const pKind=new Int8Array(n), pBase=new Float64Array(n), pInv=new Float64Array(n);
-  const pSlot=new Int32Array(n), pDyn=new Array(n);
+  const pSlot=new Int32Array(n), pDyn=new Array(n), activeIdx=new Int32Array(n);
   function evaluate() {
     const score = next => { const k=states.idOf(next); return k>=0?values[k]:Infinity; };
+    let activeCount=0;
     for(let idx=0;idx<n;idx++) {
       const i=order[idx], p=policy[i];
       pDyn[i]=null; pSlot[i]=-1;
-      if(!rank[i]||p===UNSET){ pKind[i]=-1; continue; }
-      if(p===FINISHED){ pKind[i]=0; pBase[i]=0; pInv[i]=1; continue; }
-      if(p===BUY){ pKind[i]=1; pBase[i]=buy; pInv[i]=1; continue; }
-      if(p===RESET){ pKind[i]=2; pBase[i]=resetCost(states.get(i)); pInv[i]=1; continue; }
+      if(!rank[i]||p===UNSET){ pKind[i]=-1; a[i]=Infinity; b[i]=0; continue; }
+      if(p===FINISHED){ pKind[i]=0; a[i]=0; b[i]=0; continue; }
+      if(p===BUY){ pKind[i]=1; a[i]=buy; b[i]=0; continue; }
+      if(p===RESET){ pKind[i]=2; a[i]=resetCost(states.get(i)); b[i]=1; continue; }
       const sl=getActionSlot(i,p,score);
       if(sl===-1) return false;
       if(typeof sl==='number') {
@@ -287,19 +422,16 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
         for(const [k,prb] of sl.dest){ if(safeMask&&!safeMask[k])return false; to[k0]=k; pr[k0]=prb; k0++; }
         pKind[i]=4; pBase[i]=sl.cost; pInv[i]=sl.invStay; pDyn[i]=[to,pr];
       }
+      activeIdx[activeCount++]=i;
     }
     for(let pass=0;pass<effectivePasses;pass++) {
-      if((pass&7)===0) tick();
+      if((pass&31)===0) tick();
       let error=0;
-      for(let idx=0;idx<n;idx++) {
+      for(let idx=0;idx<activeCount;idx++) {
         if((idx&1023)===0) tick();
-        const i=order[idx], kind=pKind[i];
-        if(kind<0) continue;
+        const i=activeIdx[idx], kind=pKind[i];
         let na=0, nb=0;
-        if(kind===0){ na=0; nb=0; }
-        else if(kind===1){ na=pBase[i]; nb=0; }
-        else if(kind===2){ na=pBase[i]; nb=1; }
-        else if(kind===3) {
+        if(kind===3) {
           const sl=pSlot[i], off=cOff[sl], end=off+cLen[sl];
           let A=0, B=0;
           for(let e=off;e<end;e++){ const k=cTo[e], prb=cProb[e]; A+=prb*a[k]; B+=prb*b[k]; }
@@ -334,9 +466,37 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     for(let i=0;i<n;i++) if(rank[i] && warmPolicy[i]>=0 && warmPolicy[i]<m && policy[i]!==FINISHED) policy[i]=warmPolicy[i];
     if(!evaluate()){ policy.set(fresh); a.fill(0); b.fill(0); values.fill(0); for(let i=0;i<n;i++) if(!rank[i]) values[i]=Infinity; }
   }
+  // Precompute exact Chaos -> Exalt(floor, -1, 1) lookup indices for zero-overhead Bellman pruning when hasWhite.
+  const chaosExaltFloor = new Int32Array(m).fill(-1);
+  if(hasWhite) {
+    for(let j=0;j<m;j++) {
+      const a=actions[j];
+      if(a.kind==='chaos' && plainExaltByFloor.has(a.floor||0)) chaosExaltFloor[j]=plainExaltByFloor.get(a.floor||0);
+    }
+  }
+  const exaltExpVal = new Map();
   let settled=false;
   for(let iteration=0;iteration<maxRounds;iteration++) {
     if(!evaluate()) fail('NO_CONVERGENCE','This craft could not be priced reliably. Try fewer goals.');
+    if(hasWhite && plainExaltByFloor.size) {
+      for(const [, ej] of plainExaltByFloor) {
+        let arr = exaltExpVal.get(ej);
+        if(!arr) { arr = new Float64Array(n); exaltExpVal.set(ej, arr); }
+        arr.fill(-1);
+        for(let u=0;u<n;u++) {
+          if(!rank[u] || (stFlags[u]&64)===0 || (stFlags[u]&1)!==0) continue;
+          const sl = getActionSlot(u, ej);
+          if(typeof sl==='number' && sl>=0 && cLen[sl]>0) {
+            const off=cOff[sl], end=off+cLen[sl];
+            let sVal=0;
+            for(let e=off;e<end;e++) sVal+=cProb[e]*values[cTo[e]];
+            // Note: cInv accounts for self-loop; recover true E[V(next)] including stay*values[u]
+            const stayP = 1 - 1 / cInv[sl];
+            arr[u] = sVal + stayP * values[u];
+          }
+        }
+      }
+    }
     let changes=0;
     const next=policy.slice();
     for(const i of order) {
@@ -347,6 +507,39 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       if(hasWhite&&i!==white&&resetCost(s)+X<best-EPS){chosen=RESET;best=resetCost(s)+X;}
       if(buy<best-EPS){chosen=BUY;best=buy;}
       for(let j=0;j<m;j++){
+        if(!actionMaybeLegal(i,j))continue;
+        if(actions[j].cost+clicked>=best-EPS)continue;
+        const ej=chaosExaltFloor[j];
+        if(ej>=0) {
+          const a=actions[j];
+          if(a.whittle && (stFlags[i]&1)!==0) continue;
+          const sl=s.slots, r=s.rarity;
+          const cand=[];
+          for(let k=0;k<sl.length;k++) {
+            const c=sl[k];
+            if((c&LOCK) || (a.side>=0 && problem.model.rows[c&ID].side!==a.side)) continue;
+            cand.push(k);
+          }
+          if(!cand.length) continue;
+          let picked=cand;
+          if(a.whittle && cand.length>1) {
+            let low=1e9;
+            for(const k of cand){ const lv=problem.model.rows[sl[k]&ID].level; if(lv<low) low=lv; }
+            picked=cand.filter(k=>problem.model.rows[sl[k]&ID].level===low);
+          }
+          const eArr=exaltExpVal.get(ej);
+          let sumU=0, allReady=true;
+          for(const k of picked) {
+            const without=sl.filter((_,idx)=>idx!==k);
+            const uId=states.idOf({rarity:r,slots:without});
+            if(uId<0 || eArr[uId]<0){ allReady=false; break; }
+            sumU+=eArr[uId];
+          }
+          if(allReady) {
+            const qRaw=a.cost+clicked+sumU/picked.length;
+            if(qRaw>=values[i]-Math.max(EPS,Math.abs(values[i])*1e-11)) continue;
+          }
+        }
         const x=sums(i,j,k=>[values[k],0],safeMask)?.[0];
         if(x!=null&&x<best-Math.max(EPS,Math.abs(best)*1e-11)){chosen=j;best=x;}
       }
@@ -356,7 +549,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     policy.set(next);
   }
   if(!settled) fail('NO_CONVERGENCE','This craft could not be priced reliably. Try fewer goals.');
-  cMap.clear();
+  if(cMap) cMap.clear();
   const worth=i=>hasWhite&&rank[i]?Math.max(0,base+X-values[i]):null;
   return { ...problem,policy,a,b,values,X,hasWhite,worth,sums,stats:tick.stats?.() };
 }
@@ -500,7 +693,8 @@ function stepCard(solution,item) {
     (/Omen of Catalysing Exaltation/i.test(name)&&!model.catalystRules.length)||
     (/^Bloodvial of /i.test(name)&&!model.bloodforgedRules?.some(x=>x.vial===name)));
   const coverageNote=missingRules?'Some priced materials have no verified result for this item and were not compared.':null;
-  const flags=[...new Set(['estimate',...(coverageNote?[coverageNote]:[]),...(model.compact?['later unwanted modifiers are grouped']:[]),...(action?.check||[]),...(action?.thin?['thin market']:[])])];
+  const bloodForge=action?.kind==='forge'&&state.slots.some(s=>s&BLOOD);
+  const flags=[...new Set(['estimate',...(coverageNote?[coverageNote]:[]),...(model.compact?['later unwanted modifiers are grouped']:[]),...(action?.check||[]),...(bloodForge?['U14']:[]),...(action?.thin?['thin market']:[])])];
   if(model.basis==='community'||model.basis==='mixed estimates') flags.push('Actual cost could be about half or three times as much.');
   const toIgnore=p===RESET||p===BUY;
   const materialThreshold=total-(p!==RESET&&p!==BUY&&p!==FINISHED?solution.clicked:0);
@@ -511,7 +705,7 @@ function stepCard(solution,item) {
       ...(action.lord?{lord:action.lord,side:action.side}:{}),
       cost:action.cost,where:action.where||'inventory'}:
       {use:p===RESET?'Start over':p===BUY?'Buy finished':'Finished',omens:[],items:[],prep:[],cost:p===RESET?base:p===BUY?solution.buy:0},
-    chance:{kind:'target',...odds,basis:model.basis},
+    chance: bloodForge?{kind:'target',hit:null,kept:null,basis:'unknown',equalNoPercent:true}:{kind:'target',...odds,basis:model.basis},
     if_miss:[...losses.values()].sort((a,b)=>b.share-a.share).slice(0,3).map(row=>directionOnly?{...row,worth:null}:row),
     remaining:{average:directionOnly?null:Math.max(0,materialThreshold)}, worth:directionOnly?null:worth,
     stop:p===RESET||(!toIgnore&&p!==FINISHED&&state.rarity!==0&&worth!==null&&worth<=1e-8), sell_above:directionOnly?null:worth, buy_below:directionOnly?null:total,buy_half_below:directionOnly?null:worth,

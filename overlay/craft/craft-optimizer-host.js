@@ -6,7 +6,7 @@ const { randomUUID }=require('node:crypto');
 const { Worker }=require('node:worker_threads');
 const { hash,normalizePlan,pastedItem,sortObject }=require('./craft-input');
 const { LEDGER,own,fail }=require('./craft-rules');
-const CANCEL=0,BLOCKED=1;
+const CANCEL=0,BLOCKED=1,STEP_REQ=2;
 const CACHE_LIMIT=256*1024, WEIGHT_LIMIT=1024*1024;
 const canceled=()=>({ok:false,code:'CANCELLED',error:'A newer craft request replaced this plan.'});
 
@@ -102,7 +102,7 @@ class CraftOptimizerHost {
     let request;
     try{request=normalizePlan(input,this.pack());}
     catch(error){await this.cancel();throw error;}
-    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r4',pack:this.pack().client,
+    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r5',pack:this.pack().client,
       weights:this.readWeightDoc()});
     if(this.worker&&this.completed&&this.waiters.size===0&&this.job?.request.planShape===request.planShape&&
         request.priceHour!==null&&request.priceHour>this.job.request.priceHour){
@@ -117,7 +117,7 @@ class CraftOptimizerHost {
     if(request.priceHour!==null&&cached?.schema===1&&cached.cacheKey===cacheKey&&cached.summary?.ok===true) {
       this.onProgress({...cached.summary,stage:'cached'});
     }
-    const mem=new SharedArrayBuffer(8);
+    const mem=new SharedArrayBuffer(12);
     this.signal=new Int32Array(mem);
     this.setSafeZone(this.safe);
     const worker=new this.workerImpl(path.join(__dirname,'craft-worker.js'),{workerData:{
@@ -163,12 +163,20 @@ class CraftOptimizerHost {
     }
     if(hash(item)===hash(this.job.request.item)&&this.ready)return {ok:true,step:this.ready};
     const prior=this.job.request.item;
-    const locks=x=>(x?.mods||[]).filter(m=>m.fractured).map(m=>m.id).sort().join('|');
-    if(item.itemLevel!==this.job.request.itemLevel || (prior&&locks(prior)!==locks(item))) {
+    const locksOf=x=>(x?.mods||[]).filter(m=>m.fractured).map(m=>m.id);
+    const priorLocks=locksOf(prior), nextLocks=new Set(locksOf(item));
+    const lostExistingLock=prior&&priorLocks.some(id=>!nextLocks.has(id));
+    const addedUnexpectedLock=prior&&nextLocks.size>priorLocks.length&&
+      !prior.mods?.some(m=>m.mark)&&!/Fracturing|Finish the marked|Varric|bench|Bloodvial/i.test(this.ready?.click?.use||'');
+    if(item.itemLevel!==this.job.request.itemLevel || lostExistingLock || addedUnexpectedLock) {
       await this.cancel();
       return {ok:false,code:'REPLAN_REQUIRED',error:'This item has a different level or locked modifiers. Make a new plan.'};
     }
     if(!this.safe&&!this.completed) return {ok:false,code:'PAUSED',error:'The full craft plan waits until you are in town or your hideout.'};
+    if(!this.completed&&this.signal) {
+      Atomics.store(this.signal,STEP_REQ,1);
+      Atomics.notify(this.signal,BLOCKED);
+    }
     return this.call('step',{item});
   }
   variant(input){

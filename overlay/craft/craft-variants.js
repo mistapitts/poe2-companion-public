@@ -75,16 +75,17 @@ function rankedPlans(best,request,{solve=solveCraft,options={},trials=20000}={})
     if(seen.has(signature))continue;
     seen.add(signature);
     try {
-      const calculated=solve(row.request,options), cost=calculated.values[calculated.start]+(row.fixed||0);
+      const vTick=typeof options.makeVariantTick==='function'?options.makeVariantTick():makeBudget({slim:options.slim===true,maxMs:15000});
+      const vCoarseX=best.hasWhite?(row.type==='safe'?best.X*1.05:best.X*1.5):undefined;
+      const calculated=solve(row.request,{...options,tick:vTick,coarseX:vCoarseX}), cost=calculated.values[calculated.start]+(row.fixed||0);
       if(row.type==='higher'&&cost<rows[0].cost*1.05) {nudges.push(row.tradeoff);continue;}
-      const risk=withFixed(riskOf(calculated,{trials}),row.fixed);
+      const risk=withFixed(riskOf(calculated,{trials,tick:vTick}),row.fixed);
       if(row.type==='higher'&&risk.insideBudgetPct!==null&&risk.insideBudgetPct<25)continue;
       if(row.type==='safe'&&budgetOrder({risk},rows[0])>=0)continue;
       candidates.push({...row,cost,risk,step:stepCard(calculated)});
     }catch(error){
       if(error.code==='CANCELLED') throw error;
       rejected.push({tradeoff:row.tradeoff,reason:error.code||'UNAVAILABLE'});
-      if(error.code==='OVER_BUDGET')break;
     }
   }
   const safe=candidates.filter(row=>row.type==='safe').sort(budgetOrder)[0];
@@ -102,18 +103,19 @@ function itemLevelOptions(options){
   const picks=new Set([ordered[0],best,ordered.find(x=>x.itemLevel===82)].filter(Boolean));
   return [...picks].map(r=>({...r,worthPayingUpToForBase:Math.max(0,ordered[0].total-r.craftCost)}));
 }
-function banPrice(best,request,material,options){
+function banPrice(best,request,material,options={}){
   if(typeof material!=='string'||!material.trim())fail('INPUT','Choose one material to leave out.');
-  const alternate=solveCraft({...request,bans:[...(request.bans||[]),material]},options);
+  const alternate=solveCraft({...request,bans:[...(request.bans||[]),material]},{...options,coarseX:best.hasWhite?best.X*1.5:undefined});
   return { material,extra:alternate.values[alternate.start]-best.values[best.start] };
 }
-function shorterShopping(best,request,counts,options){
+function shorterShopping(best,request,counts,options={}){
   let bans=[...(request.bans||[])], value=best.values[best.start];
   for(const [material] of Object.entries(counts||{}).sort((a,b)=>a[1].average-b[1].average).slice(0,12)){
     try {
-      const other=solveCraft({...request,bans:[...bans,material]},options);
+      const vTick=typeof options.makeVariantTick==='function'?options.makeVariantTick():options.tick;
+      const other=solveCraft({...request,bans:[...bans,material]},{...options,tick:vTick,coarseX:best.hasWhite?best.X*1.1:undefined});
       if(other.values[other.start]<=best.values[best.start]*1.05){bans.push(material);value=other.values[other.start];}
-    }catch(error){if(error.code!=='UNREACHABLE') throw error;}
+    }catch(error){if(error.code!=='UNREACHABLE'&&error.code!=='OVER_BUDGET') throw error;}
   }
   return {bans,average:value};
 }

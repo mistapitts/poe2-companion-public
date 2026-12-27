@@ -350,3 +350,83 @@ test('P2-15/16: bloodmarked and upgrading paste occupy their slot and normalizeP
   assert.equal(norm.halfDone?.length,1);
   assert.equal(norm.halfDone[0].price,12);
 });
+
+test('RC3/RC4 P1 regressions: Ring 54/82, Chaos retry cycle, Annul Omen starter, extra-slot isolation, Lord replan, Bloodmark U14, Catalyst floor, mock DOM without replaceChildren, Ctrl+Alt+C helper', {timeout:120000}, async t=>{
+  const fullPrices={'Orb of Transmutation':0.2,'Greater Orb of Transmutation':0.486,'Perfect Orb of Transmutation':1.5,
+    'Orb of Augmentation':0.15,'Greater Orb of Augmentation':0.4,'Perfect Orb of Augmentation':1.2,
+    'Regal Orb':0.5,'Greater Regal Orb':2,'Perfect Regal Orb':8,'Orb of Alchemy':0.3,'Exalted Orb':1,
+    'Greater Exalted Orb':4,'Perfect Exalted Orb':25,'Chaos Orb':2,'Greater Chaos Orb':10,'Perfect Chaos Orb':45,
+    'Orb of Annulment':0.5,'Fracturing Orb':120,'Preserved Collarbone':1,'Preserved Rib':1,'Omen of Abyssal Echoes':2,
+    'Omen of Sinistral Annulment':0.2,'Omen of Dextral Annulment':0.2,'Omen of Sinistral Exaltation':5,'Omen of Dextral Exaltation':5,
+    'Omen of Greater Exaltation':8,'Omen of Whittling':25,'Omen of Light':150,'Omen of Sinistral Necromancy':3,'Omen of Dextral Necromancy':3,
+    'Omen of the Sovereign':10,'Flesh Catalyst':1,'Omen of Catalysing Exaltation':12,'Auric Gold':20,'Eternal Gold':60};
+  const host=new CraftOptimizerHost();
+  t.after(()=>host.cancel());host.setSafeZone(true);
+  const runFull=(req)=>new Promise((resolve,reject)=>{
+    let done=false;
+    host.onProgress=ev=>{ if(ev.stage==='result'&&!done){ done=true; resolve(ev); } };
+    host.plan(req).then(first=>{ if(!first.ok&&!first.refining&&!done){ done=true; resolve(first); } }).catch(reject);
+  });
+
+  // 1. Ruby Ring (Life 54 + Fire Res 82) with full SAVED prices solves refined cleanly
+  const [ringId,rb]=lookup('Ruby Ring');
+  const ringRes=await runFull({baseId:ringId,pool:rb.pool,itemLevel:82,goals:[{side:'prefix',families:['IncreasedLife'],minLevel:54},{side:'suffix',families:['FireResistance'],minLevel:82}],basePrice:2,prices:fullPrices,budget:1000,manualAction:true});
+  assert.equal(ringRes.ok,true,JSON.stringify(ringRes));assert.equal(ringRes.partial,false);
+
+  // 2. Chaos-only Rare Ring (no white opener) solves cleanly via greatest-fixed-point safeMask
+  const fireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level>=40);
+  const fm=pack.mods[fireId];
+  const rareFireText=raw('Ruby Ring','Rare',[strata(fireId,fm.lines[0].replace(/\(\d+-\d+\)/,String(fm.rolls[0][0])))]);
+  const chaosRes=await runFull({baseId:ringId,pool:rb.pool,itemLevel:82,rawText:rareFireText,goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46}],basePrice:2,prices:{'Chaos Orb':10},manualAction:true});
+  assert.equal(chaosRes.ok,true,JSON.stringify(chaosRes));
+  assert.equal(chaosRes.step.click.use,'Chaos Orb');
+
+  // 3. Replacement base (limits [3,3]) pasted into a +1 Suffix ([3,4]) plan gets extra=0
+  const [bootsId,bb]=lookup('Cinched Boots');
+  const plusSufItem=pastedItem(raw('Cinched Boots','Rare',[],'+1 Suffix Modifiers allowed (rune)'),bootsId,bb.pool,pack);
+  const replItem=pastedItem(raw('Cinched Boots','Normal',[]),bootsId,bb.pool,pack);
+  const bootsModel=buildModel({baseId:bootsId,pool:bb.pool,itemLevel:82,item:plusSufItem,limits:plusSufItem.limits,goals:[{side:'suffix',families:['FireResistance'],minLevel:40}],basePrice:2,prices:{'Exalted Orb':1}});
+  assert.equal(rootState(bootsModel,plusSufItem).rarity&8,8);
+  assert.equal(rootState(bootsModel,replItem).rarity&8,0);
+
+  // 4. Lord Omen survives step -> duplicate step -> replan with lordHint
+  const lowLifeId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedLife'&&pack.mods[id].level===1);
+  const lm=pack.mods[lowLifeId];
+  const ulaman=pack.revealResults[rb.pool].find(x=>x.kind==='ulaman');
+  const uMod=pack.mods[ulaman.id];
+  const lordPrices={'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Sinistral Necromancy':.2,'Omen of Dextral Necromancy':.2,'Omen of the Sovereign':.5};
+  const lordReq={baseId:ringId,pool:rb.pool,itemLevel:82,goals:[{side:uMod.side,families:[uMod.family],modIds:[ulaman.id],minLevel:65}],basePrice:1,prices:lordPrices,manualAction:true};
+  const rareLow=raw('Ruby Ring','Rare',[strata(lowLifeId,lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0])))]);
+  const lordPlan=await runFull({...lordReq,rawText:rareLow});
+  assert.equal(lordPlan.ok,true);
+  const hiddenLine=uMod.side==='prefix'?'{ Prefix Modifier "Veiled" }\nDesecrated Prefix':'{ Suffix Modifier "Veiled" }\nDesecrated Suffix';
+  const hiddenRing=raw('Ruby Ring','Rare',[strata(lowLifeId,lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0]))),hiddenLine]);
+  const st1=await host.step({rawText:hiddenRing});
+  assert.equal(st1.ok,true);assert.equal(st1.step.click.use,'Reveal the hidden modifier');
+  const st2=await host.step({rawText:hiddenRing});
+  assert.equal(st2.ok,true);assert.ok(Math.abs(st2.step.chance.kept-st1.step.chance.kept)<1e-6);
+  const replanned=await runFull({...lordReq,rawText:hiddenRing,lordHint:{side:uMod.side==='prefix'?0:1,lord:'ulaman'}});
+  assert.equal(replanned.ok,true);assert.equal(replanned.step.click.use,'Reveal the hidden modifier');
+
+  // 5. Bloodmark canonicalizes across step() and sets U14 equalNoPercent on forge
+  const bfId=pack.bloodforgedResults[rb.pool]['Bloodvial of Rithva'][0];
+  const bfMod=pack.mods[bfId];
+  const magicFire=raw('Ruby Ring','Magic',[strata(fireId,fm.lines[0].replace(/\(\d+-\d+\)/,String(fm.rolls[0][0])))]);
+  const bfPlan=await runFull({baseId:ringId,pool:rb.pool,itemLevel:82,rawText:magicFire,goals:[{side:'suffix',families:[bfMod.family],modIds:[bfId],minLevel:65}],basePrice:1,
+    prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Bloodvial of Rithva':5},manualAction:true});
+  assert.equal(bfPlan.ok,true);assert.equal(bfPlan.step.click.use,'Bloodvial of Rithva');
+  const bloodmarked=raw('Ruby Ring','Magic',['{ Suffix Modifier "" (Tier: 1) }\nBloodmarked by Rithva']);
+  const bfStep=await host.step({rawText:bloodmarked});
+  assert.equal(bfStep.ok,true,JSON.stringify(bfStep));
+  assert.equal(bfStep.step.click.use,'Finish the marked modifier');
+  assert.ok(bfStep.step.flags.includes('U14'));
+  assert.equal(bfStep.step.chance.equalNoPercent,true);
+
+  // 6. Catalyst minimum roll, Poe2WinHelper includeAlt, and mock DOM without replaceChildren
+  const catText=raw('Ruby Ring','Rare',['{ Suffix Modifier "of the Kaleidoscope" (Tier: 1) — 20% Increased }\n+10(10-13)% to all Elemental Resistances']);
+  assert.ok(pastedItem(catText,ringId,rb.pool,pack).mods.length===1);
+  const cs=fs.readFileSync(path.resolve(__dirname,'../overlay/win-helper/Poe2WinHelper.cs'),'utf8');
+  assert.match(cs,/DispatchCopyChord\(includeAlt,\s*identity\)/);
+  const uiSrc=fs.readFileSync(path.resolve(__dirname,'../overlay/renderer/craft-helper.js'),'utf8');
+  assert.match(uiSrc,/function setChildren/);
+});

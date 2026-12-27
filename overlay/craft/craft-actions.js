@@ -73,10 +73,8 @@ function actionsFor(model, req, { coarse=false, fastStarter=false, prune=Infinit
   }
   add('alchemy',TITLES.alchemy,{check:['U10','U11']});
   add('annul',TITLES.annul);
-  if (!fastStarter) {
-    for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
-    add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
-  }
+  for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
+  add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
   for (const spec of model.materialRules) {
     if (model.compact && spec.row.goal < 0) continue;
     const simple = ['lesser','normal','greater'].includes(spec.grade);
@@ -274,6 +272,8 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   const hasMark=slots.some(code=>code&MARK);
   const desecrated=slots.filter(code=>code&DESECRATE);
   const active = a.kind;
+  // Once a Forgemark/Bloodmark is placed on an item, only bench forging is optimal (multi-mark pasted items may annul).
+  if (hasMark && active !== 'forge' && !(active === 'annul' && slots.filter(s=>s&MARK).length > 1)) return false;
   if (active==='transmute' && rarity===0) rolls(1,[],-1,1,1);
   else if (active==='augment' && rarity===1) rolls(1,slots,-1,1,1);
   else if (active==='regal' && rarity===1) rolls(2,slots,-1,1,1);
@@ -308,7 +308,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
       const candidates=removable(targetFull?target.side:a.side);
       for (const [,i] of candidates) fixedAdd(without(slots,i),2,1/candidates.length);
     }
-  } else if (active==='fracture'&&rarity===2&&!hasLock&&!hasMark) {
+  } else if (active==='fracture'&&rarity===2&&!hasLock&&!hasMark&&hitMask(model,slots)) {
     const candidates=removable().filter(([slot])=>!(slot&DESECRATE));
     if (candidates.length>=4) for (const [,i] of candidates) send(2,slots.map((s,j)=>j===i?s|LOCK:s),1/candidates.length);
   } else if (active==='mark' && rarity>0 && !hasLock && !hasMark && (!a.flag || !(a.flag&BLOOD) || !slots.some(s=>s&BLOOD))) {

@@ -147,9 +147,11 @@ function catalystBaseRoll(line, boostPct) {
   const undo = raw => {
     const shown = Number(raw.replace(/,/g, ''));
     const units = 10 ** Math.min(raw.split('.')[1]?.length ?? 0, 6);
-    const exact = Math.round(shown * units / factor) / units;
-    const reproduced = Math.trunc(exact * factor * units + Math.sign(exact) * 1e-7) / units;
-    const base = Math.abs(reproduced - shown) < 1e-7 ? exact : Number((shown / factor).toFixed(6));
+    const exactBase = shown * units / factor;
+    const candidates = [Math.round(exactBase), Math.ceil(exactBase), Math.floor(exactBase)].map(c => c / units);
+    const matched = candidates.find(cand =>
+      Math.abs(Math.trunc(cand * factor * units + Math.sign(cand) * 1e-7) / units - shown) < 1e-7);
+    const base = matched !== undefined ? matched : Number((shown / factor).toFixed(6));
     return (raw.startsWith('+') ? '+' : '') + base;
   };
   let count = 0;

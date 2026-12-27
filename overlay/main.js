@@ -1418,7 +1418,7 @@ function workOutHotkeys(cfg, wasdDetected = movesWithWasd) {
   });
   const savedCraft = normalizePriceCheckHotkey(cfg.hotkeys.craftCapture, 'F3');
   const customAskKeys = ['itemAsk', 'screenAsk', 'bothAsk']
-    .filter((k) => cfg.askHotkeysCustomized?.[k] && cfg.hotkeys[k])
+    .filter((k) => cfg.hotkeys[k] && (cfg.askHotkeysCustomized?.[k] || canonicalHotkey(cfg.hotkeys[k]) !== canonicalHotkey(ASK_HOTKEY_DEFAULTS[k])))
     .map((k) => cfg.hotkeys[k]);
   const craftTaken = new Set([priceCheck, ...customAskKeys, ...fixed].map((k) => canonicalHotkey(k)).filter(Boolean));
   const craftCapture = (!craftTaken.has(canonicalHotkey(savedCraft)))

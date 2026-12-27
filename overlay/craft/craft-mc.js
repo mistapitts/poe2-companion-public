@@ -18,8 +18,25 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
   if(!Number.isInteger(trials)||trials<1||trials>20000||!Number.isInteger(maxClicks)||maxClicks<1||maxClicks>4500) {
     fail('INPUT','Check the number of simulated crafting attempts.');
   }
-  const edgeCache=new Map(), cacheLimit=96, rowCap=96;
-  const counts=new Map();
+  const edgeCache=new Map(), cacheLimit=4096, rowCap=256;
+  const matNames=[], matIdByName=new Map();
+  const matId=name=>{
+    let id=matIdByName.get(name);
+    if(id===undefined){ id=matNames.length; matNames.push(name); matIdByName.set(name,id); }
+    return id;
+  };
+  const compileEdges=edges=>edges.map(e=>({
+    to:e.to, p:e.p, cost:e.cost, gross:e.gross??e.cost, reset:Boolean(e.reset), click:e.click,
+    matIds:(e.materials||[]).map(m=>[matId(m.name),m.count]),
+  }));
+  const compiledFirst=firstEdges!==null?compileEdges(firstEdges):null;
+  const hitBits=new Int8Array(solved.states.size).fill(-1);
+  const hitOf=idx=>{
+    let h=hitBits[idx];
+    if(h<0){ h=countBits(hitMask(solved.model,solved.states.get(idx).slots)); hitBits[idx]=h; }
+    return h;
+  };
+  const counts=[];
   const costs=new Float64Array(trials);
   let finished=0,inside=0,baseSum=0,total=0,bestAt20=0,nearFailures=0,lateSampleCount=0,failureCount=0;
   const source=solved.start, goalCount=solved.model.goals.length;
@@ -27,37 +44,54 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
   const edgeList=i=>{
     const saved=edgeCache.get(i);
     if(saved) return saved;
-    const edges=policyEdges(solved,i);
-    if(edges.length<=rowCap) {
+    const raw=policyEdges(solved,i);
+    const compiled=compileEdges(raw);
+    if(compiled.length<=rowCap) {
       if(edgeCache.size>=cacheLimit) edgeCache.delete(edgeCache.keys().next().value);
-      edgeCache.set(i,edges);
+      edgeCache.set(i,compiled);
     }
-    return edges;
+    return compiled;
   };
+  let usesBuf=new Uint32Array(64);
+  const touched=[];
   function run(trial, keepTrace=false) {
     const rng=random((seed^(Math.imul(trial+1,0x9e3779b9)))>>>0);
     let i=source,cost=0,gross=0,bases=1,best=0,late=false,near20=false;
-    const uses=new Map(), trace=[];
+    const trace=[];
+    touched.length=0;
     let numClicks=0;
     while(i>=0 && solved.policy[i]!==FINISHED && numClicks<maxClicks) {
-      tick();
-      const edges=numClicks++===0&&firstEdges!==null?firstEdges:edgeList(i);
+      if((numClicks&15)===0) tick();
+      const edges=numClicks++===0&&compiledFirst!==null?compiledFirst:edgeList(i);
       if(!edges.length)break;
       let target=rng(),picked=null;
-      for(const edge of edges){target-=edge.p;if(target<0){picked=edge;break;}}
-      if(!picked&&target<1e-8)picked=edges.at(-1);
+      for(let eIdx=0;eIdx<edges.length;eIdx++){
+        const edge=edges[eIdx];
+        target-=edge.p;
+        if(target<0){picked=edge;break;}
+      }
+      if(!picked&&target<1e-8)picked=edges[edges.length-1];
       if(!picked)fail('UNVERIFIED_TRANSITION','The possible results did not add up correctly.');
-      cost+=picked.cost; gross+=picked.gross??picked.cost;
+      cost+=picked.cost; gross+=picked.gross;
       if(picked.reset)bases++;
-      for(const m of picked.materials) uses.set(m.name,(uses.get(m.name)||0)+m.count);
-      if(keepTrace&&trace.length<120)trace.push({click:picked.click,total:cost});
+      if(!keepTrace) {
+        if(matNames.length>usesBuf.length){ const nextBuf=new Uint32Array(matNames.length*2); nextBuf.set(usesBuf); usesBuf=nextBuf; }
+        const mids=picked.matIds;
+        for(let m=0;m<mids.length;m++){
+          const mid=mids[m][0], cnt=mids[m][1];
+          if(usesBuf[mid]===0) touched.push(mid);
+          usesBuf[mid]+=cnt;
+        }
+      } else if(trace.length<120) {
+        trace.push({click:picked.click,total:cost});
+      }
       i=picked.to;
-      const hit=i<0?goalCount:countBits(hitMask(solved.model,solved.states.get(i).slots));
-      best=Math.max(best,hit);
+      const hit=i<0?goalCount:hitOf(i);
+      if(hit>best)best=hit;
       if(!late&&gross>=budget*0.8){ late=true; near20=best>=Math.max(1,goalCount-1); }
     }
     const done=i<0||(i>=0&&solved.policy[i]===FINISHED);
-    return { cost:done?cost:Infinity,gross,done,best,bases,uses,late,near20,trace };
+    return { cost:done?cost:Infinity,gross,done,best,bases,late,near20,trace };
   }
   for(let t=0;t<trials;t++){
     const row=run(t);
@@ -68,9 +102,11 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     inside+=Number(success);
     if(!success){failureCount++;nearFailures+=Number(row.best>=Math.max(1,goalCount-1));}
     if(row.late){lateSampleCount++;bestAt20+=Number(row.near20);}
-    for(const [name,q] of row.uses){
-      if(!counts.has(name)) counts.set(name,new Uint32Array(trials));
-      counts.get(name)[t]=q;
+    for(let k=0;k<touched.length;k++){
+      const mid=touched[k];
+      if(!counts[mid]) counts[mid]=new Uint32Array(trials);
+      counts[mid][t]=usesBuf[mid];
+      usesBuf[mid]=0;
     }
   }
   // Keep sample order separately so practice traces replay the seed of an
@@ -83,12 +119,15 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     const replay=run(chosen,true);
     return { cost:replay.cost, steps:replay.trace, truncated:replay.trace.length===120 };
   };
-  const materialCounts=Object.fromEntries([...counts].map(([name,c])=>{
+  const materialCounts={};
+  for(let mid=0;mid<matNames.length;mid++){
+    const c=counts[mid];
+    if(!c)continue;
     let sum=0, used=0;
-    for(const q of c){sum+=q;if(q>0)used++;}
+    for(let t=0;t<trials;t++){ const q=c[t]; sum+=q; if(q>0)used++; }
     c.sort();
-    return [name,{median:percentile(c,.5),p90:percentile(c,.9),average:sum/trials,usePct:100*used/trials}];
-  }));
+    materialCounts[matNames[mid]]={median:percentile(c,.5),p90:percentile(c,.9),average:sum/trials,usePct:100*used/trials};
+  }
   return {
     trials,seed,finished,truncatedTrials:trials-finished,average:finished===trials?total/trials:null,
     middle_half:[percentile(sorted,.25),percentile(sorted,.75)],half_below:median,

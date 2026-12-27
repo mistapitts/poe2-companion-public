@@ -43,7 +43,7 @@ const sortObject=source=>Object.fromEntries(Object.entries(source).sort(([a],[b]
 const text=(x,n=200)=>typeof x==='string'&&x.length<=n&&x.trim()?x.trim():null;
 
 function pastedItem(raw,baseId,pool,pack){
-  if(!text(raw,16000)||!isLikelyPoeItem(raw)) fail('INPUT','Hover the item in game and press Ctrl+C, then paste the full item.');
+  if(!text(raw,16000)||!isLikelyPoeItem(raw)) fail('INPUT','Hover the item in game and press Ctrl+Alt+C, then paste the full item.');
   const item=parsePoe2Item(raw,{craftDetails:true});
   const base=own(pack.bases,baseId);
   if(!item||!base||key(item.baseType)!==key(base.name)||base.pool!==pool||key(item.itemClass)!==key(base.cls)) {
@@ -120,7 +120,15 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
       ...(Number.isSafeInteger(q.hour)?{hour:q.hour}:{}),
       stale:q.stale===true }]);
   }
-  const item=input.rawText!=null?pastedItem(input.rawText,baseId,pool,pack):null;
+  let item=input.rawText!=null?pastedItem(input.rawText,baseId,pool,pack):null;
+  const lordHint = input.lordHint && typeof input.lordHint === 'object' &&
+      ['ulaman','amanamu','kurgal'].includes(input.lordHint.lord)
+      ? { side: input.lordHint.side === 0 ? 0 : input.lordHint.side === 1 ? 1 : -1, lord: input.lordHint.lord }
+      : null;
+  if (item && lordHint && item.mods?.some(m => m.unrevealed && !m.lord)) {
+    const wantSide = lordHint.side === 0 ? 'prefix' : lordHint.side === 1 ? 'suffix' : null;
+    item = { ...item, mods: item.mods.map(m => m.unrevealed && !m.lord && (!wantSide || m.side === wantSide) ? { ...m, lord: lordHint.lord } : m) };
+  }
   const itemLevel=item?.itemLevel??input.itemLevel;
   if(!Number.isInteger(itemLevel)||itemLevel<base.level||itemLevel>100)fail('INPUT','Check the item level.');
   if(item&&item.itemLevel!==input.itemLevel&&input.itemLevel!=null)fail('INPUT','The item level no longer matches the plan.');
@@ -138,6 +146,7 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
     .map(x=>({title:text(x.title,85)||undefined,price:x.price,item:x.item}));
   const request={ pool,baseId,itemLevel,goals,basePrice:input.basePrice,finishedPrice:input.finishedPrice,budget:input.budget,
     item,bans,limits:item?.limits,prices:sortObject(Object.fromEntries(outPrices)),saleValues,
+    ...(lordHint?{lordHint}:{}),
     ...(halfDone.length?{halfDone}:{}),preferFewerClicks:input.preferFewerClicks===true,
     priceHour:priceHour??null };
   request.planShape=hash({ pool,baseId,itemLevel,goals,bans,item,limits:request.limits });

@@ -77,20 +77,43 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     const m = own(pack.mods, id);
     return m && SIDES.indexOf(m.side) === g.side && g.families.includes(m.family);
   }));
+  // Resolve regular pool weights first so pools with missing empirical entries
+  // never drop unmapped modifiers to weight 1 against 500-1000 neighbors.
+  const rawPoolWeights = ids.map(id => {
+    const data = own(pack.mods, id);
+    if (!idKey(id) || !data || !SIDES.includes(data.side) || !idKey(data.family) ||
+        !Number.isInteger(data.level) || data.level < 1 || data.level > 100) fail('PACK', 'One modifier in this pool could not be verified.');
+    const w = weightProvider?.resolve(id, { itemClass: base?.cls || '', stat: data.family }) || { weight: 1, basis: 'equal' };
+    if (!Number.isFinite(w.weight) || w.weight <= 0 || w.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
+    return [id, w];
+  });
+  const knownEmpirical = rawPoolWeights
+    .filter(([, w]) => w.basis === 'user' || w.basis === 'community')
+    .map(([, w]) => w.weight)
+    .sort((a, b) => a - b);
+  const empiricalCoverage = ids.length ? knownEmpirical.length / ids.length : 0;
+  const fallbackPoolToEqual = knownEmpirical.length > 0 && empiricalCoverage < 0.5;
+  const poolMedianWeight = knownEmpirical.length ? knownEmpirical[Math.floor(knownEmpirical.length / 2)] : 1;
+  const rawWeightById = new Map(rawPoolWeights);
   function add(id, data, extra = {}) {
     if (!idKey(id) || !data || !SIDES.includes(data.side) || !idKey(data.family) ||
         !Number.isInteger(data.level) || data.level < 1 || data.level > 100) fail('PACK', 'One modifier in this pool could not be verified.');
     if (byId.has(id)) return rows[byId.get(id)];
-    const w = weightProvider?.resolve(id, { itemClass: base?.cls || '', stat: data.family }) || { weight: 1, basis: 'equal' };
-    if (!Number.isFinite(w.weight) || w.weight <= 0 || w.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
-    const row = { ...data, ...extra, index: rows.length, id, side: SIDES.indexOf(data.side), weight: w.weight };
+    const rawW = rawWeightById.get(id) || weightProvider?.resolve(id, { itemClass: base?.cls || '', stat: data.family }) || { weight: 1, basis: 'equal' };
+    if (!Number.isFinite(rawW.weight) || rawW.weight <= 0 || rawW.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
+    let effWeight = rawW.weight, effBasis = rawW.basis;
+    if (!extra.virtual && knownEmpirical.length > 0) {
+      if (fallbackPoolToEqual) { effWeight = 1; effBasis = 'equal'; }
+      else if (rawW.basis !== 'user' && rawW.basis !== 'community') { effWeight = poolMedianWeight; effBasis = 'mixed estimates'; }
+    }
+    const row = { ...data, ...extra, index: rows.length, id, side: SIDES.indexOf(data.side), weight: effWeight };
     const isOrdinary = !row.from || row.from === 'roll';
     row.goal = goals.findIndex((g, gi) => {
       if (g.side !== row.side || row.level < g.minLevel) return false;
       if (g.modIds) return g.modIds.includes(id);
       return g.families.includes(row.family) && (!ordinaryGoal[gi] || isOrdinary);
     });
-    if (!row.virtual) basis.add(w.basis);
+    if (!row.virtual) basis.add(effBasis);
     rows.push(row); byId.set(id, row.index);
     return row;
   }
@@ -228,12 +251,19 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
       compactFloors.set(f, [...byIdx.values()]);
     }
   }
-  const canonical = list => list.map(slot=>(slot&~ID)|(collapse.get(slot&ID)||(slot&ID))).sort((a,b)=>a-b);
+  const canonical = list => list.map(slot => {
+    const idx = slot & ID;
+    if ((slot & MARK) && !(slot & UP)) {
+      const side = rows[idx]?.side;
+      if (side === 0 || side === 1) return (slot & ~ID) | locked[side].index;
+    }
+    return (slot & ~ID) | (collapse.get(idx) || idx);
+  }).sort((a,b)=>a-b);
   const hasExtraLimits = limits[0] > baseLimits[0] || limits[1] > baseLimits[1];
   return { pack, base, pool:request.pool, goals, limits, baseLimits, hasExtraLimits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
     bloodforgedRules, compact,collapse,canonical,junkFamilyCount,keepFamilies,catalystRules,
     hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
-    ruleVersion: LEDGER.ruleVersion + '/planner-2-r4' };
+    ruleVersion: LEDGER.ruleVersion + '/planner-2-r5' };
 }
 
 function hitMask(model, slots) {
@@ -274,10 +304,16 @@ function rootState(model, item) {
       : 0;
     return i | (m.fractured ? LOCK : 0) | (m.crafted ? CRAFT : 0) | (m.desecrated ? DESECRATE : 0) | (flagMark || 0) | vialBit;
   }).sort((a,b)=>a-b);
+  const itemHasExtra = model.hasExtraLimits && (
+    Array.isArray(item.limits)
+      ? (item.limits[0] > model.baseLimits[0] || item.limits[1] > model.baseLimits[1])
+      : SIDES.some((_, i) => slots.filter(s => model.rows[s & ID].side === i).length > model.baseLimits[i])
+  );
+  const activeLimits = itemHasExtra ? model.limits : model.baseLimits;
   if ((rarity===0 && slots.length) || (rarity===1 && slots.length>2) ||
-      SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>model.limits[i]) ||
+      SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>activeLimits[i]) ||
       (rarity===1 && SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>1))) fail('INPUT','The copied item has conflicting modifier slots.');
-  return { rarity: rarity | (model.hasExtraLimits ? 8 : 0), slots };
+  return { rarity: rarity | (itemHasExtra ? 8 : 0), slots };
 }
 
 module.exports = { FLOOR_DATA, LEDGER, rule, key, own, number, fail, floorRows, buildModel, hitMask, countBits,

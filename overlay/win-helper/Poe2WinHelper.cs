@@ -2509,9 +2509,10 @@ namespace Poe2WinHelper
             Func<bool> isCopyExpired = () => enqueuedTs > 0 && ElapsedMsSince(enqueuedTs) >= MaxCopyBudgetMs;
             if (isCopyExpired()) return "STALE";
 
-            var argParts = (rawArg ?? "").Split(new[] { ';' }, 2);
+            var argParts = (rawArg ?? "").Split(new[] { ';' }, 3);
             string identity = argParts[0];
             string triggerKey = argParts.Length > 1 ? (argParts[1] ?? "").Trim().ToUpperInvariant() : "";
+            bool includeAlt = argParts.Length > 2 && string.Equals((argParts[2] ?? "").Trim(), "craft", StringComparison.OrdinalIgnoreCase);
             string[] triggerParts = triggerKey.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
             string baseKey = triggerParts.Length > 0 ? triggerParts[triggerParts.Length - 1].Trim() : "";
             ushort specificTriggerVk = 0;
@@ -2570,9 +2571,9 @@ namespace Poe2WinHelper
             }
 
             // 3. Snapshot Win32 clipboard sequence counter — increments on EVERY PoE2 copy even if text is identical!
-            // Strictly ONE Ctrl+C copy per user press (no hidden 2nd retry!).
+            // Strictly ONE Ctrl+C (or Ctrl+Alt+C for craft advanced copy) per user press (no hidden 2nd retry!).
             uint seqBefore = Native.GetClipboardSequenceNumber();
-            if (!DispatchCopyChord(false, identity)) return "DISPATCH_FAILED";
+            if (!DispatchCopyChord(includeAlt, identity)) return "DISPATCH_FAILED";
             bool changed = WaitForClipboardSequenceChange(seqBefore, 280);
 
             if (!changed || !IsExpectedPoe2Foreground(identity)) return "EMPTY";

@@ -853,7 +853,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, status: 'not-focused', text: '' };
     const cleanTrigger = String(triggerKey || '').replace(/[^A-Za-z0-9+_-]/g, '').slice(0, 24);
-    const arg = cleanTrigger ? `${identity};${cleanTrigger}` : identity;
+    const isCraft = String(mode || '').toLowerCase() === 'craft';
+    const arg = isCraft ? `${identity};${cleanTrigger};craft` : (cleanTrigger ? `${identity};${cleanTrigger}` : identity);
     // Wait comfortably past native helper's 1200ms monotonic queue+input expiry so timed-out requests never fire late!
     const res = await this._send('COPY_ITEM', arg, 2200);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
