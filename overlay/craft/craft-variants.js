@@ -1,12 +1,12 @@
 'use strict';
 
 const { key,fail }=require('./craft-rules');
-const { solveCraft,stepCard }=require('./craft-engine-core');
+const { solveCraft,stepCard,makeBudget }=require('./craft-engine-core');
 const { sampleRisk }=require('./craft-mc');
 const { batchStashRegex }=require('./craft-regex');
 
 const goalKey=req=>JSON.stringify(req.goals);
-const riskOf=(solved, options)=>sampleRisk(solved,{ tick:solved.tick, ...options });
+const riskOf=(solved, options)=>sampleRisk(solved,{ tick:options?.tick || makeBudget(), ...options });
 const availableAt = (req,g) => req.model.rows.filter(r=>r&&!r.virtual&&r.side===(g.side==='prefix'?0:1)&&
   r.level<=req.model.itemLevel&&g.families.includes(r.family)).map(r=>r.level);
 function adjustGoal(solved,request,i,direction) {
@@ -66,7 +66,7 @@ function withFixed(r,fixed=0){
 function rankedPlans(best,request,{solve=solveCraft,options={},trials=20000}={}) {
   const first=stepCard(best);
   if(first.budgetWarning)return {plans:[{kind:'overall',title:'Best overall value',cost:null,risk:null,step:first}],nudges:[],unavailable:[],stashRegex:[]};
-  const overall=riskOf(best,{trials});
+  const overall=riskOf(best,{trials,tick:options.tick||makeBudget()});
   const rows=[{kind:'overall',title:'Best overall value',cost:first.remaining.average??best.values[best.start],risk:overall,step:first}];
   const seen=new Set([goalKey(request)+'||0']);
   const candidates=[], nudges=[], rejected=[];

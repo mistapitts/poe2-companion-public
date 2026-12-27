@@ -54,9 +54,10 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
         add(kind,name,{floor,side,count,omens:addOmens,check:count===2?['U17']:[]});
       }
       if (kind === 'exalt' && jewellery.test(model.base?.cls || '')) {
-        // Do not assign an unverified multiplier to an unclassified modifier.
+        // Only generate Catalysing Exaltation for tags that boost at least one goal modifier.
         for (const spec of model.catalystRules) {
           if (!spec?.tag || !spec.material || !Number.isFinite(spec.multiplierAt20) || spec.multiplierAt20 <= 1 || spec.multiplierAt20 > 10) continue;
+          if (!model.rows.some(r => r && r.goal >= 0 && r.tags?.includes(spec.tag))) continue;
           for (const side of [-1,0,1]) add(kind,name,{floor,side,tag:spec.tag,mult:spec.multiplierAt20,
             omens:[omen('Catalysing Exaltation'),...(side>=0?[omen(sid(side)+' Exaltation')]:[])],
             items:[{name:spec.material,count:catalystCount(model.itemLevel)}],check:['U1']});
@@ -74,6 +75,7 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
   for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
   add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
   for (const spec of model.materialRules) {
+    if (spec.row.goal < 0) continue;
     const simple = ['lesser','normal','greater'].includes(spec.grade);
     add(simple?'essence-add':'essence-swap',spec.material,{ guarantee:spec.row.index,fractured:spec.fractured,check:['U9','U29'] });
     if (!simple) for (const side of [0,1]) add('essence-swap',spec.material,{
@@ -89,15 +91,15 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
       for (const side of [-1,0,1]) {
         const omens=side>=0?[omen(sid(side)+' Necromancy')]:[];
         add('bone',grade+' '+bone,{side,omens,check:['U7',...(grade==='Ancient'?['U5']:[])]});
-        if (jewellery.test(cls)||weapons.test(cls)) for (const [lord,label] of [['ulaman','Sovereign'],['amanamu','Liege'],['kurgal','Blackblooded']]) {
-          for (const target of (side<0?[0,1]:[side])) if (model.revealRows[target].some(v=>v.kind===lord)) {
+        if (jewellery.test(cls)||weapons.test(cls)) for (const [lord,label] of [['ulaman','the Sovereign'],['amanamu','the Liege'],['kurgal','the Blackblooded']]) {
+          for (const target of (side<0?[0,1]:[side])) if (model.revealRows[target].some(v=>v.kind===lord&&v.row.goal>=0)) {
             add('bone',grade+' '+bone,{side:target,omens:[omen(sid(target)+' Necromancy'),omen(label)],lord,check:['U3']});
           }
         }
       }
     }
     add('reveal',null,{ check:['U3','U4'], where:'the Well of Souls' });
-    add('reveal',null,{ echo:true, items:[{ name:omen('Abyssal Echoes'),count:1 }],check:['U3','U4','U6'],where:'the Well of Souls' });
+    add('reveal',null,{ echo:true, omens:[omen('Abyssal Echoes')],check:['U3','U4','U6'],where:'the Well of Souls' });
   }
   if (!coarse) {
     add('fracture','Fracturing Orb',{check:['U12']});
@@ -136,13 +138,13 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     .filter(([slot])=>!(slot&LOCK) && (side<0||rowFor(slot).side===side));
   const without = (mods,i)=>mods.filter((_,j)=>i!==j);
   const send = (r,mods,p)=>{ if (p>0) { tick(); emit({rarity:r,slots:model.canonical(mods)},p); } };
-  const canAdd = (mods,r,side,count=1) => {
-    const limit = r===1?[1,1]:model.limits;
+  const canAdd = (mods,r,side,count=1,customLimit=null) => {
+    const limit = customLimit || (r===1?[1,1]:model.limits);
     const roomSide = s=>limit[s]-mods.filter(code=>rowFor(code).side===s).length;
     return side<0?roomSide(0)+roomSide(1)>=count:roomSide(side)>=count;
   };
-  const rollPool = (mods,r,side,floor,useExact=exact) => (model.floors.get(floor)||[]).filter(row=>{
-    if ((side>=0&&row.side!==side) || !canAdd(mods,r,row.side)) return false;
+  const rollPool = (mods,r,side,floor,useExact=exact,customLimit=null) => (model.floors.get(floor)||[]).filter(row=>{
+    if ((side>=0&&row.side!==side) || !canAdd(mods,r,row.side,1,customLimit)) return false;
     if (blocked(mods,row.family)) return false;
     const rep = !useExact && model.compact ? model.rows[model.collapse.get(row.index)||row.index] : null;
     if (rep && rep.flexCount > 1) return true;
@@ -151,11 +153,11 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   });
   const weight = row => row.weight * (a.tag && row.tags?.includes(a.tag) ? a.mult : 1);
   let impossible=false;
-  const oneDraw = (r,mods,side,useExact=exact) => {
+  const oneDraw = (r,mods,side,useExact=exact,customLimit=null) => {
     if (!useExact && model.compact) {
       const bucketList = model.compactFloors?.get(a.floor);
       if (!bucketList || !bucketList.length) return null;
-      const limit = r === 1 ? [1, 1] : model.limits;
+      const limit = customLimit || (r === 1 ? [1, 1] : model.limits);
       let pre = 0, suf = 0, junk0 = 0, junk1 = 0;
       for (let i = 0; i < mods.length; i += 1) {
         const code = mods[i];
@@ -198,7 +200,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
       }
       return total > 0 ? { grouped: out, total } : null;
     }
-    const eligible=rollPool(mods,r,side,a.floor,useExact);
+    const eligible=rollPool(mods,r,side,a.floor,useExact,customLimit);
     if (!eligible.length) return null;
     const grouped=new Map();
     for(const row of eligible) {
@@ -213,13 +215,13 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   // Compact after every draw, not only at the final emit. For an exact
   // pasted item the first draw still excludes its actual occupied families.
   // Later draws use the same grouped assumptions as the solved policy.
-  const layers = (r,mods,side,left,p,useExact) => {
+  const layers = (r,mods,side,left,p,useExact,customLimit=null) => {
     let layer = new Map([['', { mods, p }]]);
     for (let step = 0; step < left; step++) {
       const nextLayer = new Map();
       for (const entry of layer.values()) {
         tick();
-        const d = oneDraw(r,entry.mods,side,useExact && (!model.compact || step===0));
+        const d = oneDraw(r,entry.mods,side,useExact && (!model.compact || step===0),customLimit);
         if (!d) return null;
         for (const [index,w] of d.grouped) {
           const cand=model.canonical([...entry.mods,index]);
@@ -260,14 +262,15 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   else if (active==='regal' && rarity===1) rolls(2,slots,-1,1,1);
   else if (active==='exalt' && rarity===2 && canAdd(slots,2,a.side,a.count||1)) rolls(2,slots,a.side,a.count||1,1);
   else if (active==='alchemy' && rarity<2 && !hasLock && !hasMark && !desecrated.length) {
-    // Alchemy replaces the old Normal/Magic item. The root and graph must
-    // share the same four-draw distribution; keep it once per solved model.
-    if (!Object.hasOwn(model,'_alchemyDist')) {
-      const layer=layers(2,[],-1,4,1,false);
-      model._alchemyDist=layer?[...layer.values()].map(x=>[x.mods,x.p]):null;
+    // Alchemy on a white base uses the base's own affix limits (not a pasted item's rune-expanded limits).
+    const freshLimits = rarity===0 ? (model.baseLimits || model.limits) : model.limits;
+    const cacheKey = '_alchemyDist_' + freshLimits[0] + '_' + freshLimits[1];
+    if (!Object.hasOwn(model,cacheKey)) {
+      const layer=layers(2,[],-1,4,1,false,freshLimits);
+      model[cacheKey]=layer?[...layer.values()].map(x=>[x.mods,x.p]):null;
     }
-    if (!model._alchemyDist) impossible=true;
-    else for (const [m,prob] of model._alchemyDist) send(2,m,prob);
+    if (!model[cacheKey]) impossible=true;
+    else for (const [m,prob] of model[cacheKey]) send(2,m,prob);
   }
   else if (active==='chaos' && rarity===2 && (!a.whittle||!hasMark)) {
     let candidates=removable(a.side);

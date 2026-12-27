@@ -23,7 +23,7 @@ function createShortcutRegistry(globalShortcut, isHeld = null) {
     }
     const current = { at, isWorking: true };
     presses.set(key, current);
-    if (isHeld && /^(?:\w+Ask|chat\d+)$/.test(registered.get(key)?.id)) {
+    if (isHeld && /^(?:\w+Ask|chat\d+|craftCapture)$/.test(registered.get(key)?.id)) {
       current.held = true;
       const checkRelease = async () => {
         if (presses.get(key) !== current) return;

@@ -12,9 +12,11 @@ const normalForm=x=>String(x||'').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1'
 const displayLine = x => String(x ?? '').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1');
 function displayedBounds(line) {
   const tokens = displayLine(line).replace(/(\d),(?=\d{3}\b)/g,'$1')
-    .matchAll(/\(\s*([+-]?\d+(?:\.\d+)?)\s*[-\u2013]\s*([+-]?\d+(?:\.\d+)?)\s*\)|([+-]?\d+(?:\.\d+)?)/g);
-  return [...tokens].map(([,low,high,single])=>{
-    const a=Number(low??single),b=Number(high??single);
+    .matchAll(/([+-]?)\(\s*([+-]?\d+(?:\.\d+)?)\s*[-\u2013]\s*([+-]?\d+(?:\.\d+)?)\s*\)|([+-]?\d+(?:\.\d+)?)/g);
+  return [...tokens].map(([,prefix,low,high,single])=>{
+    const sign = prefix === '-' ? -1 : 1;
+    const a = low != null ? sign * Number(low) : Number(single);
+    const b = high != null ? sign * Number(high) : Number(single);
     return [Math.min(a,b),Math.max(a,b)];
   });
 }
@@ -78,8 +80,16 @@ function pastedItem(raw,baseId,pool,pack){
       if(Number.isInteger(m.modIlvlHint)&&row.level!==m.modIlvlHint)return false;
       return matchesDisplayedLines(lines,row.lines.flatMap(l=>l.split('\n')));
     });
-    if(exact.length!==1)fail('UNVERIFIED_ITEM','One of the real modifier tiers has not been identified. Review the paste before using a currency.');
-    mods.push({ id:exact[0], side, fractured:m.fractured===true,crafted:m.crafted===true,desecrated:m.desecrated===true });
+    let chosen=exact[0];
+    if(exact.length>1){
+      const fp=id=>{const r=pack.mods[id];return JSON.stringify([r.side,r.family,r.level,r.lines]);};
+      const firstFp=fp(exact[0]);
+      if(exact.every(id=>fp(id)===firstFp)) chosen=[...exact].sort()[0];
+      else fail('UNVERIFIED_ITEM','One of the real modifier tiers has not been identified. Review the paste before using a currency.');
+    } else if(exact.length!==1) {
+      fail('UNVERIFIED_ITEM','One of the real modifier tiers has not been identified. Review the paste before using a currency.');
+    }
+    mods.push({ id:chosen, side, fractured:m.fractured===true,crafted:m.crafted===true,desecrated:m.desecrated===true });
   }
   const limits = [item.affixLimits?.maxPrefixes,item.affixLimits?.maxSuffixes];
   return { baseId,itemLevel:item.itemLevel,rarity:item.rarity,corrupted:item.corrupted===true,
@@ -113,9 +123,10 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
   if(item&&item.itemLevel!==input.itemLevel&&input.itemLevel!=null)fail('INPUT','The item level no longer matches the plan.');
   if(input.ssf===true)fail('INPUT','A no-trade plan needs verified local supply limits. Market prices were not used.');
   const priceHour=input.priceHour;
+  const nowSec=Math.floor(Date.now()/1000);
   if(priceHour!=null&&(!Number.isSafeInteger(priceHour)||priceHour<=0||priceHour%3600!==0||
-    priceHour>=Math.floor(Date.now()/3600000)*3600))fail('INPUT','That is not a valid completed exchange hour.');
-  const bans=[...new Set(Array.isArray(input.bans)?input.bans.slice(0,160).map(x=>text(x,110)).filter(Boolean):[])].sort();
+    priceHour>=Math.floor(nowSec/3600)*3600||nowSec-priceHour>48*3600))fail('INPUT','That is not a valid completed exchange hour.');
+  const bans=[...new Set(Array.isArray(input.bans)?input.bans.slice(0,400).map(x=>text(x,110)).filter(Boolean):[])].sort();
   const saleValues=(Array.isArray(input.saleValues)?input.saleValues.slice(0,64):[]).filter(x=>
     x&&Number.isFinite(x.fastSell)&&Number.isInteger(x.mask))
     .map(x=>({fastSell:x.fastSell,mask:x.mask,confidence:x.confidence==='red'?'red':'known'}));

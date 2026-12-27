@@ -103,10 +103,11 @@ function createProblem(request, options={}) {
   return { request,model,root,base,buy,cap,clicked,states,white,start,actions,tick,done,resetCost,visit,wanted,terminal };
 }
 
-// Recompute neighbours for each pass; the graph stores no transition lists.
+// Recompute neighbours on demand with a bounded compact edge cache (~7 MB max)
+// and flat CSR typed-array Gauss-Seidel policy evaluation.
 function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={}) {
-  const { states,white,buy,base,actions,tick,done,resetCost,visit,clicked }=problem;
-  const n=states.size,order=new Int32Array(n),policy=new Int32Array(n),rank=new Int32Array(n);
+  const { states,white,start,buy,base,actions,tick,done,resetCost,visit,clicked }=problem;
+  const n=states.size,m=actions.length,order=new Int32Array(n),policy=new Int32Array(n),rank=new Int32Array(n);
   const a=new Float64Array(n),b=new Float64Array(n),values=new Float64Array(n);
   policy.fill(UNSET);
   let front=0,back=n-1;
@@ -116,22 +117,50 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
     else if(Number.isFinite(buy)){ rank[i]=1;policy[i]=BUY; }
   }
+  const EDGE_CAP=450000;
+  const edgeCache=new Map();
+  let cachedEdges=0;
+  function getActionEdges(i,j,scoreFn) {
+    const act=actions[j];
+    const cacheable=act.kind!=='reveal';
+    const key=cacheable?(i*m+j):-1;
+    if(cacheable&&edgeCache.has(key)) return edgeCache.get(key);
+    const s=states.get(i), dest=new Map();
+    let stay=0, invalid=false;
+    const legal=visit(s,act,(next,p)=>{
+      const k=states.idOf(next);
+      if(k<0){invalid=true;return;}
+      if(k===i) stay+=p;
+      else dest.set(k,(dest.get(k)||0)+p);
+    },scoreFn);
+    let entry=null;
+    if(legal&&!invalid&&stay<1-EPS) {
+      const sz=dest.size, to=new Int32Array(sz), prob=new Float64Array(sz);
+      let idx=0;
+      for(const [k,p] of dest){ to[idx]=k; prob[idx]=p; idx++; }
+      entry={ cost:act.cost+clicked, invStay:1/(1-stay), to, prob };
+    }
+    if(cacheable&&cachedEdges+(entry?entry.to.length:0)<=EDGE_CAP&&edgeCache.size<120000) {
+      edgeCache.set(key,entry);
+      if(entry) cachedEdges+=entry.to.length;
+    }
+    return entry;
+  }
   function sums(i,j, read) {
-    const s=states.get(i), act=actions[j];
-    let stay=0,A=0,B=0;
     const score = next => {
       const k=states.idOf(next);
       return k>=0?values[k]:Infinity;
     };
-    if(!visit(s,act,(next,p)=>{
-      const k=states.idOf(next);
-      if(k<0){A=Infinity;return;}
-      if(k===i)stay+=p;else{
-        const [x,y]=read(k);
-        A+=p*x; B+=p*y;
-      }
-    },score)||stay>=1-EPS||!Number.isFinite(A)) return null;
-    return [(act.cost+clicked+A)/(1-stay),B/(1-stay)];
+    const e=getActionEdges(i,j,score);
+    if(!e) return null;
+    let A=0,B=0;
+    const { to, prob, cost, invStay }=e;
+    for(let idx=0;idx<to.length;idx++) {
+      const [x,y]=read(to[idx]);
+      A+=prob[idx]*x; B+=prob[idx]*y;
+    }
+    if(!Number.isFinite(A)) return null;
+    return [(cost+A)*invStay,B*invStay];
   }
   // Mark states with a positive-probability path to a finish. A policy that
   // always leaves such a path cannot have a closed non-finishing class.
@@ -141,13 +170,15 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       tick();
       if(rank[i])continue;
       let found=false;
-      for(let j=0;j<actions.length;j++) {
+      for(let j=0;j<m;j++) {
+        const e=getActionEdges(i,j);
+        if(!e)continue;
         let exits=false;
-        const legal=visit(states.get(i),actions[j],next=>{
-          const k=states.idOf(next);
-          if(k>=0&&rank[k]&&rank[k]<=pass) exits=true;
-        });
-        if(legal&&exits){rank[i]=pass+1;policy[i]=j;changed=found=true;break;}
+        for(let idx=0;idx<e.to.length;idx++) {
+          const k=e.to[idx];
+          if(rank[k]&&rank[k]<=pass){exits=true;break;}
+        }
+        if(exits){rank[i]=pass+1;policy[i]=j;changed=found=true;break;}
       }
       if(!found&&i!==white&&rank[white]&&rank[white]<=pass) {
         rank[i]=pass+1;policy[i]=RESET;changed=true;
@@ -155,26 +186,59 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     }
     if(!changed)break;
   }
-  if(!rank[white] || policy.some(j=>j===UNSET)) fail('UNREACHABLE','No verified way to finish all goals with the allowed materials.');
+  const hasWhite=rank[white]>0;
+  if(!rank[start]) fail('UNREACHABLE','No verified way to finish all goals with the allowed materials.');
+  for(let i=0;i<n;i++) if(!rank[i]) values[i]=Infinity;
   let X=0;
+  const pKind=new Int8Array(n), pBase=new Float64Array(n), pInv=new Float64Array(n);
+  const pTo=new Array(n), pProb=new Array(n);
   function evaluate() {
-    // Retry probability is separate from item cost, including explicit resets.
+    const score = next => { const k=states.idOf(next); return k>=0?values[k]:Infinity; };
+    for(let idx=0;idx<n;idx++) {
+      const i=order[idx], p=policy[i];
+      if(!rank[i]||p===UNSET){ pKind[i]=-1; continue; }
+      if(p===FINISHED){ pKind[i]=0; pBase[i]=0; pInv[i]=1; continue; }
+      if(p===BUY){ pKind[i]=1; pBase[i]=buy; pInv[i]=1; continue; }
+      if(p===RESET){ pKind[i]=2; pBase[i]=resetCost(states.get(i)); pInv[i]=1; continue; }
+      const e=getActionEdges(i,p,score);
+      if(!e) return false;
+      pKind[i]=3; pBase[i]=e.cost; pInv[i]=e.invStay; pTo[i]=e.to; pProb[i]=e.prob;
+    }
     for(let pass=0;pass<evaluatePasses;pass++) {
-      if((pass&15)===0)tick();
+      tick();
       let error=0;
-      for(const i of order) {
-        tick();
-        const p=policy[i];
-        const pair=p===FINISHED?[0,0]:p===BUY?[buy,0]:p===RESET?[resetCost(states.get(i)),1]:sums(i,p,k=>[a[k],b[k]]);
-        if(!pair) return false;
-        error=Math.max(error,Math.abs(a[i]-pair[0])/Math.max(1,Math.abs(pair[0])),Math.abs(b[i]-pair[1]));
-        a[i]=pair[0];b[i]=pair[1];
+      for(let idx=0;idx<n;idx++) {
+        if((idx&255)===0) tick();
+        const i=order[idx], kind=pKind[i];
+        if(kind<0) continue;
+        let na=0, nb=0;
+        if(kind===0){ na=0; nb=0; }
+        else if(kind===1){ na=pBase[i]; nb=0; }
+        else if(kind===2){ na=pBase[i]; nb=1; }
+        else {
+          const to=pTo[i], pr=pProb[i];
+          let A=0, B=0;
+          for(let e=0;e<to.length;e++) {
+            const k=to[e], prob=pr[e];
+            A+=prob*a[k]; B+=prob*b[k];
+          }
+          na=(pBase[i]+A)*pInv[i];
+          nb=B*pInv[i];
+        }
+        const ea=Math.abs(a[i]-na)/Math.max(1,Math.abs(na)), eb=Math.abs(b[i]-nb);
+        if(ea>error) error=ea;
+        if(eb>error) error=eb;
+        a[i]=na; b[i]=nb;
       }
       if(error<1e-8) {
-        if(b[white]>=1-EPS) return false;
-        X=a[white]/(1-b[white]);
-        if(!Number.isFinite(X)) return false;
-        for(let i=0;i<n;i++) values[i]=a[i]+b[i]*X;
+        if(hasWhite) {
+          if(b[white]>=1-EPS) return false;
+          X=a[white]/(1-b[white]);
+          if(!Number.isFinite(X)) return false;
+        } else {
+          X=0;
+        }
+        for(let i=0;i<n;i++) values[i]=rank[i]?(a[i]+b[i]*X):Infinity;
         return true;
       }
     }
@@ -184,8 +248,8 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
   // policy is discarded in full rather than publishing a stale answer.
   if(warmPolicy && warmPolicy.length===n) {
     const fresh=policy.slice();
-    for(let i=0;i<n;i++) if(warmPolicy[i]>=0 && warmPolicy[i]<actions.length && policy[i]!==FINISHED) policy[i]=warmPolicy[i];
-    if(!evaluate()){ policy.set(fresh); a.fill(0); b.fill(0); values.fill(0); }
+    for(let i=0;i<n;i++) if(rank[i] && warmPolicy[i]>=0 && warmPolicy[i]<m && policy[i]!==FINISHED) policy[i]=warmPolicy[i];
+    if(!evaluate()){ policy.set(fresh); a.fill(0); b.fill(0); values.fill(0); for(let i=0;i<n;i++) if(!rank[i]) values[i]=Infinity; }
   }
   let settled=false;
   for(let iteration=0;iteration<maxRounds;iteration++) {
@@ -194,12 +258,12 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     const next=policy.slice();
     for(const i of order) {
       tick();
-      if(policy[i]===FINISHED)continue;
+      if(!rank[i]||policy[i]===FINISHED)continue;
       const s=states.get(i);
       let chosen=policy[i], best=values[i];
-      if(i!==white&&resetCost(s)+X<best-EPS){chosen=RESET;best=resetCost(s)+X;}
+      if(hasWhite&&i!==white&&resetCost(s)+X<best-EPS){chosen=RESET;best=resetCost(s)+X;}
       if(buy<best-EPS){chosen=BUY;best=buy;}
-      for(let j=0;j<actions.length;j++){
+      for(let j=0;j<m;j++){
         const x=sums(i,j,k=>[values[k],0])?.[0];
         if(x!=null&&x<best-Math.max(EPS,Math.abs(best)*1e-11)){chosen=j;best=x;}
       }
@@ -209,8 +273,8 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     policy.set(next);
   }
   if(!settled) fail('NO_CONVERGENCE','This craft could not be priced reliably. Try fewer goals.');
-  const worth=i=>Math.max(0,base+X-values[i]);
-  return { ...problem,policy,a,b,values,X,worth,sums,stats:tick.stats?.() };
+  const worth=i=>hasWhite&&rank[i]?Math.max(0,base+X-values[i]):null;
+  return { ...problem,policy,a,b,values,X,hasWhite,worth,sums,stats:tick.stats?.() };
 }
 
 function solveCraft(request, options={}) {
@@ -227,6 +291,11 @@ function solveCraft(request, options={}) {
   return solvePolicy(problem,options);
 }
 
+function actionLabel(action) {
+  const prep = (action.items || []).map(x => `${x.count}x ${x.name}`);
+  return [action.name || action.kind, ...(action.omens || []), ...prep].filter(Boolean).join(' + ');
+}
+
 function policyEdges(solution,i) {
   const {states,policy,white,buy,resetCost,actions,visit}=solution;
   const p=policy[i],s=states.get(i);
@@ -240,16 +309,16 @@ function policyEdges(solution,i) {
   }, next=>solution.values[states.idOf(next)]??Infinity) || edges.has(-1)) {
     fail('UNVERIFIED_TRANSITION','That next result was not verified in this plan.');
   }
-  return [...edges].map(([to,p])=>({to,p,cost:action.cost,materials:action.materials,click:action.name||action.kind}));
+  return [...edges].map(([to,p])=>({to,p,cost:action.cost,materials:action.materials,click:actionLabel(action)}));
 }
 
 function exactStep(solution, state, stateId) {
-  const { states,model,actions,values,clicked,X,buy,done,resetCost }=solution;
+  const { states,model,actions,values,clicked,X,buy,done,resetCost,hasWhite }=solution;
   if(done(state))return {p:FINISHED,value:0,edges:[]};
   let work=0;
   const tick=()=>{if(++work>35000)fail('REPLAN_REQUIRED','There are too many exact next results. Make a new plan for this item.');};
   const scored=[];
-  if(state.rarity!==0||state.slots.length)scored.push({p:RESET,value:resetCost(state)+X,edges:[],key:[0,0,0,0]});
+  if(hasWhite!==false&&(state.rarity!==0||state.slots.length))scored.push({p:RESET,value:resetCost(state)+X,edges:[],key:[0,0,0,0]});
   if(Number.isFinite(buy))scored.push({p:BUY,value:buy,edges:[],key:[0,0,0,0]});
   const mask=hitMask(model,state.slots);
   for(const [p,action] of actions.entries()) {
@@ -303,7 +372,7 @@ function firstTrialEdges(solution) {
   if(root.p===RESET)return [{to:solution.white,p:1,cost:solution.resetCost(solution.root)-solution.clicked,
     gross:solution.base,reset:true,materials:[],click:'Start over'}];
   return root.edges.map(edge=>({...edge,cost:action.cost,materials:action.materials,
-    click:[action.name||action.kind,...action.omens].join(' + ')}));
+    click:actionLabel(action)}));
 }
 
 function stepCard(solution,item) {
@@ -320,7 +389,7 @@ function stepCard(solution,item) {
   const state=actual||states.get(i);
   const exact=actual&&model.compact ? rootDecision(solution,state,i) : null;
   const p=exact?.p??policy[i], action=actions[p], current=hitMask(model,state.slots), total=exact?.value??values[i];
-  const worth=Math.max(0,base+X-total);
+  const worth=solution.hasWhite===false?null:Math.max(0,base+X-total);
   const odds={hit:0,kept:0};
   const losses=new Map();
   if(action) for(const edge of (exact?exact.edges:policyEdges(solution,i))){
@@ -354,12 +423,13 @@ function stepCard(solution,item) {
   const directionOnly=p!==FINISHED&&model.basis==='equal'&&model.goals.length>=5;
   return {
     click: action?{use:action.name||(action.kind==='reveal'?'Reveal the hidden modifier':'Finish the marked modifier'),
-      omens:action.omens,cost:action.cost,where:action.where||'inventory'}:
-      {use:p===RESET?'Start over':p===BUY?'Buy finished':'Finished',omens:[],cost:p===RESET?base:p===BUY?solution.buy:0},
+      omens:action.omens,items:action.items||[],prep:(action.items||[]).map(x=>`${x.count}x ${x.name}`),
+      cost:action.cost,where:action.where||'inventory'}:
+      {use:p===RESET?'Start over':p===BUY?'Buy finished':'Finished',omens:[],items:[],prep:[],cost:p===RESET?base:p===BUY?solution.buy:0},
     chance:{kind:'target',...odds,basis:model.basis},
     if_miss:[...losses.values()].sort((a,b)=>b.share-a.share).slice(0,3).map(row=>directionOnly?{...row,worth:null}:row),
     remaining:{average:directionOnly?null:Math.max(0,materialThreshold)}, worth:directionOnly?null:worth,
-    stop:p===RESET||(!toIgnore&&p!==FINISHED&&state.rarity!==0&&worth<=1e-8), sell_above:directionOnly?null:worth, buy_below:directionOnly?null:total,buy_half_below:directionOnly?null:worth,
+    stop:p===RESET||(!toIgnore&&p!==FINISHED&&state.rarity!==0&&worth!==null&&worth<=1e-8), sell_above:directionOnly?null:worth, buy_below:directionOnly?null:total,buy_half_below:directionOnly?null:worth,
     insideBudgetLimit:Number.isFinite(cap)?cap:null,
     why:p===FINISHED?'All your goals are already on this item.':p===RESET?'Starting with a new base costs less than clearing this one.':
       p===BUY?'Buying the finished item costs less than continuing.':'This click had the lowest average remaining cost among the verified options.',

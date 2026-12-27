@@ -123,30 +123,77 @@ test('P1-3/4: real worker accepts an Alchemy-priced Normal and Magic Ruby Ring a
   assert.ok(got.step.remaining.average>0);
 });
 
-test('P1-5: real production pools generate verified Essence, Bone/Reveal, Catalyst, and Bloodvial actions while flagging unverified Alloys',()=>{
+test('P1-5: real production pools generate verified Essence, Bone/Reveal, Catalyst, Lord Omen, and Bloodvial actions while flagging unverified Alloys',()=>{
   const req=make('Ruby Ring','IncreasedLife',1,{'Orb of Transmutation':.2,'Exalted Orb':1,'Greater Essence of the Body':1,
-    'Greater Essence of Insulation':1,'Adaptive Alloy':1,'Preserved Collarbone':1,'Omen of the Sovereign':1,'Omen of Abyssal Echoes':1,
+    'Greater Essence of Insulation':1,'Adaptive Alloy':1,'Preserved Collarbone':1,'Omen of Abyssal Echoes':1,
     'Flesh Catalyst':1,'Omen of Catalysing Exaltation':1,'Bloodvial of Rithva':1});
   const model=buildModel(req);
   const actions=actionsFor(model,req);
   assert.ok(actions.some(a=>a.kind==='essence-add'&&a.name==='Greater Essence of the Body'));
   assert.ok(actions.some(a=>a.kind==='bone'&&a.name==='Preserved Collarbone'));
-  assert.ok(actions.some(a=>a.kind==='bone'&&a.lord==='ulaman'));
   assert.ok(actions.some(a=>a.kind==='reveal'&&!a.echo));
-  assert.ok(actions.some(a=>a.kind==='reveal'&&a.echo));
+  assert.ok(actions.some(a=>a.kind==='reveal'&&a.echo&&a.omens.includes('Omen of Abyssal Echoes')));
   assert.ok(actions.some(a=>a.kind==='exalt'&&a.tag==='life'&&a.items.some(i=>i.name==='Flesh Catalyst')));
   assert.ok(actions.every(a=>!/Adaptive Alloy/i.test(a.id)));
   assert.ok(stepCard(solveCraft(req,{coarse:true})).flags.some(s=>s.includes('no verified result')));
+  const ulamanEntry=pack.revealResults[req.pool].find(x=>x.kind==='ulaman');
+  const ulamanMod=pack.mods[ulamanEntry.id];
+  const lordReq={baseId:req.baseId,pool:req.pool,itemLevel:82,goals:[{side:ulamanMod.side,families:[ulamanMod.family],minLevel:65}],basePrice:1,
+    prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Sinistral Necromancy':1,'Omen of Dextral Necromancy':1,'Omen of the Sovereign':1},manualAction:true};
+  assert.ok(actionsFor(buildModel(lordReq),lordReq).some(a=>a.kind==='bone'&&a.lord==='ulaman'&&a.omens.includes('Omen of the Sovereign')));
   const unrevealedText=raw('Ruby Ring','Rare',['{ Prefix Modifier "Veiled" }\nDesecrated Prefix']);
-  const revSol=solveCraft({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1}),
+  const revSol=solveCraft({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Abyssal Echoes':.01}),
     item:pastedItem(unrevealedText,req.baseId,req.pool,pack)},{coarse:true});
-  assert.equal(stepCard(revSol).click.use,'Reveal the hidden modifier');
+  const revCard=stepCard(revSol);
+  assert.equal(revCard.click.use,'Reveal the hidden modifier');
+  assert.ok(revCard.click.omens.includes('Omen of Abyssal Echoes'));
   const bfId=pack.bloodforgedResults[req.pool]['Bloodvial of Rithva'][0];
   const bfMod=pack.mods[bfId];
   const bfReq={baseId:req.baseId,pool:req.pool,itemLevel:82,goals:[{side:'suffix',families:[bfMod.family],minLevel:65}],basePrice:1,
     prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Bloodvial of Rithva':10},manualAction:true};
   const bfActions=actionsFor(buildModel(bfReq),bfReq);
   assert.ok(bfActions.some(a=>a.kind==='mark'&&a.name==='Bloodvial of Rithva'));
+});
+
+test('R2 P1-1..4 regressions: full catalog Ruby Ring + Boots, Jewel Alchemy, desecrated hybrid guard, Catalyst prep, and 220 bans', {timeout:125000}, async t=>{
+  const fullPrices={
+    'Orb of Transmutation':.2,'Greater Orb of Transmutation':.5,'Perfect Orb of Transmutation':20,
+    'Orb of Augmentation':.2,'Greater Orb of Augmentation':.5,'Perfect Orb of Augmentation':60,
+    'Regal Orb':.7,'Greater Regal Orb':2,'Perfect Regal Orb':23,'Orb of Alchemy':1.2,
+    'Exalted Orb':1,'Greater Exalted Orb':6.5,'Perfect Exalted Orb':780,
+    'Chaos Orb':10,'Greater Chaos Orb':31,'Perfect Chaos Orb':850,'Orb of Annulment':110,
+    'Fracturing Orb':760,'Omen of Greater Exaltation':4.7,'Omen of Sinistral Exaltation':11,'Omen of Dextral Exaltation':9.3,
+    'Omen of Sinistral Annulment':1470,'Omen of Dextral Annulment':1330,'Omen of Sinistral Erasure':1370,'Omen of Dextral Erasure':1320,
+    'Omen of Whittling':1130,'Omen of Light':3890,'Omen of Abyssal Echoes':540,'Omen of Catalysing Exaltation':24,
+    'Preserved Rib':8,'Preserved Collarbone':80,'Incurable Hide':120,'Auric Gold':650,
+    'Greater Essence of the Body':.4,'Greater Essence of Insulation':2.4,'Flesh Catalyst':13,'Neural Catalyst':5,
+  };
+  const host=new CraftOptimizerHost();
+  t.after(()=>host.cancel());host.setSafeZone(true);
+  const ringFull=await host.plan({...make('Ruby Ring','IncreasedLife',54,fullPrices),basePrice:5});
+  assert.equal(ringFull.ok,true,'Ruby Ring full catalog failed: '+JSON.stringify(ringFull));
+  const bootsFull=await host.plan({...make('Cinched Boots','IncreasedLife',46,fullPrices),basePrice:2});
+  assert.equal(bootsFull.ok,true,'Cinched Boots full catalog failed: '+JSON.stringify(bootsFull));
+  const [jewelId,jewel]=Object.entries(pack.bases).find(([,b])=>b.name==='Ruby'&&b.cls==='Jewels');
+  const jMod=pack.mods[pack.pools[jewel.pool][0]];
+  const jewelPlan=await host.plan({baseId:jewelId,pool:jewel.pool,itemLevel:82,goals:[{side:jMod.side,families:[jMod.family],minLevel:1}],
+    basePrice:1,prices:{'Orb of Transmutation':.2,'Orb of Alchemy':.1,'Regal Orb':.5,'Exalted Orb':1},manualAction:true});
+  assert.equal(jewelPlan.ok,true,'Ruby Jewel Alchemy failed: '+JSON.stringify(jewelPlan));
+  const [ringId,ring]=lookup('Ruby Ring');
+  const hybridId=pack.revealResults[ring.pool].map(x=>x.id).find(id=>pack.mods[id].family==='Strength'&&pack.mods[id].from==='desecrated');
+  assert.ok(hybridId);
+  assert.equal(buildModel(make('Ruby Ring','Strength',44,{'Orb of Transmutation':.2,'Exalted Orb':1})).rows[buildModel(make('Ruby Ring','Strength',44,{'Orb of Transmutation':.2,'Exalted Orb':1})).byId.get(hybridId)]?.goal,-1);
+  const catReq={...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1,'Omen of Catalysing Exaltation':.01,'Flesh Catalyst':.01}),basePrice:10};
+  const catCard=stepCard(solveCraft({...catReq,item:pastedItem(raw('Ruby Ring','Rare',[strata('FireResist6','+33% to Fire Resistance')]),ringId,ring.pool,pack)},{coarse:true}));
+  assert.ok(catCard.click.prep.some(s=>/17x Flesh Catalyst/.test(s)));
+  const manyBans=Array.from({length:220},(_,i)=>'Material '+i);
+  manyBans[190]='Preserved Collarbone';
+  assert.ok(normalizePlan({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2}),bans:manyBans}).bans.includes('Preserved Collarbone'));
+  const magicText=raw('Ruby Ring','Magic',[strata('LifeRegeneration1','1.5 Life Regeneration per second')]);
+  const essSol=solveCraft({...make('Ruby Ring','IncreasedLife',46,{'Greater Essence of the Body':1}),
+    item:pastedItem(magicText,ringId,ring.pool,pack)},{coarse:true});
+  assert.equal(stepCard(essSol).click.use,'Greater Essence of the Body');
+  assert.equal(pastedItem(raw('Ruby Ring','Rare',['{ Suffix Modifier "of Blood" (Tier: 1) }\nEnemies in your Storms have -20% to all Elemental Resistances']),ringId,ring.pool,pack).mods[0].id,'ConquerorsMarakethRingEnemyStormElementalResistance1');
 });
 
 test('P1-6: production visible regen, leech, reduced and no-number lines match, and the goal shows 13.1',async()=>{
@@ -174,7 +221,7 @@ test('P1-9: worker shopping list and cost begin with the same real pasted click 
     const host=new CraftOptimizerHost({onProgress:p=>{ if(p.stage==='result')settle(p); }});
     t.after(()=>host.cancel());host.setSafeZone(true);
     const req={...make('Ruby Ring','IncreasedMana',54,{'Orb of Transmutation':.2,'Exalted Orb':1,
-      'Omen of Greater Exaltation':.92}),basePrice:10};
+      'Omen of Greater Exaltation':.4}),basePrice:10};
     const rawText=raw('Ruby Ring','Rare',[strata('IncreasedLife8','+128 to maximum Life')]);
     const initial=await host.plan({...req,rawText});
     assert.equal(initial.ok,true,JSON.stringify(initial));

@@ -1416,8 +1416,13 @@ function workOutHotkeys(cfg, wasdDetected = movesWithWasd) {
     customized: Boolean(cfg.priceCheckHotkeyCustomized),
     f2BoundInGame: [...fixed, itemAsk, screenAsk, bothAsk].some((key) => canonicalHotkey(key) === 'F2'),
   });
-  const ask = resolveAskHotkeys({ wasdDetected, saved: cfg.hotkeys, customized: cfg.askHotkeysCustomized, taken: [priceCheck, ...fixed] });
-  return { ...ask, priceCheck, drawer, connectedZones, toggleZoneMinimize, editHud };
+  const savedCraft = normalizePriceCheckHotkey(cfg.hotkeys.craftCapture, 'F3');
+  const craftTaken = new Set([priceCheck, ...fixed].map((k) => canonicalHotkey(k)).filter(Boolean));
+  const craftCapture = (!craftTaken.has(canonicalHotkey(savedCraft)))
+    ? savedCraft
+    : (['F3', 'F4', 'F6', 'F7', 'F8', 'F10', 'F11'].find((k) => !craftTaken.has(canonicalHotkey(k))) || savedCraft);
+  const ask = resolveAskHotkeys({ wasdDetected, saved: cfg.hotkeys, customized: cfg.askHotkeysCustomized, taken: [priceCheck, craftCapture, ...fixed] });
+  return { ...ask, priceCheck, craftCapture, drawer, connectedZones, toggleZoneMinimize, editHud };
 }
 
 /** Which Ask keys the player chose. An empty one goes back to the automatic key; what is no key is left out. */
@@ -2441,7 +2446,10 @@ function registerAcceptedRuntimeIpc() {
       const base=pack.bases[input.baseId];
       const query=typeof input.query==='string'?input.query.trim().toLowerCase().slice(0,80):'';
       const families=new Map();
-      for (const id of pack.pools[base.pool]) {
+      const goalIds=new Set(pack.pools[base.pool]||[]);
+      for (const entry of (pack.revealResults?.[base.pool]||[])) if (entry?.id) goalIds.add(entry.id);
+      for (const listIds of Object.values(pack.bloodforgedResults?.[base.pool]||{})) for (const id of listIds||[]) goalIds.add(id);
+      for (const id of goalIds) {
         const row=pack.mods[id];
         if (!row || !['prefix','suffix'].includes(row.side) || !row.lines?.length) continue;
         const level=Number(row.level), roll=row.rolls?.[0];
