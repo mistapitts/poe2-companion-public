@@ -1421,7 +1421,8 @@ function createLocalHubServer({
       const matched = await withinTime(() => trade.matchItemMods(parsed, { signal, maxWaitMs: ITEM_DATA_WAIT_MS }), ITEM_DATA_WAIT_MS);
       signal.throwIfAborted();
       const enriched = matched || parsed;
-      const tradeDataPending = !matched || matched.tradeDataPending === true;
+      const tradeRateLimited = Boolean(trade?.isCatalogRateLimited?.());
+      const tradeDataPending = (!matched || matched.tradeDataPending === true) && !tradeRateLimited;
       let ninjaUnavailable = false;
       const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
       const craftEval = evaluateItemCraftAndValue(enriched);
@@ -1883,6 +1884,7 @@ function createLocalHubServer({
   const UNREAD_GUIDE_NOTE = '(The app could not read this page. Unless a web search shows you what it says, you do not know this guide: say so in "summary", and do not claim that the plan follows it.)';
 
   // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
+  let inFlightShopperCards = 0;
   app.post('/api/build/advise', requireLocalTokenIfSet, async (req, res) => {
     const signal = abortOnDisconnect(res);
     try {
@@ -2401,11 +2403,14 @@ function createLocalHubServer({
             continue;
           }
           const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
-          if (tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < MIN_PRICE_CHECK_BURST_RESERVE) {
+          const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + (inFlightShopperCards * 2);
+          if (tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded) {
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
+            if (baseNote) item.baseTypeWarning = baseNote;
             item.tradeSearchNote = 'Live Trade preview paused to protect your Trade rate-limit budget — click Open Trade Listing ↗ to view directly.'
-              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
+              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '')
+              + (baseNote ? ` ${baseNote}` : '');
             continue;
           }
           if (rateLimited) {
@@ -2418,7 +2423,18 @@ function createLocalHubServer({
           }
           if (tradeCalls > 0) await sleep(450, undefined, { signal });
           signal.throwIfAborted();
+          const postSleepBurst = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
+          if (postSleepBurst < MIN_PRICE_CHECK_BURST_RESERVE + (inFlightShopperCards * 2)) {
+            item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
+            item.tradeSearchStatus = 'link_only';
+            if (baseNote) item.baseTypeWarning = baseNote;
+            item.tradeSearchNote = 'Live Trade preview paused to protect your Trade rate-limit budget — click Open Trade Listing ↗ to view directly.'
+              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '')
+              + (baseNote ? ` ${baseNote}` : '');
+            continue;
+          }
           tradeCalls += 1;
+          inFlightShopperCards += 1;
           try {
             const res = await trade.searchUpgradeListing({
               requiredLevel: build.level,
@@ -2504,6 +2520,8 @@ function createLocalHubServer({
             item.tradeSearchNote = is429
               ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
               : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
+          } finally {
+            inFlightShopperCards = Math.max(0, inFlightShopperCards - 1);
           }
           if (baseNote) {
             item.baseTypeWarning = baseNote;

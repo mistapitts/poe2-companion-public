@@ -538,6 +538,7 @@ class Poe2TradeClient {
     this.policyWindows = new Map();
     this.inFlightByKind = new Map();
     this.recentDispatchesByKind = new Map();
+    this.catalogBlockedUntil = new Map();
     this.policyPacing = new Map(); // The same per rate-limit policy, for replies that name theirs
     this.policyNames = { ...RATE_POLICIES };
     this.burstCapacity = Math.max(1, Number(burstCapacity) || 22);
@@ -641,8 +642,18 @@ class Poe2TradeClient {
           const active = previous?.expiresAt > now;
           const durationMs = periodSec * 1000;
           const count = Math.max(curHits, active ? previous.count : 0);
+          let localInWindow = 0;
+          for (const [requestKind, stamps] of this.recentDispatchesByKind) {
+            if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
+            for (const ts of stamps) if (now - ts < durationMs) localInWindow += 1;
+          }
+          const externalAt = Array.isArray(previous?.externalAt)
+            ? previous.externalAt.filter((ts) => now - ts < durationMs)
+            : [];
+          const missingExternal = Math.max(0, curHits - (localInWindow + externalAt.length));
+          for (let i = 0; i < missingExternal; i += 1) externalAt.push(now);
           windows.set(key, {
-            count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs,
+            count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs, externalAt,
           });
           if (curHits >= effectiveMax) {
             nextWaitMs = Math.max(nextWaitMs, periodSec * 1000);
@@ -706,7 +717,11 @@ class Poe2TradeClient {
     let blockedUntil = 0;
     for (const [key, previous] of windows || []) {
       const serverActive = previous.expiresAt > now ? previous.count : 0;
-      const inWindow = recentPolicyDispatches.filter((ts) => now - ts < previous.durationMs);
+      const externalInWindow = Array.isArray(previous.externalAt)
+        ? previous.externalAt.filter((ts) => now - ts < previous.durationMs)
+        : [];
+      const inWindow = [...recentPolicyDispatches.filter((ts) => now - ts < previous.durationMs), ...externalInWindow]
+        .sort((a, b) => a - b);
       const effectiveUsed = Math.max(serverActive + activeRequests, inWindow.length);
       if (effectiveUsed >= previous.effectiveMax) {
         let unlockAt = previous.expiresAt > now ? previous.expiresAt : 0;
@@ -843,10 +858,19 @@ class Poe2TradeClient {
    * download. It ends when nobody wants it any more, but a request that only ran out of time leaves it running for a
    * while, so that the next request finds the list.
    */
+  isCatalogRateLimited() {
+    const now = Date.now();
+    for (const until of this.catalogBlockedUntil.values()) {
+      if (now < until) return true;
+    }
+    return false;
+  }
+
   async _loadCatalog(name, build, signal) {
     throwIfAborted(signal);
     const cached = this._readCache(name);
     if (cached) return build(cached);
+    if (Date.now() < (this.catalogBlockedUntil.get(name) || 0)) return build([]);
     let load = this.catalogLoads.get(name);
     if (!load) {
       const controller = new AbortController();
@@ -864,7 +888,14 @@ class Poe2TradeClient {
         const groups = data?.result || [];
         if (groups.length) this._writeCache(name, groups);
         return build(groups);
-      }).catch(() => build([])).finally(forget);
+      }).catch((err) => {
+        if (err?.status === 429) {
+          const backoffMs = Math.max(err.retryAfterMs || 0, 15_000);
+          const until = Math.max(this.catalogBlockedUntil.get(name) || 0, this.cooldownUntil, Date.now() + backoffMs);
+          this.catalogBlockedUntil.set(name, until);
+        }
+        return build([]);
+      }).finally(forget);
       this.catalogLoads.set(name, load);
     }
     load.waiting += 1;

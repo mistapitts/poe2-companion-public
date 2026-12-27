@@ -2234,9 +2234,20 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       continue;
     }
 
+    // Fix #1: Verify fractured mod(s) BEFORE base comparison so wrong-fracture listings on other bases
+    // are always marked fracture-mismatch and excluded from thin-market bounds too!
+    const fracturedMatch = verifiedFractures.length > 0
+      ? matchesAllVerifiedFractures(item, verifiedFractures, cmp)
+      : false;
+    const passesFracture = verifiedFractures.length === 0 || fracturedMatch;
+    if (!passesFracture) {
+      rejectedRows.push({ listing, amount, priceEx, adjusted: priceEx, sameState: true, fracturedMatch: false, scoreInfo, reason: 'fracture-mismatch' });
+      continue;
+    }
+
     const otherBase = Boolean(item.baseType) && lower(cmp.baseType) !== lower(item.baseType);
     if (otherBase && !comparableAcrossBases(item, ownFeatures, cmp)) {
-      rejectedRows.push({ listing, amount, priceEx, adjusted: priceEx, sameState: true, scoreInfo, reason: 'other-base' });
+      rejectedRows.push({ listing, amount, priceEx, adjusted: priceEx, sameState: true, fracturedMatch, scoreInfo, reason: 'other-base' });
       continue;
     }
 
@@ -2297,10 +2308,6 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
 
     const age = ageInfo(listing.indexed, nowMs);
     const account = boundedText(listing.accountName || listing.account, 150);
-    // Fix #1: Stat ID + min-roll + multi-fracture verification
-    const fracturedMatch = verifiedFractures.length > 0
-      ? matchesAllVerifiedFractures(item, verifiedFractures, cmp)
-      : false;
     const row = {
       listing,
       amount,
@@ -2316,11 +2323,10 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       sameState: true,
     };
 
-    const passesFracture = verifiedFractures.length === 0 || fracturedMatch;
-    if (passesFracture && scoreInfo.isGoodRatio) {
+    if (scoreInfo.isGoodRatio) {
       goodCandidates.push(row);
     } else {
-      rejectedRows.push({ ...row, reason: !passesFracture ? 'fracture-mismatch' : 'score-mismatch' });
+      rejectedRows.push({ ...row, reason: 'score-mismatch' });
     }
   }
 

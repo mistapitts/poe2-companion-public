@@ -494,3 +494,82 @@ test('RC3 Shopper caps automatic live card enrichment per plan and preserves Pri
   const overflow = res.body.plan.shoppingOptions.C.items;
   assert.ok(overflow.every((it) => it.tradeSearchStatus === 'link_only' && typeof it.tradeUrl === 'string' && it.tradeUrl.includes('pathofexile.com/trade2')));
 });
+
+test('RC4 shared-IP external hits are preserved across published window boundaries (never exceed 2/3 cap)', async (t) => {
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  let hits = 0;
+  let releasePending;
+  const gate = new Promise((r) => { releasePending = r; });
+  t.mock.method(globalThis, 'fetch', async () => {
+    hits += 1;
+    // Hit 1 at 0s -> server reports 1; Hit 2 at 30s -> another client on the shared IP hit at 29s so server reports 3!
+    const reportedCount = hits === 1 ? 1 : 3;
+    if (hits >= 3) await gate;
+    return Response.json({ id: 's' + hits, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '6:60:60',
+        'x-rate-limit-ip-state': `${reportedCount}:60:0`,
+      },
+    });
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 30_000;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  // Advance past the 0s window boundary: our 30s hit AND the external 29s hit (observed at 30s) are still inside 60s -> 2 used!
+  now += 30_001;
+  const burst = [1, 2, 3].map(() => client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  releasePending();
+  const settled = await Promise.all(burst);
+  assert.equal(settled.filter((v) => v === 'ok').length, 2, 'at most 2 fit alongside our 30s hit + 1 external shared-IP hit (total 4 <= effectiveMax 4)');
+  assert.equal(settled.filter((v) => v === 429).length, 1);
+  assert.equal(hits, 4);
+});
+
+test('RC4 429 on /data/stats catalog backs off cleanly and never triggers an automatic retry during Price Check', async (t) => {
+  let now = 3_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let statsHits = 0;
+  const { call } = await hubFixture(t, async (url) => {
+    if (url.endsWith('/data/stats')) {
+      statsHits += 1;
+      return new Response('', { status: 429, headers: { 'Retry-After': '1' } });
+    }
+    if (url.endsWith('/data/items')) return reply({ result: [] });
+    return null;
+  });
+  const first = await call('/api/item/parse', { itemText: RING, league: MOCK_LEAGUE });
+  assert.equal(first.status, 200);
+  assert.ok(!first.body.tradeDataPending, '429 catalog failure must not trigger renderer auto-refresh retry');
+  assert.equal(statsHits, 1);
+  // Even after the 1s Retry-After passes, a follow-up parse within the 15s catalog backoff does not re-hit /data/stats
+  now += 2_000;
+  const second = await call('/api/item/parse', { itemText: RING, league: MOCK_LEAGUE });
+  assert.equal(second.status, 200);
+  assert.equal(statsHits, 1, 'zero automatic retry of 429-rejected /data/stats');
+});
+
+test('RC4 wrong-fracture listings on a different base never determine thin-market At least / At most bounds', () => {
+  const target = parsePoe2Item([
+    'Item Class: Rings', 'Rarity: Rare', 'Fixture Ring', 'Sapphire Ring', '--------',
+    'Item Level: 82', '--------', '+80 to maximum Life (fractured)', '+35% to Fire Resistance',
+  ].join('\n'));
+  const wrongOtherBase = parsePoe2Item([
+    'Item Class: Rings', 'Rarity: Rare', 'Wrong Base Frac', 'Ruby Ring', '--------',
+    'Item Level: 82', '--------', '+40 to maximum Mana (fractured)', '+75 to maximum Life',
+  ].join('\n'));
+  const now = Date.now();
+  const out = pricer.debiasAndPriceComparables(target, [{
+    id: 'wrong-other-base', account: 'seller1', amount: 5, currency: 'exalted', isInstantBuyout: true,
+    indexed: new Date(now - 96 * 3600_000).toISOString(), item: wrongOtherBase,
+  }], { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100 }, nowMs: now });
+  assert.equal(out.available, false);
+  assert.equal(out.bounds?.atLeastEx ?? null, null);
+  assert.equal(out.bounds?.atMostEx ?? null, null);
+});
