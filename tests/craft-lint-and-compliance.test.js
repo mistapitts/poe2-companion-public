@@ -43,8 +43,9 @@ test('the guided first-screen text uses plain English and only renders strings a
 test('GGG 1: F3 Craft Capture is focus-scoped, single-flight, and sends at most one Ctrl+C copy per manual press',()=>{
   assert.match(main,/craftCapture:\s*'F3'/);
   assert.match(main,/id:\s*'craftCapture',\s*name:\s*'Craft Capture'/);
-  const start=main.indexOf('async function triggerCraftCapture(');
-  const fn=main.slice(start,main.indexOf('\n}\n',start)+2);
+  const normMain=main.replace(/\r\n/g,'\n');
+  const start=normMain.indexOf('async function triggerCraftCapture(');
+  const fn=normMain.slice(start,normMain.indexOf('\n}\n',start)+2);
   assert.ok(fn.length>100);
   assert.match(fn,/craftCaptureInFlight/);
   assert.equal((fn.match(/captureItemFromCursor\('craft'/g)||[]).length,1);
