@@ -90,8 +90,8 @@ function readCraftClipboardOnce(readClipboard) {
     const $=id=>document.getElementById(id);
     const state={screen:'start',active:false,group:'',itemClass:'',base:null,level:null,levels:[],goals:[],
       market:null,prices:{},budget:null,basePrice:null,finPrice:null,presets:{},bans:new Set(),priceOf:{},spent:0,
-      item:null,raw:'',receipt:null,plans:[],ranking:null,risk:null,step:null,choice:null,pinned:false,pendingLord:null,captureKey:'F3',
-      pending:null,stepAwaiting:false,rolled:false,score:null,variantReplan:false,newId:0,revision:0,pasteRev:0,busy:false,confirming:null,bestAsked:false,progressOff:null};
+      item:null,raw:'',receipt:null,plans:[],ranking:null,risk:null,step:null,choice:null,pinned:false,pendingLord:null,pendingUpgrade:null,goalModIds:{},captureKey:'F3',
+      pending:null,stepAwaiting:false,rolled:false,score:null,variantReplan:false,newId:0,revision:0,priceRevision:0,pasteRev:0,busy:false,confirming:null,bestAsked:false,progressOff:null};
     function setChildren(node, ...kids){
       if(!node)return;
       if(typeof node.replaceChildren==='function'){ node.replaceChildren(...kids); return; }
@@ -127,7 +127,7 @@ function readCraftClipboardOnce(readClipboard) {
     function show(screen,focus=true){state.screen=screen;render(focus);}
     function cancel(){
       state.revision++;
-      state.pending=null;state.stepAwaiting=false;state.rolled=false;state.busy=false;state.receipt=null;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.variantReplan=false;state.score=null;
+      state.pending=null;state.stepAwaiting=false;state.rolled=false;state.busy=false;state.receipt=null;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.shortList=null;state.variantReplan=false;state.score=null;
       return Promise.resolve(craftApi?.cancelV2?.()).catch(()=>{});
     }
     const expirePlan=()=>{ if(state.pending||state.step||state.plans.length||state.busy)void cancel(); };
@@ -173,7 +173,10 @@ function readCraftClipboardOnce(readClipboard) {
       await cancel();
       state.manualLevels=[];
       const changed=state.base?.pool!==base.pool||state.base?.id!==base.id;
-      if(changed){state.item=null;state.raw='';state.goals=[];state.spent=0;state.bestAsked=false;}
+      if(changed){
+        if(state.base){state.basePrice=null;state.finPrice=null;}
+        state.item=null;state.raw='';state.goals=[];state.goalModIds={};state.spent=0;state.bestAsked=false;state.pendingLord=null;state.pendingUpgrade=null;state.shortList=null;
+      }
       state.base=base;
       state.level=level||base.itemLevel;
       state.stats=await catalog({mode:'goals',baseId:base.id});
@@ -227,13 +230,13 @@ function readCraftClipboardOnce(readClipboard) {
     }
     async function refreshPrices(){
       if(!state.active||typeof getCraftPriceSnapshot!=='function'){notify(WORDS.OFFLINE);return;}
-      const tag=state.revision,league=sourceKey();
+      const tag=++state.priceRevision,league=sourceKey();
       const reply=await Promise.resolve(getCraftPriceSnapshot({league,manualAction:true})).catch(()=>null);
-      if(tag!==state.revision||league!==sourceKey()||!state.active)return;
+      if(tag!==state.priceRevision||league!==sourceKey()||!state.active)return;
       const result=acceptSnapshot(reply);
       if(!result){notify(WORDS[reply?.code]||WORDS.OFFLINE);return;}
       if(state.market&&state.market.hour>=result.hour){notify('Those are the latest saved prices.');return;}
-      state.market=result;
+      state.market=result;state.shortList=null;
       put(SNAPSHOT,{hour:result.hour,league:result.league,source:result.source,quotes:result.quotes,
         patchChanged:result.patchChanged,gold:result.gold});
       priceStatus();
@@ -256,6 +259,7 @@ function readCraftClipboardOnce(readClipboard) {
       if(existing<0&&(side>=lim||state.goals.length>=6)){notify('There is no free '+g.side+' slot. Remove a goal to make room.');render(false);return;}
       expirePlan();
       if(existing<0)state.goals.push(g);else state.goals.splice(existing,1,g);
+      if(row?.id)state.goalModIds={...state.goalModIds,[goalId(g)]:{id:row.id,label:row.text||f.label,group:f.id}};
       state.suggestedLevel=null;
       saveProject();render(false);
     }
@@ -347,6 +351,8 @@ function readCraftClipboardOnce(readClipboard) {
         state.stepAwaiting=false;state.step=reply.step;state.risk=null;state.ranking=null;
         if(reply.step.click?.lord)state.pendingLord={side:reply.step.click.side,lord:reply.step.click.lord};
         else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
+        if(reply.upgradeHint)state.pendingUpgrade=reply.upgradeHint;
+        else if(!state.item?.observed?.some(x=>x.mark==='upgrading')&&!/^Sanguar (?:Resin|Thread|Oil)$/i.test(reply.step.click?.use||''))state.pendingUpgrade=null;
         const overall={kind:'overall',title:'Best overall value',step:state.step,risk:null};
         state.plans=[overall];state.choice=overall;
         saveProject();show('step');
@@ -367,17 +373,26 @@ function readCraftClipboardOnce(readClipboard) {
         state.base?.id===item.baseId&&state.level===item.itemLevel;
       const hasPlan=Boolean(state.step||state.stepAwaiting);
       const consumed=state.step?.click?.cost;
+      const prevItem=state.item;
       if(!same){
+        const hadBase=Boolean(state.base);
         await cancel();
         if(!state.active||epoch!==state.pasteRev)return;
         state.base={id:item.baseId,pool:item.pool,name:item.name,itemClass:item.itemClass,
           itemLevel:item.itemLevel,limits:item.limits};
-        state.itemClass=item.itemClass;state.level=item.itemLevel;state.spent=0;state.bestAsked=false;state.goals=[];state.pendingLord=null;
+        state.itemClass=item.itemClass;state.level=item.itemLevel;state.spent=0;state.bestAsked=false;state.goals=[];state.goalModIds={};state.pendingLord=null;state.pendingUpgrade=null;state.shortList=null;
+        if(hadBase){state.basePrice=null;state.finPrice=null;}
       } else if(hadReset&&item.rarity==='Normal'&&!item.observed.length&&number(state.basePrice)) {
-        state.spent+=state.basePrice;state.pendingLord=null;
+        state.spent+=state.basePrice;state.pendingLord=null;state.pendingUpgrade=null;
+      }
+      if(same&&item.observed?.some(x=>x.mark==='upgrading')&&!state.pendingUpgrade&&prevItem?.observed?.length) {
+        const curIds=new Set(item.observed.filter(x=>x.id).map(x=>x.id));
+        const gone=prevItem.observed.filter(x=>x.id&&!x.locked&&!x.mark&&!curIds.has(x.id));
+        if(gone.length===1)state.pendingUpgrade={side:gone[0].side,id:gone[0].id};
       }
       state.item=item;state.raw=raw;
       if(!item.observed.some(x=>x.hidden)&&!state.step?.click?.lord)state.pendingLord=null;
+      if(!item.observed.some(x=>x.mark==='upgrading')&&!/^Sanguar (?:Resin|Thread|Oil)$/i.test(state.step?.click?.use||''))state.pendingUpgrade=null;
       if(item.observed.some(x=>x.locked)&&!diff.message)notify(WORDS.LOCKED_STAT);
       else if(diff.message)notify(diff.message);
       if(same&&hasPlan&&diff.kind!=='unexpected'){
@@ -414,21 +429,28 @@ function readCraftClipboardOnce(readClipboard) {
       return {pool:state.base?.pool,baseId:state.base?.id,itemLevel:state.level,goals:state.goals,
         rawText:state.raw||undefined,basePrice:state.basePrice,finishedPrice:state.finPrice,budget:remainingBudget,
         ...(state.pendingLord&&state.item?.observed?.some(x=>x.hidden)?{lordHint:state.pendingLord}:{}),
+        ...(state.pendingUpgrade&&state.item?.observed?.some(x=>x.mark==='upgrading')?{upgradeHint:state.pendingUpgrade}:{}),
         bans:[...bans],prices,priceHour:market?.hour??null,manualAction:true};
     }
     function acceptProgress(result){
       if(!state.pending||result?.clientRequestId!==state.pending)return;
       state.busy=result.refining===true;
       state.receipt=result;
-      if(result.step){
-        state.step=result.step;
-        if(result.step.click?.lord)state.pendingLord={side:result.step.click.side,lord:result.step.click.lord};
-        else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
-      }
-      if(result.risk)state.risk=result.risk;
-      if(state.step){
-        const old=state.plans.filter(r=>r.kind!=='overall');
-        state.plans=[{kind:'overall',title:'Best overall value',step:state.step,risk:state.risk},...old];
+      if(result.ok===false&&result.refining!==true&&!result.step){
+        state.step=null;state.risk=null;state.plans=[];state.ranking=null;
+      } else {
+        if(result.step){
+          state.step=result.step;
+          if(result.step.click?.lord)state.pendingLord={side:result.step.click.side,lord:result.step.click.lord};
+          else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
+          if(result.upgradeHint)state.pendingUpgrade=result.upgradeHint;
+          else if(!state.item?.observed?.some(x=>x.mark==='upgrading')&&!/^Sanguar (?:Resin|Thread|Oil)$/i.test(result.step.click?.use||''))state.pendingUpgrade=null;
+        }
+        if(result.risk)state.risk=result.risk;
+        if(state.step){
+          const old=state.plans.filter(r=>r.kind!=='overall');
+          state.plans=[{kind:'overall',title:'Best overall value',step:state.step,risk:state.risk},...old];
+        }
       }
       notify(result.refining?WORDS.WORKING:!result.ok?WORDS[result.code]||WORDS.UNAVAILABLE:
         state.risk&&number(state.risk.insideBudgetPct)&&state.risk.insideBudgetPct<25?WORDS.BUDGET_SMALL:'');
@@ -443,7 +465,7 @@ function readCraftClipboardOnce(readClipboard) {
       if(!craftApi?.planV2){notify(WORDS.UNAVAILABLE);return;}
       const id='craft-'+(++gen);
       state.revision++;
-      state.pending=id;state.busy=true;state.step=null;state.risk=null;state.plans=[];state.ranking=null;
+      state.pending=id;state.busy=true;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.shortList=null;
       saveProject();notify(WORDS.WORKING);
       if(!refresh)show('plans');else render(false);
       const result=await craftApi.planV2({...draft,clientRequestId:id});
@@ -533,7 +555,7 @@ function readCraftClipboardOnce(readClipboard) {
         :kind==='defence'
         ?[['energy shield',/EnergyShield/],['armour',/PhysicalDamageReductionRating|Armour/],['evasion',/Evasion/]]
         :[['maximum life',/^IncreasedLife$/],['movement speed',/^MovementVelocity$/],['fire resistance',/^(?:Fire|Cold|Lightning)Resistance$/]];
-      const added=[];
+      const added=[], presetIds={};
       for(const [query,prefer] of specs){
         const result=await catalog({mode:'goals',baseId:state.base.id,query});
         const ordinary=list(result.rows).filter(x=>(!x.source||x.source==='roll')&&!/enemy|low life|on kill|per enemy|minion|companion|totem|offering|penetration/i.test(x.label||''));
@@ -542,10 +564,12 @@ function readCraftClipboardOnce(readClipboard) {
         if(!f||!r||added.some(g=>g.side===f.side&&g.families.includes(f.id)))continue;
         const max=list(state.item?.limits||state.base.limits)[f.side==='suffix'?1:0]??3;
         if(added.filter(g=>g.side===f.side).length>=max)continue;
-        added.push({side:f.side,families:[f.id],minLevel:r.level,label:f.label,count:1,display:r.text});
+        const g={side:f.side,families:[f.id],minLevel:r.level,label:f.label,count:1,display:r.text};
+        added.push(g);
+        if(r.id)presetIds[goalId(g)]={id:r.id,label:r.text||f.label,group:f.id};
       }
       if(!added.length){notify('No known stats for that role on this base. Add a stat below.');return;}
-      expirePlan();state.goals=added;saveProject();render(false);
+      expirePlan();state.goals=added;state.goalModIds={...state.goalModIds,...presetIds};saveProject();render(false);
     }
     function goalScreen(){
       const selected=state.goals.map(g=>el('li',g.label+' - '+(g.display||'Your chosen range'),{},[button("Don't need",()=>removeGoal(g))]));
@@ -605,10 +629,10 @@ function readCraftClipboardOnce(readClipboard) {
           button((state.bans.has(name)?'Allow ':'Leave out ')+name,()=>{expirePlan();
             if(state.bans.has(name))state.bans.delete(name);else state.bans.add(name);saveProject();render(false);}),
           Object.hasOwn(quotes,name)?button('What would that cost?',async()=>{
-            if(!state.pending||!state.step){notify('Find a plan first, then check what leaving this out would cost.');return;}
-            const id=state.pending;
+            if(!state.step||state.busy){notify('Find a plan first, then check what leaving this out would cost.');return;}
+            const rev=state.revision;
             const r=await craftApi.variantV2?.({kind:'ban',material:name,manualAction:true});
-            if(id===state.pending)notify(r?.ok&&number(r.result?.extra)?'About '+cost(r.result.extra)+' more without it.':WORDS[r?.code]||WORDS.UNAVAILABLE);
+            if(rev===state.revision)notify(r?.ok&&number(r.result?.extra)?'About '+cost(r.result.extra)+' more without it.':WORDS[r?.code]||WORDS.UNAVAILABLE);
           }):null,
         ))]);
       return [header('What can you spend?',()=>show('goals')),
@@ -628,7 +652,7 @@ function readCraftClipboardOnce(readClipboard) {
 
     const riskLines = (r, step=state.step) => {
       if(!r)return [];
-      const noPct=step?.chance?.equalNoPercent===true||list(step?.flags).includes('U14');
+      const noPct=step?.chance?.equalNoPercent===true||list(step?.flags).includes('U14')||r.usesUnverifiedOdds===true;
       return [
         number(r.middle_half?.[0])&&number(r.middle_half?.[1])?
           note('Usually '+fmt(r.middle_half[0])+' to '+fmt(r.middle_half[1])+' Ex.'):null,
@@ -659,6 +683,10 @@ function readCraftClipboardOnce(readClipboard) {
     }
     function detailPanel(p){
       const candidates=list(state.item?.observed).filter(r=>r.id&&!r.hidden&&!r.mark);
+      for(const g of state.goals){
+        const saved=state.goalModIds?.[goalId(g)];
+        if(saved?.id)candidates.push(saved);
+      }
       for(const family of list(state.stats?.rows)){
         const g=state.goals.find(x=>x.side===family.side&&x.families.includes(family.id));
         if(!g)continue;
@@ -866,7 +894,7 @@ function readCraftClipboardOnce(readClipboard) {
       $('craft-v2-reset')?.addEventListener('click',async()=>{
         state.pasteRev++;await cancel();state.base=null;state.item=null;state.raw='';state.goals=[];state.pending=null;
         state.budget=null;state.basePrice=null;state.finPrice=null;state.prices={};state.bans=new Set();state.presets={};state.spent=0;
-        state.shortList=null;state.pendingLord=null;
+        state.shortList=null;state.pendingLord=null;state.pendingUpgrade=null;state.goalModIds={};state.priceRevision++;
         state.bestAsked=false;state.choice=null;state.confirming=null;state.editor=false;notify('');show('start');
       });
       $('craft-v2-price-status')?.addEventListener('click',()=>refreshPrices().catch(()=>notify(WORDS.OFFLINE)));

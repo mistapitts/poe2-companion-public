@@ -541,3 +541,93 @@ test('RC6 P1 regressions: A->B->A step loop, Sanguar ilvl<=35 cap & Upgrading Fo
   const {marketGuards}=require('../overlay/craft/craft-variants');
   assert.deepEqual(marketGuards({'Exalted Orb':{p90:50}},{'Exalted Orb':{buy:1,units:10}}),[]);
 });
+
+test('RC7 P1/P2 regressions: ilvl<=35 full-price Sanguar across classes, multi-step fracture continuity, A->B->A upgrade restore, truncated MC interval bounds, U14 multi-step suppression', async t=>{
+  const host=new CraftOptimizerHost();
+  t.after(()=>host.cancel());host.setSafeZone(true);
+  const runFull=(req)=>new Promise((resolve,reject)=>{
+    let done=false;
+    host.onProgress=ev=>{ if(ev.stage==='result'&&!done){ done=true; resolve(ev); } };
+    host.plan(req).then(first=>{ if(!first.ok&&!first.refining&&!done){ done=true; resolve(first); } }).catch(reject);
+  });
+
+  // 1. Low-level items (ilvl 12, 20, 28, 30, 34, 35) with FULL price list including all 3 Sanguar materials solve cleanly!
+  const fullPrices={'Orb of Transmutation':.2,'Orb of Augmentation':.3,'Regal Orb':1,'Exalted Orb':1,'Orb of Alchemy':1.2,
+    'Chaos Orb':2,'Orb of Annulment':3,'Sanguar Oil':2,'Sanguar Resin':2,'Sanguar Thread':2};
+  for (const [baseName, ilvl, side, family] of [
+    ['Ruby Ring', 12, 'suffix', 'FireResistance'],
+    ['Ruby Ring', 30, 'suffix', 'FireResistance'],
+    ['Ruby Ring', 35, 'prefix', 'IncreasedLife'],
+    ['Crimson Amulet', 35, 'prefix', 'IncreasedLife'],
+    ['Golden Greaves', 28, 'prefix', 'MovementVelocity'],
+    ['Golden Plate', 35, 'prefix', 'IncreasedLife'],
+    ['Crude Bow', 34, 'prefix', 'LocalPhysicalDamagePercent'],
+    ['Wooden Club', 28, 'prefix', 'LocalPhysicalDamagePercent'],
+    ['Bone Wand', 35, 'prefix', 'WandMoreSpellDamage'],
+    ['Rawhide Belt', 20, 'prefix', 'IncreasedLife'],
+  ]) {
+    const [bId, b]=lookup(baseName);
+    const mod=pack.pools[b.pool].map(id=>pack.mods[id]).find(m=>m.family===family&&m.side===side&&m.level<=ilvl);
+    assert.ok(mod, `${baseName} ilvl ${ilvl} missing ${family}`);
+    const sol=solveCraft({baseId:bId,pool:b.pool,itemLevel:ilvl,goals:[{side,families:[family],minLevel:mod.level}],
+      basePrice:10,prices:fullPrices,manualAction:true});
+    assert.ok(stepCard(sol).click.use, `${baseName} ilvl ${ilvl} must solve cleanly with Sanguar priced`);
+  }
+
+  // 2. Full-price Magic Ruby Ring ilvl 12 -> Sanguar Oil (2 Ex) -> bench -> fractured Fire Res -> Aug Life -> Finished + A->B->A!
+  const [ringId,rb]=lookup('Ruby Ring');
+  const lowFireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level===1);
+  const t2FireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level===12);
+  const life1Id=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedLife'&&pack.mods[id].level===1);
+  const lfm=pack.mods[lowFireId], t2m=pack.mods[t2FireId], lm=pack.mods[life1Id];
+  const ring12Fire=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "${lfm.name}" (Modifier Level: ${lfm.level}) }\n${lfm.lines[0].replace(/\(\d+-\d+\)/,String(lfm.rolls[0][0]))}`;
+  const upFull=await runFull({baseId:ringId,pool:rb.pool,itemLevel:12,rawText:ring12Fire,
+    goals:[{side:'suffix',families:['FireResistance'],minLevel:12},{side:'prefix',families:['IncreasedLife'],minLevel:1}],
+    basePrice:10,prices:fullPrices,manualAction:true});
+  assert.equal(upFull.ok,true,JSON.stringify(upFull));
+  assert.equal(upFull.step.click.use,'Sanguar Oil');
+  assert.deepEqual(upFull.upgradeHint,{side:'suffix',id:lowFireId});
+  const coldId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='ColdResistance'&&pack.mods[id].level===1);
+  const cm=pack.mods[coldId];
+  const ring12Cold=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "${cm.name}" (Modifier Level: ${cm.level}) }\n${cm.lines[0].replace(/\(\d+-\d+\)/,String(cm.rolls[0][0]))}`;
+  const stepB=await host.step({rawText:ring12Cold});
+  assert.equal(stepB.ok,true);
+  const stepA2=await host.step({rawText:ring12Fire});
+  assert.equal(stepA2.ok,true);assert.equal(stepA2.step.click.use,'Sanguar Oil');
+  const marked12=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "" (Tier: 1) }\nUpgrading Forgemark`;
+  const stepMark=await host.step({rawText:marked12});
+  assert.equal(stepMark.ok,true,JSON.stringify(stepMark));
+  assert.equal(stepMark.step.click.use,'Finish the marked modifier');
+  assert.deepEqual(stepMark.upgradeHint,{side:'suffix',id:lowFireId});
+  const fracFire12=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "${t2m.name}" (Modifier Level: ${t2m.level}) }\n${t2m.lines[0].replace(/\(\d+-\d+\)/,String(t2m.rolls[0][0]))} (fractured)`;
+  const stepFrac=await host.step({rawText:fracFire12});
+  assert.equal(stepFrac.ok,true,JSON.stringify(stepFrac));
+  assert.equal(stepFrac.step.click.use,'Orb of Augmentation');
+  const doneRing12=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Prefix Modifier "${lm.name}" (Modifier Level: ${lm.level}) }\n${lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0]))}\n{ Suffix Modifier "${t2m.name}" (Modifier Level: ${t2m.level}) }\n${t2m.lines[0].replace(/\(\d+-\d+\)/,String(t2m.rolls[0][0]))} (fractured)`;
+  const stepDone=await host.step({rawText:doneRing12});
+  assert.equal(stepDone.ok,true,JSON.stringify(stepDone));
+  assert.equal(stepDone.step.click.use,'Finished');
+
+  // 3. Truncated MC never understates p90 or bypasses marketGuards
+  const truncSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:82,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46},{side:'suffix',families:['FireResistance'],minLevel:24}],
+    basePrice:10,prices:{'Orb of Transmutation':.2,'Orb of Augmentation':1},manualAction:true});
+  const truncMc=sampleRisk(truncSol,{trials:400,maxClicks:800});
+  assert.ok(truncMc.truncatedTrials>0);
+  assert.equal(truncMc.materialCounts['Orb of Augmentation'].p90,null);
+  assert.equal(truncMc.materialCounts['Orb of Augmentation'].incomplete,true);
+  const {marketGuards}=require('../overlay/craft/craft-variants');
+  const guards=marketGuards(truncMc.materialCounts,{'Orb of Augmentation':{buy:1,units:1500}});
+  assert.equal(guards[0]?.batch,true);
+
+  // 4. Multi-step Bloodvial plan starting from Normal base suppresses insideBudgetPct (U14)
+  const bfMod=pack.mods.ConquerorsMarakethRingBreakArmourOnStun1;
+  if (bfMod) {
+    const bfSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:82,
+      goals:[{side:bfMod.side,families:[bfMod.family],modIds:['ConquerorsMarakethRingBreakArmourOnStun1'],minLevel:1}],
+      basePrice:2,budget:20,prices:{'Orb of Transmutation':.2,'Bloodvial of Rithva':5},manualAction:true});
+    const bfRisk=sampleRisk(bfSol,{trials:200});
+    assert.equal(bfRisk.usesUnverifiedOdds,true);
+    assert.equal(bfRisk.insideBudgetPct,null);
+  }
+});

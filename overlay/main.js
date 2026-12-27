@@ -657,16 +657,17 @@ async function captureItemFromCursor(mode = 'price', expectedIdentity = null, tr
   const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
   if (!identity) return { text: '', status: 'not-focused' };
   const res = await winInput.copyHoveredItem(mode, identity, triggerKey);
+  const clipboardRestoreFailed = Boolean(res?.clipboardRestoreFailed);
   const normalized = normalizeRawPoeItemText(res?.ok ? res.text : '');
   if (normalized && isLikelyPoeItem(normalized)) {
     isGameInAnotherLanguage = false;
-    return { text: normalized, status: 'ok' };
+    return { text: normalized, status: clipboardRestoreFailed ? 'copied-clipboard-restore-failed' : 'ok', ...(clipboardRestoreFailed ? { clipboardRestoreFailed: true } : {}) };
   }
   if (res?.ok && looksLikeNonEnglishItem(res.text)) {
     isGameInAnotherLanguage = true;
-    return { text: '', status: 'non-english-client' };
+    return { text: '', status: 'non-english-client', ...(clipboardRestoreFailed ? { clipboardRestoreFailed: true } : {}) };
   }
-  return { text: '', status: res?.status || 'empty' };
+  return { text: '', status: res?.status || 'empty', ...(clipboardRestoreFailed ? { clipboardRestoreFailed: true } : {}) };
 }
 
 async function captureGameFrame(expectedIdentity = null) {

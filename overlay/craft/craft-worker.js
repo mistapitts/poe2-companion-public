@@ -16,7 +16,8 @@ function errorReceipt(error) {
 function startWorker(port,meta) {
   const signal=new Int32Array(meta.signal);
   const weights=createCraftWeights({userData:meta.userData});
-  let active=null, request=null, fastPrevious=null, recentCounts=null, pendingLord=null, pendingUpgrade=null, lastItem=null;
+  let active=null, request=null, fastPrevious=null, recentCounts=null, pendingLord=null, pendingUpgrade=null, lastItem=null, initialItem=null, initialLord=null, initialUpgrade=null;
+  const upgradeHintOf=()=>pendingUpgrade?{side:pendingUpgrade.side,id:pendingUpgrade.id}:null;
   const emit=(id,event,body)=>port.postMessage({id,event,...body});
   function checkpoint(refining){
     const t=performance.now();
@@ -67,6 +68,7 @@ function startWorker(port,meta) {
     const effectiveItem = applyPendingHints(request.item);
     const effective={...request,item:effectiveItem,prices:effectivePrices};
     lastItem = effectiveItem;
+    initialItem = effectiveItem;
     const preserveHints = (card, itemObj) => {
       if (card?.click?.lord) {
         pendingLord = { baseId: request.baseId, itemLevel: request.itemLevel, side: card.click.side, lord: card.click.lord };
@@ -88,6 +90,8 @@ function startWorker(port,meta) {
       } else if (!itemObj?.mods?.some(m => m.mark === 'upgrading')) {
         pendingUpgrade = null;
       }
+      initialLord = pendingLord;
+      initialUpgrade = pendingUpgrade;
     };
     let fast;
     const hasHiddenOrMark=Boolean(effective.item?.mods?.some(m=>m.unrevealed||m.mark));
@@ -102,7 +106,8 @@ function startWorker(port,meta) {
       active=fast;
       const firstCard=stepCard(fast);
       preserveHints(firstCard, effectiveItem);
-      emit(id,'first',{ok:true,refining:true,message:'Still working out the best price', step:firstCard});
+      emit(id,'first',{ok:true,refining:true,message:'Still working out the best price', step:firstCard,
+        ...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})});
     }catch(error){
       if (!['OVER_BUDGET','UNREACHABLE','NO_CONVERGENCE'].includes(error.code))throw error;
       emit(id,'progress',{ok:false,refining:true,code:error.code,message:'Still working out the best price'});
@@ -112,7 +117,8 @@ function startWorker(port,meta) {
     }catch(error){
       if(error.code==='STEP_INTERRUPT'&&fast){
         Atomics.store(signal,STEP_REQ,0);
-        emit(id,'result',{ok:true,refining:false,partial:true,step:stepCard(fast)});
+        emit(id,'result',{ok:true,refining:false,partial:true,step:stepCard(fast),
+          ...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})});
         return;
       }
       throw error;
@@ -123,17 +129,19 @@ function startWorker(port,meta) {
       active=refined;
       const refCard=stepCard(refined);
       preserveHints(refCard, effectiveItem);
-      emit(id,'refined',{ok:true,refining:true,step:refCard,stats:refined.stats});
+      emit(id,'refined',{ok:true,refining:true,step:refCard,stats:refined.stats,
+        ...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})});
     }catch(error){
       if(error.code==='STEP_INTERRUPT'&&fast){
         Atomics.store(signal,STEP_REQ,0);
-        emit(id,'result',{ok:true,refining:false,partial:true,step:stepCard(fast)});
+        emit(id,'result',{ok:true,refining:false,partial:true,step:stepCard(fast),
+          ...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})});
         return;
       }
       if(!fast) throw error;
       if(error.code==='CANCELLED')throw error;
       const receipt=errorReceipt(error);
-      emit(id,'result',{...receipt,refining:false,partial:true,step:stepCard(fast)});
+      emit(id,'result',{...receipt,refining:false,partial:false});
       return;
     }
     try {
@@ -159,7 +167,7 @@ function startWorker(port,meta) {
       const card=stepCard(active);
       preserveHints(card, effectiveItem);
       emit(id,'result',{ok:true,refining:false,step:card,risk:card.budgetWarning?null:saved,marketNotes:notes,
-        stats:options.tick.stats(),partial:false});
+        stats:options.tick.stats(),partial:false,...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})});
     }catch(error){
       if(error.code==='STEP_INTERRUPT'){
         Atomics.store(signal,STEP_REQ,0);
@@ -208,7 +216,13 @@ function startWorker(port,meta) {
           } else if(!stepItem?.mods?.some(m=>m.mark==='upgrading')) {
             pendingUpgrade=null;
           }
-          emit(msg.id,'reply',{ok:true,step:nextCard}); break;
+          emit(msg.id,'reply',{ok:true,step:nextCard,...(upgradeHintOf()?{upgradeHint:upgradeHintOf()}:{})}); break;
+        }
+        case 'resetStep': {
+          lastItem=initialItem;
+          pendingLord=initialLord;
+          pendingUpgrade=initialUpgrade;
+          break;
         }
         case 'variant': {
           if(!active||!request)fail('REPLAN_REQUIRED','Make a new plan before comparing alternatives.');

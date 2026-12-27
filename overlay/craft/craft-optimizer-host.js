@@ -93,7 +93,7 @@ class CraftOptimizerHost {
     if(this.waiters.size>=4)return Promise.resolve({ok:false,code:'BUSY',error:'Wait for the current craft check.'});
     const id=String(++this.seq);
     return new Promise(resolve=>{
-      this.waiters.set(id,{resolve,type});
+      this.waiters.set(id,{resolve,type,item:body.item||null});
       try{this.worker.postMessage({type,id,...body});}
       catch{this.waiters.delete(id);resolve(canceled());}
     });
@@ -102,12 +102,12 @@ class CraftOptimizerHost {
     let request;
     try{request=normalizePlan(input,this.pack());}
     catch(error){await this.cancel();throw error;}
-    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r7',pack:this.pack().client,
+    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r8',pack:this.pack().client,
       weights:this.readWeightDoc()});
     if(this.worker&&this.completed&&this.waiters.size===0&&this.job?.request.planShape===request.planShape&&
         request.priceHour!==null&&request.priceHour>this.job.request.priceHour){
       this.job={request,cacheKey};
-      this.ready=null;this.lastStep=null;this.completed=false;this.active=false;
+      this.ready=null;this.lastStep=null;this.lastItem=request.item||null;this.readyUpgradeHint=null;this.completed=false;this.active=false;
       return this.call('plan',{request});
     }
     const stop=this.cancel(), token=this.generation;
@@ -123,7 +123,7 @@ class CraftOptimizerHost {
     const worker=new this.workerImpl(path.join(__dirname,'craft-worker.js'),{workerData:{
       signal:mem,userData:this.profile,slim:this.getSlim()===true,
     },resourceLimits:{ maxOldGenerationSizeMb:64,maxYoungGenerationSizeMb:8,stackSizeMb:3 }});
-    this.worker=worker;this.job={request,cacheKey};
+    this.worker=worker;this.job={request,cacheKey};this.lastItem=request.item||null;this.readyUpgradeHint=null;
     const breakWorker=()=>{
       if(this.worker!==worker)return;
       this.worker=null;this.signal=null;this.active=false;this.completed=false;
@@ -135,7 +135,12 @@ class CraftOptimizerHost {
       if(this.worker!==worker||token!==this.generation||!msg||typeof msg.id!=='string')return;
       const {id,event,...result}=msg;
       if(event==='first'||event==='refined'||event==='result'){
-        if(result.step){ this.ready=result.step; this.lastStep=result.step; }
+        if(result.step){
+          this.ready=result.step;this.lastStep=result.step;this.lastItem=this.job?.request?.item||null;
+          this.readyUpgradeHint=result.upgradeHint||null;
+        } else if(event==='result'&&result.ok===false){
+          this.ready=null;this.lastStep=null;this.readyUpgradeHint=null;
+        }
         if(result.step&&result.ok)this.active=true;
         this.onProgress({...result,stage:event});
         if(event==='result')this.completed=true;
@@ -146,7 +151,10 @@ class CraftOptimizerHost {
       if(event==='progress'){this.onProgress({...result,stage:event});}
       const waiter=this.waiters.get(id);
       if(waiter&&(event==='first'||event==='progress'||event==='result'||event==='reply')){
-        if(event==='reply'&&waiter.type==='step'&&result.ok&&result.step) this.lastStep=result.step;
+        if(event==='reply'&&waiter.type==='step'&&result.ok&&result.step){
+          this.lastStep=result.step;
+          if(waiter.item)this.lastItem=waiter.item;
+        }
         this.waiters.delete(id);waiter.resolve(result);
       }
     });
@@ -154,7 +162,7 @@ class CraftOptimizerHost {
   }
   async step(input){
     if(!this.job) return {ok:false,code:'REPLAN_REQUIRED',error:'Make a new plan for this item.'};
-    if(!input?.rawText && this.ready)return {ok:true,step:this.ready};
+    if(!input?.rawText && this.ready)return {ok:true,step:this.ready,...(this.readyUpgradeHint?{upgradeHint:this.readyUpgradeHint}:{})};
     let item;
     try{
       item=pastedItem(input?.rawText,this.job.request.baseId,this.job.request.pool,this.pack());
@@ -162,8 +170,13 @@ class CraftOptimizerHost {
       await this.cancel();
       throw error;
     }
-    if(hash(item)===hash(this.job.request.item)&&this.ready)return {ok:true,step:this.ready};
-    const prior=this.job.request.item;
+    if(hash(item)===hash(this.job.request.item)&&this.ready){
+      this.lastStep=this.ready;
+      this.lastItem=this.job.request.item;
+      try{this.worker?.postMessage({type:'resetStep',id:'0'});}catch{}
+      return {ok:true,step:this.ready,...(this.readyUpgradeHint?{upgradeHint:this.readyUpgradeHint}:{})};
+    }
+    const prior=this.lastItem||this.job.request.item;
     const locksOf=x=>(x?.mods||[]).filter(m=>m.fractured).map(m=>m.id);
     const priorLocks=locksOf(prior), nextLocks=new Set(locksOf(item));
     const lostExistingLock=prior&&priorLocks.some(id=>!nextLocks.has(id));

@@ -859,15 +859,39 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const res = await this._send('COPY_ITEM', arg, 2200);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
     const val = String(res.value || '');
-    if (val.startsWith('ITEM:')) {
+    if (val.startsWith('ITEM:') || val.startsWith('ITEM_RESTORE_FAILED:')) {
+      const restoreFailed = val.startsWith('ITEM_RESTORE_FAILED:');
+      const b64 = val.slice(restoreFailed ? 'ITEM_RESTORE_FAILED:'.length : 'ITEM:'.length);
       try {
-        const text = Buffer.from(val.slice(5), 'base64').toString('utf8');
-        return { ok: Boolean(text), status: text ? 'copied' : 'empty', text };
+        const text = Buffer.from(b64, 'base64').toString('utf8');
+        return {
+          ok: Boolean(text),
+          status: text ? (restoreFailed ? 'copied-clipboard-restore-failed' : 'copied') : 'empty',
+          text,
+          ...(restoreFailed ? { clipboardRestoreFailed: true } : {}),
+        };
       } catch {
         return { ok: false, status: 'decode-error', text: '' };
       }
     }
-    return { ok: false, status: val.toLowerCase() || 'empty', text: '' };
+    const rawStatus = val.toLowerCase();
+    const status = rawStatus === 'clipboard_preserve_unsafe'
+      ? 'clipboard-preserve-unsafe'
+      : rawStatus === 'clipboard_changed'
+        ? 'clipboard-changed'
+        : rawStatus === 'clipboard_busy'
+          ? 'clipboard-busy'
+          : rawStatus === 'clipboard_restore_failed'
+            ? 'clipboard-restore-failed'
+            : rawStatus === 'clipboard_recovery_pending'
+              ? 'clipboard-recovery-pending'
+              : (rawStatus || 'empty');
+    return {
+      ok: false,
+      status,
+      text: '',
+      ...(status === 'clipboard-restore-failed' ? { clipboardRestoreFailed: true } : {}),
+    };
   }
 
   async sendCopy() {
