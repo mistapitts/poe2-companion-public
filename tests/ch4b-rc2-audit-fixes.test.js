@@ -804,6 +804,84 @@ test('RC8 network latency never expires local published rate-limit reservations 
   assert.equal(settled.filter((v) => v === 429).length, 1);
 });
 
+test('RC9 delayed response uses sentAt for external-hit subtraction and ignores gateway 502 without rate-limit headers', async (t) => {
+  let now = 10_000_000;
+  let onFetch;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', (...args) => onFetch(...args));
+
+  // Case 1: Delayed response (0s arrival -> 1s reply) + external hit at 59s + 2nd search at 60.25s -> 61.02s burst admits at most 3 (total 5 <= 5).
+  {
+    const client = new Poe2TradeClient(folder());
+    const burstGate = deferred();
+    let hits = 0;
+    onFetch = async () => {
+      const id = ++hits;
+      const makeResp = (curHits) => Response.json({ id: 'rc9-del-' + id, total: 0, result: [] }, {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '8:60:60',
+          'x-rate-limit-ip-state': `${curHits}:60:0`,
+        },
+      });
+      if (id === 1) { now += 1_000; return makeResp(1); } // Reached server at 0s, reply arrives at 1.0s
+      if (id === 2) return makeResp(2); // 60.25s: 0s hit expired on server; 59s external + this hit = 2
+      await burstGate.promise;
+      return makeResp(5);
+    };
+    const url = `${TRADE}/search/poe2/Standard`;
+    await client._fetchJson(url, { method: 'POST', body: '{}' }); // sentAt=0s, ts=1.0s
+    now = 10_000_000 + 60_250;
+    await client._fetchJson(url, { method: 'POST', body: '{}' }); // server reports 2 -> externalAt=[60.25s]
+    now = 10_000_000 + 61_020;
+    const burst = [1, 2, 3, 4, 5].map(() =>
+      client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+    await new Promise((r) => setImmediate(r));
+    burstGate.set();
+    const settled = await Promise.all(burst);
+    assert.equal(settled.filter((v) => v === 'ok').length, 3, 'at most 3 admitted -> 5 trailing hits <= 5 ceiling (never 6)');
+    assert.equal(settled.filter((v) => v === 429).length, 2);
+  }
+
+  // Case 2: Gateway 502 without rate-limit headers never masks shared-IP external traffic.
+  {
+    now = 11_000_000;
+    const client = new Poe2TradeClient(folder());
+    const burstGate = deferred();
+    let hits = 0;
+    onFetch = async () => {
+      const id = ++hits;
+      if (id === 1) return new Response('Bad Gateway', { status: 502 });
+      const makeResp = (curHits) => Response.json({ id: 'rc9-502-' + id, total: 0, result: [] }, {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': '8:60:60',
+          'x-rate-limit-ip-state': `${curHits}:60:0`,
+        },
+      });
+      if (id === 2) return makeResp(3); // 59.8s: 2 external + this hit
+      await burstGate.promise;
+      return makeResp(5);
+    };
+    const url = `${TRADE}/search/poe2/Standard`;
+    await assert.rejects(() => client._fetchJson(url, { method: 'POST', body: '{}' }));
+    now += 59_800;
+    await client._fetchJson(url, { method: 'POST', body: '{}' });
+    now += 250; // 502 expired; 2 external + 1 local = 3 live -> at most 2 more fit
+    const burst = [1, 2, 3, 4].map(() =>
+      client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+    await new Promise((r) => setImmediate(r));
+    burstGate.set();
+    const settled = await Promise.all(burst);
+    assert.equal(settled.filter((v) => v === 'ok').length, 2, 'gateway 502 never concealed external hits -> total 5 <= 5');
+    assert.equal(settled.filter((v) => v === 429).length, 2);
+  }
+});
+
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
   const { openHero } = require('./helpers/renderer-page');
   const seenUrls = [];

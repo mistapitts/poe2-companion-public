@@ -608,19 +608,19 @@ class Poe2TradeClient {
     this.policyPacing.set(policy, Math.max(this.policyPacing.get(policy) || 0, until));
   }
 
-  _updateRateLimitsFromHeaders(headers, kind) {
-    if (!headers || typeof headers.get !== 'function') return;
+  _updateRateLimitsFromHeaders(headers, kind, release = null) {
+    if (!headers || typeof headers.get !== 'function') {
+      release?.confirm(Date.now(), false);
+      return;
+    }
     const ruleNames = new Set([
       'ip',
       'account',
       ...String(headers.get('x-rate-limit-rules') || '').toLowerCase().split(',').map((name) => name.trim()).filter((name) => /^[a-z0-9-]+$/.test(name)),
     ]);
     const policy = headers.get('x-rate-limit-policy') || this.policyNames[kind] || kind;
-    if (kind) this.policyNames[kind] = policy;
     const now = Date.now();
-    const windows = this.policyWindows.get(policy) || new Map();
-    const reported = new Set();
-    let nextWaitMs = 0;
+    const parsedStates = [];
     for (const ruleName of ruleNames) {
       const limitHdr = headers.get(`x-rate-limit-${ruleName}`);
       const stateHdr = headers.get(`x-rate-limit-${ruleName}-state`);
@@ -629,46 +629,61 @@ class Poe2TradeClient {
       const states = String(stateHdr).split(',').map((s) => s.trim().split(':').map(Number));
       for (const [curHits, statePeriodSec, penaltySec] of states) {
         if (Number.isFinite(penaltySec) && penaltySec > 0) {
-          nextWaitMs = Math.max(nextWaitMs, penaltySec * 1000);
+          parsedStates.push({ penaltySec });
           continue;
         }
         const [maxHits, periodSec] = rules.find(([, period]) => period === statePeriodSec) || [];
         if (Number.isFinite(maxHits) && Number.isFinite(periodSec) && Number.isFinite(curHits) && maxHits > 0 && periodSec > 0) {
-          // Fix #7: Reserve 1/3 headroom on every published GGG rate-limit window!
-          const effectiveMax = Math.max(1, Math.floor((maxHits * 2) / 3));
-          const key = ruleName + ':' + periodSec;
-          reported.add(key);
-          const previous = windows.get(key);
-          const active = previous?.expiresAt > now;
-          const durationMs = periodSec * 1000;
-          const count = Math.max(curHits, active ? previous.count : 0);
-          let confirmedLocal = 0;
-          for (const [requestKind, entries] of this.recentDispatchesByKind) {
-            if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
-            for (const entry of entries) {
-              if (entry.confirmed && now - entry.ts < durationMs) confirmedLocal += 1;
-            }
-          }
-          const prevExternal = Array.isArray(previous?.externalAt)
-            ? previous.externalAt.filter((ts) => now - ts < durationMs).sort((a, b) => a - b)
-            : [];
-          const observedExternal = Math.max(0, curHits - confirmedLocal);
-          // Count only HTTP-confirmed local dispatches when inferring external hits (never
-          // subtracting still-in-flight or failed/ENOTFOUND requests that GGG may not have seen),
-          // stamp observed external hits at `now`, and preserve extra unexpired prior entries.
-          const externalAt = [
-            ...prevExternal.slice(observedExternal),
-            ...Array.from({ length: observedExternal }, () => now),
-          ];
-          windows.set(key, {
-            count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs, externalAt,
-          });
-          if (curHits >= effectiveMax) {
-            nextWaitMs = Math.max(nextWaitMs, periodSec * 1000);
-          } else if (effectiveMax > 1 && curHits >= effectiveMax - 1) {
-            nextWaitMs = Math.max(nextWaitMs, Math.ceil((periodSec * 1000) / effectiveMax));
-          }
+          parsedStates.push({ ruleName, maxHits, periodSec, curHits });
         }
+      }
+    }
+    // Confirm the local hit ONLY when Trade actually returned rate-limit rules (never gateway 502s).
+    release?.confirm(now, parsedStates.some((entry) => entry.ruleName));
+    if (kind && parsedStates.length) this.policyNames[kind] = policy;
+    const windows = this.policyWindows.get(policy) || new Map();
+    const reported = new Set();
+    let nextWaitMs = 0;
+    for (const item of parsedStates) {
+      if (item.penaltySec) {
+        nextWaitMs = Math.max(nextWaitMs, item.penaltySec * 1000);
+        continue;
+      }
+      const { ruleName, maxHits, periodSec, curHits } = item;
+      // Fix #7: Reserve 1/3 headroom on every published GGG rate-limit window!
+      const effectiveMax = Math.max(1, Math.floor((maxHits * 2) / 3));
+      const key = ruleName + ':' + periodSec;
+      reported.add(key);
+      const previous = windows.get(key);
+      const active = previous?.expiresAt > now;
+      const durationMs = periodSec * 1000;
+      const count = Math.max(curHits, active ? previous.count : 0);
+      let confirmedLocal = 0;
+      for (const [requestKind, entries] of this.recentDispatchesByKind) {
+        if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
+        for (const entry of entries) {
+          // Use earliest possible arrival (sentAt) when subtracting from server curHits so a
+          // slow response never hides external shared-IP hits after its true server-side expiry.
+          if (entry.confirmed && now - entry.sentAt < durationMs) confirmedLocal += 1;
+        }
+      }
+      const prevExternal = Array.isArray(previous?.externalAt)
+        ? previous.externalAt.filter((ts) => now - ts < durationMs).sort((a, b) => a - b)
+        : [];
+      const observedExternal = Math.max(0, curHits - confirmedLocal);
+      // Count only rate-limit-confirmed local dispatches whose sentAt is still in-window,
+      // stamp observed external hits at `now`, and preserve extra unexpired prior entries.
+      const externalAt = [
+        ...prevExternal.slice(observedExternal),
+        ...Array.from({ length: observedExternal }, () => now),
+      ];
+      windows.set(key, {
+        count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs, externalAt,
+      });
+      if (curHits >= effectiveMax) {
+        nextWaitMs = Math.max(nextWaitMs, periodSec * 1000);
+      } else if (effectiveMax > 1 && curHits >= effectiveMax - 1) {
+        nextWaitMs = Math.max(nextWaitMs, Math.ceil((periodSec * 1000) / effectiveMax));
       }
     }
     if (windows.size) this.policyWindows.set(policy, windows);
@@ -751,7 +766,7 @@ class Poe2TradeClient {
     const blockedUntil = this._evaluatePublishedHeadroom(kind, now);
     if (blockedUntil) throw this._rateLimitError(kind, blockedUntil);
     this.inFlightByKind.set(kind, (this.inFlightByKind.get(kind) || 0) + 1);
-    const entry = { ts: now, confirmed: false, inFlight: true };
+    const entry = { sentAt: now, ts: now, confirmed: false, inFlight: true };
     const history = (this.recentDispatchesByKind.get(kind) || []).filter((e) => e.inFlight || now - e.ts < 3_600_000);
     history.push(entry);
     this.recentDispatchesByKind.set(kind, history);
@@ -771,12 +786,12 @@ class Poe2TradeClient {
       if (count) this.inFlightByKind.set(kind, count);
       else this.inFlightByKind.delete(kind);
     };
-    release.confirm = (confirmedAt = Date.now()) => {
-      // Stamp confirmed local hit at response receipt (>= server arrival time) so network latency
-      // can never expire a local reservation before GGG's rolling window expires.
+    release.confirm = (confirmedAt = Date.now(), hasRules = true) => {
+      // Keep sentAt for lower-bound subtraction from server curHits, and stamp ts at response
+      // receipt (>= server arrival time) so latency never expires local reservations early.
       entry.ts = confirmedAt;
-      entry.confirmed = true;
       entry.inFlight = false;
+      if (hasRules) entry.confirmed = true;
     };
     return release;
   }
@@ -836,8 +851,7 @@ class Poe2TradeClient {
           ...(options.headers || {}),
         },
       });
-      release.confirm(Date.now());
-      reported = this._updateRateLimitsFromHeaders(res.headers, kind);
+      reported = this._updateRateLimitsFromHeaders(res.headers, kind, release);
       const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after'));
       if (res.status === 429) {
         this.cooldownUntil = Math.max(this.cooldownUntil, this._pacingFor(kind), Date.now() + Math.max(1500, retryMs || 3000));
