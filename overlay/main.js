@@ -199,6 +199,8 @@ function hideOverlayCompletely() {
 }
 let tray = null;
 let localServer = null;
+let craftMarketAccess = null;
+let craftOptimizer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
 const localApiToken = crypto.randomBytes(24).toString('hex');
 let focusPollTimer = null;
@@ -295,6 +297,7 @@ function getDefaultClientConfig() {
       screenAsk: 'Alt+S',
       bothAsk: 'Alt+A',
       priceCheck: 'CommandOrControl+D',
+      craftCapture: 'F3',
       drawer: 'Alt+H',
       connectedZones: 'Alt+C',
       toggleZoneMinimize: 'Alt+Z',
@@ -610,7 +613,7 @@ const LOCAL_API_PORTS = [4829, 14829, 24829, 34829, 0];
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   const kbDir = path.join(__dirname, '..', 'kb');
-  const { server, agentInbox, currentLeague } = createLocalHubServer({
+  const { server, agentInbox, currentLeague, trade } = createLocalHubServer({
     dataDir,
     kbDir,
     localAuthToken: localApiToken,
@@ -638,6 +641,8 @@ async function startEmbeddedLocalApi() {
     }
     localApiUrl = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: localApiUrl });
+    craftMarketAccess = { league:currentLeague, blocked:()=>!(server.listening && typeof trade?.isBrowserOnly==='function') ||
+      trade.tradeBrowserOnlyMode===true || trade.isBrowserOnly()===true };
     return currentLeague;
   } catch (error) {
     try { server.close(); } catch { /* ignore */ }
@@ -1241,6 +1246,33 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   });
 }
 
+let craftCaptureInFlight = false;
+async function triggerCraftCapture({ fromHotkey = false, expectedIdentity = '' } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed() || craftCaptureInFlight) return;
+  craftCaptureInFlight = true;
+  try {
+    const identity = await winInput.getForegroundPoe2Identity();
+    if (fromHotkey && (!identity || (expectedIdentity && identity !== expectedIdentity))) {
+      warnAboutUnreachableGame();
+      return;
+    }
+    const craftHotkey = activeKeys?.craftCapture || 'F3';
+    const { text: itemText, status: copyStatus } = identity
+      ? await captureItemFromCursor('craft', identity, craftHotkey)
+      : { text: '', status: 'not-focused' };
+    if (shutdownInProgress) return;
+    if (fromHotkey && identity) trayOpenedOutsideGame = false;
+    dispatchToRenderer('overlay:open-craft-capture', {
+      itemText: itemText || '',
+      copyStatus: copyStatus || 'empty',
+      fromHotkey: Boolean(fromHotkey),
+      hotkey: craftHotkey,
+    });
+  } finally {
+    craftCaptureInFlight = false;
+  }
+}
+
 async function openDrawerByHotkey() {
   const request = ++newestOpenRequest;
   const identity = await winInput.getForegroundPoe2Identity();
@@ -1486,6 +1518,7 @@ function listShortcuts(cfg, keys) {
     { id: 'screenAsk', name: 'Ask Screen', key: keys.screenAsk, isActive: inOwnWindow, canChange: true, run: ask(false, true, keys.screenAsk) },
     { id: 'bothAsk', name: 'Ask Both', key: keys.bothAsk, isActive: inOwnWindow, canChange: true, run: ask(true, true, keys.bothAsk) },
     { id: 'priceCheck', name: 'Price Check', key: isF2Watched ? '' : keys.priceCheck, isActive: inGame, canChange: true, run: () => triggerPriceCheck({ fromHotkey: true }) },
+    { id: 'craftCapture', name: 'Craft Capture', key: keys.craftCapture || 'F3', isActive: inGame, canChange: true, run: () => triggerCraftCapture({ fromHotkey: true }) },
     { id: 'drawer', name: 'Open Overlay', key: keys.drawer, isActive: inOwnWindow || (cfg.onlyShowInPoe2 === false && frontWindow !== 'browser'), run: openDrawerByHotkey },
     { id: 'connectedZones', name: 'Connected Zones', key: keys.connectedZones, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-connected-zones') },
     { id: 'toggleZoneMinimize', name: 'Minimize Zone Guide', key: keys.toggleZoneMinimize, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-zone-minimize') },
@@ -2149,6 +2182,7 @@ async function initializeAcceptedServices(cfg) {
     if (patch) saveCredits(patch);
   };
   logWatcher.on('login-ended', (login) => {
+    if (typeof craftOptimizer !== 'undefined' && craftOptimizer) craftOptimizer.setSafeZone(false);
     noteOtherPlayers(login);
     const patch = returnCredits(loadClientConfig(), login);
     if (patch) saveCredits(patch);
@@ -2157,6 +2191,9 @@ async function initializeAcceptedServices(cfg) {
     dispatchToRenderer('overlay:zone-changed', { player, batch, endedAt });
   });
   logWatcher.on('zone', ({ zone, initial, batch }) => {
+    if (typeof craftOptimizer !== 'undefined' && craftOptimizer) {
+      craftOptimizer.setSafeZone(typeof isSafeTownOrHideout === 'function' && isSafeTownOrHideout(zone, logWatcher.currentAreaId));
+    }
     const cfg = loadClientConfig();
     if (logWatcher.guideSession && (!cfg.guideSession || cfg.guideLogPending)) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
@@ -2194,6 +2231,7 @@ async function initializeAcceptedServices(cfg) {
     return patch;
   };
   logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '', retiredNames = [] }) => {
+    if (typeof craftOptimizer !== 'undefined' && craftOptimizer) craftOptimizer.setSafeZone(false);
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
     if (reason === 'path-changed') isGameInAnotherLanguage = false;
     zonesOfLatestCharacter = [];
@@ -2363,6 +2401,172 @@ function recoveredGuideActions(actions, same) {
 }
 
 function registerAcceptedRuntimeIpc() {
+  let craftViewRequest = null;
+  const trustedCraft = event => Boolean(acceptedServicesStarted && !shutdownInProgress && mainWindow &&
+    !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents &&
+    event.senderFrame && event.senderFrame === mainWindow.webContents.mainFrame &&
+    event.senderFrame.url === require('node:url').pathToFileURL(path.join(__dirname,'renderer','index.html')).href);
+  craftOptimizer = new (require('./craft/craft-optimizer-host').CraftOptimizerHost)({
+    userData: app.getPath('userData'),
+    getSlim: () => loadClientConfig().slimMode === true,
+    onProgress: payload => {
+      if (craftViewRequest && mainWindow && !mainWindow.isDestroyed())
+        sendToRenderer('craft:progress-v2', { ...payload, clientRequestId:craftViewRequest });
+    },
+  });
+  const initCraftRoutes = () => {
+    const draftItems = () => require('../hub/craft-data/craft-pack.json');
+    const craftingPage = (rows, page = 0) => {
+      const offset = Math.max(0, Math.min(Math.ceil(rows.length / 8) - 1, Number.isSafeInteger(page) ? page : 0));
+      return { ok:true, page:offset, pages:Math.max(1, Math.ceil(rows.length / 8)), rows:rows.slice(offset * 8, offset * 8 + 8) };
+    };
+    const listCraftBases = (input = {}) => {
+      const pack = draftItems();
+      const all = Object.entries(pack.bases).map(([id,base]) => ({ id,name:base.name,itemClass:base.cls,pool:base.pool,
+        itemLevel:base.level,limits:[base.prefixes,base.suffixes] }));
+      if (input.mode === 'classes') return { ok:true, rows:[...new Set(all.map(b=>b.itemClass))].sort() };
+      const className = typeof input.itemClass === 'string' ? input.itemClass.slice(0,80) : '';
+      if (input.mode === 'kinds') {
+        const group = new Map();
+        for (const row of all.filter(b=>b.itemClass===className).sort((a,b)=>a.itemLevel-b.itemLevel||a.name.localeCompare(b.name))) {
+          const existing=group.get(row.pool);
+          if(existing)existing.count++;
+          else group.set(row.pool,{...row,count:1});
+        }
+        return craftingPage([...group.values()],input.page);
+      }
+      if (input.mode === 'bases') return craftingPage(all.filter(row=>row.itemClass===className&&row.pool===input.pool)
+        .sort((a,b)=>a.itemLevel-b.itemLevel||a.name.localeCompare(b.name)),input.page);
+      if (input.mode !== 'goals' || typeof input.baseId !== 'string' || !Object.hasOwn(pack.bases,input.baseId)) return {ok:false,code:'INPUT'};
+      const base=pack.bases[input.baseId];
+      const query=typeof input.query==='string'?input.query.trim().toLowerCase().slice(0,80):'';
+      const families=new Map();
+      for (const id of pack.pools[base.pool]) {
+        const row=pack.mods[id];
+        if (!row || !['prefix','suffix'].includes(row.side) || !row.lines?.length) continue;
+        const level=Number(row.level), roll=row.rolls?.[0];
+        const clean = line => line.replace(/\[([^\]]+)\]/g,'$1').trim().slice(0,160);
+        const label=clean(row.lines[0]).replace(/\([-+\d.]+-[-+\d.]+\)|[-+]?\d+(?:\.\d+)?/g,'').replace(/[+%]/g,'').trim() || row.name;
+        const signature=row.side+'|'+row.family;
+        const group=families.get(signature)||{ id:row.family,side:row.side,label,rows:[] };
+        group.rows.push({ id, level, value:Array.isArray(roll)?Math.min(...roll):null, text:clean(row.lines[0]) });
+        families.set(signature,group);
+      }
+      const sorted=[...families.values()].filter(row=>!query||row.label.toLowerCase().includes(query))
+        .sort((a,b)=>a.label.localeCompare(b.label));
+      return craftingPage(sorted.map(row=>({...row,rows:row.rows.sort((a,b)=>a.level-b.level).slice(0,32)})),input.page);
+    };
+    const readCraftPaste = rawText => {
+      const pack=draftItems();
+      if (typeof rawText !== 'string' || !rawText.trim()) return {ok:false,code:'NO_ITEM'};
+      if (rawText.length>16000 || !isLikelyPoeItem(rawText)) return {ok:false,code:'SHORT_TEXT'};
+      const parsed = require('../hub/item-parser').parsePoe2Item(rawText,{craftDetails:true});
+      if (!parsed || parsed.isShortFormat) return {ok:false,code:'SHORT_TEXT'};
+      if (parsed.unidentified) return {ok:false,code:'UNIDENTIFIED'};
+      if (parsed.corrupted||parsed.sanctified||parsed.mirrored||parsed.rarity==='Unique') return {ok:false,code:'LOCKED_ITEM'};
+      const key=require('./craft/craft-rules').key;
+      const bases=Object.entries(pack.bases).filter(([,base])=>key(base.name)===key(parsed.baseType)&&key(base.cls)===key(parsed.itemClass));
+      if (bases.length!==1 || !Number.isSafeInteger(parsed.itemLevel)) return {ok:false,code:'BASE_NOT_FOUND'};
+      const [[baseId,base]]=bases;
+      try {
+        const item=require('./craft/craft-input').pastedItem(rawText,baseId,base.pool,pack);
+        const groups=new Map();
+        for(const row of parsed.mods||[])if(!row.rune&&row.affix&&Number.isInteger(row.craftGroup)){
+          const part=groups.get(row.craftGroup)||[];
+          part.push(row.text);groups.set(row.craftGroup,part);
+        }
+        const labels=[...groups.values()].map(v=>v.join(' / ').slice(0,200));
+        const observed=item.mods.map((row,index)=>{
+          const data=row.id&&Object.hasOwn(pack.mods,row.id)?pack.mods[row.id]:null;
+          return { id:row.id||'', side:row.side, locked:row.fractured===true, hidden:row.unrevealed===true, mark:row.mark||null,
+            group:data?.family||null, level:data?.level||null, label:labels[index]||data?.lines?.[0]||'Hidden stat' };
+        });
+        return {ok:true,item:{baseId,pool:base.pool,name:base.name,itemClass:base.cls,itemLevel:parsed.itemLevel,
+          rarity:parsed.rarity,limits:item.limits,observed,ownerKey:observed.filter(m=>m.locked).map(m=>m.side+'|'+m.id+'|'+m.label).sort().join(';')}};
+      } catch { return {ok:false,code:'UNKNOWN_STAT'}; }
+    };
+    const craftExchange = require('../hub/ggg-exchange-history').createExchangeHistory();
+    let ratesInFlight = false;
+    const craftRates = async (input = {}) => {
+      if (input.manualAction !== true) return { ok:false, code:'INPUT' };
+      const access=craftMarketAccess;
+      if (!access || access.blocked()) return { ok:false, code:'BROWSER_ONLY' };
+      const league=access.league();
+      if (typeof league!=='string' || !league || league.length>90 || input.league!==league) return {ok:false,code:'INPUT'};
+      if(ratesInFlight) return {ok:false,code:'BUSY'};
+      ratesInFlight=true;
+      try {
+        if (access!==craftMarketAccess || access.blocked()) return {ok:false,code:'BROWSER_ONLY'};
+        // Official hourly public digest only: no auth data, browser lookups, retries, or fallback vendor.
+        const result=await craftExchange.getCraftingRates(league,{forceRefresh:false});
+        if (access!==craftMarketAccess || access.blocked() || access.league()!==league || shutdownInProgress) return {ok:false,code:'BROWSER_ONLY'};
+        const rows=result.rates.filter(r=>r.source==='ggg'&&r.exaltedConversionVerified===true &&
+          Number.isSafeInteger(r.hour)&&Date.now()/1000-r.hour<=48*3600 && typeof r.name==='string' &&
+          r.name.length<=110&&Number.isFinite(r.buyEstimateEx)&&r.buyEstimateEx>0).slice(0,300);
+        if (!Number.isSafeInteger(result.hour)||!rows.length)return {ok:false,code:'NO_PRICE'};
+        const quotes=Object.fromEntries(rows.map(r=>[r.name,{buy:r.buyEstimateEx,high:r.high,units:r.units,stale:r.stale,thin:r.thin}]));
+        return {ok:true,league,source:'GGG Currency Exchange',hour:result.hour,quotes,
+          partial:result.possiblyTruncated===true,usingLastKnown:result.usingLastKnown===true};
+      } catch (error) {
+        return {ok:false, code:error?.status===429?'RATE_LIMITED':'OFFLINE',
+          ...(Number.isFinite(error?.retryAfterMs)?{ retryAfterMs:error.retryAfterMs }:{})};
+      } finally {ratesInFlight=false;}
+    };
+    const craftCalls = {
+      'catalog-v2':listCraftBases,
+      'paste-v2': input=>readCraftPaste(input?.rawText),
+      'rates-v2': craftRates,
+      'gold-v2': input=>({ok:true,...require('../hub/ggg-exchange-history').estimateCraftingGold(input?.items)}),
+      'levels-v2': input=>{
+        const rows=(Array.isArray(input?.rows)?input.rows:[]).slice(0,8).filter(r=>Number.isSafeInteger(r?.itemLevel)&&
+          r.itemLevel>0&&r.itemLevel<=100&&Number.isFinite(r.basePrice)&&r.basePrice>=0&&r.basePrice<=1e9&&
+          Number.isFinite(r.craftCost)&&r.craftCost>=0&&r.craftCost<=1e9);
+        return {ok:true,rows:require('./craft/craft-variants').itemLevelOptions(rows)};
+      },
+      'modifiers-link-v2': async input=>{
+        if(input?.manualAction!==true)return {ok:false};
+        const url=require('./craft/craft-weights').buildModifiersCalcLink(input.itemClass);
+        if(!url)return {ok:false};
+        const target=new URL(url);
+        if(target.origin!=='https://poe2db.tw'||!/^\/us\/[A-Za-z0-9_]+$/.test(target.pathname)||
+          target.search||target.hash!=='#ModifiersCalc'||target.username||target.password)return {ok:false};
+        await shell.openExternal(target.href);return {ok:true};
+      },
+      openCraftOfExile: async input=>{
+        if(input?.manualAction!==true||typeof input.rawText!=='string'||input.rawText.length>8000)return {ok:false};
+        const raw=normalizeRawPoeItemText(input.rawText);
+        if(!raw||/https?:\/\/|@|^\s*(?:Note|Account|Password|Token|Session)\s*:/mi.test(raw) ||
+          (raw.match(/^Item Class:/gmi)||[]).length!==1 || (raw.match(/^Rarity:/gmi)||[]).length!==1 ||
+          !readCraftPaste(raw).ok)return {ok:false};
+        const url=require('./craft/craft-weights').buildCraftOfExileLink(raw,{includeItemText:true});
+        if(!url)return {ok:false};
+        const target=new URL(url);
+        if(target.origin!=='https://beta.craftofexile.com'||target.pathname!=='/'||target.hash||target.username||target.password||
+          String([...target.searchParams.keys()].sort())!=='eimport,game'||target.searchParams.get('game')!=='poe2'||
+          target.searchParams.get('eimport')!==raw)return {ok:false};
+        await shell.openExternal(target.href);return {ok:true,manualPaste:false};
+      },
+      'plan-v2': input=>{
+        craftViewRequest=typeof input?.clientRequestId==='string'&&/^craft-\d{1,15}$/.test(input.clientRequestId)?input.clientRequestId:null;
+        if(!craftViewRequest||input?.manualAction!==true)return {ok:false,code:'INPUT'};
+        craftOptimizer.setSafeZone(Boolean(logWatcher?.currentZone&&isSafeTownOrHideout(logWatcher.currentZone,logWatcher.currentAreaId)));
+        return craftOptimizer.plan(input);
+      },
+      'step-v2': input=>craftOptimizer.step(input),
+      'variant-v2': input=>craftOptimizer.variant(input),
+      'cancel-v2': ()=>{craftViewRequest=null;return craftOptimizer.cancel();},
+      'weights-get': ()=>craftOptimizer.weightsGet(),
+      'weights-set': input=>craftOptimizer.weightsSet(input),
+    };
+    for(const [name,handler] of Object.entries(craftCalls)){
+      ipcMain.handle('craft:'+name, async (event,input)=>{
+        if(!trustedCraft(event))return {ok:false,code:'INPUT'};
+        try{return await handler(input||{});}
+        catch{return {ok:false,code:'UNAVAILABLE'};}
+      });
+    }
+  };
+  initCraftRoutes();
   ipcMain.on('overlay:renderer-ready', () => {
     if (rendererReady || !acceptedServicesStarted) return;
     rendererReady = true;
@@ -3283,6 +3487,7 @@ function abortShutdown() {
 }
 
 async function drainWorkers() {
+  await craftOptimizer?.cancel?.();
   const pobResult = await pobEngine.close();
   if (!pobResult?.workerExited) throw new Error('Worker exit unconfirmed.');
   if (!pobResult.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');

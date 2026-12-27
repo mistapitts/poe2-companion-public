@@ -2688,6 +2688,7 @@ function applyInitialPauseBanner(openGen, fallbackInfo) {
 }
 
 function closeModal(keepInteractive = false, dismissToGame = true) {
+  if (state.activeTab === 'craft') window.POE2_CRAFT_HELPER?.onHidden?.();
   closePriceItemPreview();
   closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
@@ -2707,6 +2708,7 @@ function closeModal(keepInteractive = false, dismissToGame = true) {
 }
 
 function switchTab(tab) {
+  if (tab !== 'craft' && state.activeTab === 'craft') window.POE2_CRAFT_HELPER?.onHidden?.();
   if (tab !== 'price') closePriceItemPreview();
   if (tab !== 'build') buildAdvisor?.onHidden?.();
   if (tab !== 'ask') {
@@ -2725,6 +2727,7 @@ function switchTab(tab) {
     setTimeout(() => $('ask-input')?.focus(), 30);
   }
   if (tab === 'build') buildAdvisor?.onTabOpened();
+  if (tab === 'craft') window.POE2_CRAFT_HELPER?.onTabOpened();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
   if (tab === 'guide') {
@@ -7461,6 +7464,18 @@ async function init() {
     if (btn.dataset.discard === 'settings-form') fillSettingsForm();
     else fillAiSetup();
   }));
+  if (typeof window.createGuidedCraftHelper === 'function') {
+    window.POE2_CRAFT_HELPER = window.createGuidedCraftHelper({ document, craftApi:window.poe2Craft,
+      readClipboard: () => api.readClipboard(), copyClipboard: text => api.copyClipboard(text), storage:window.localStorage,
+      getLeague: () => state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+      getCraftPriceSnapshot: ({ league, manualAction }) => window.poe2Craft?.ratesV2?.({ league, manualAction }),
+    });
+    window.POE2_CRAFT_HELPER.init();
+    window.poe2Craft?.onHotkeyCapture?.(payload => {
+      openModal('craft');
+      window.POE2_CRAFT_HELPER?.onHotkeyCapture?.(payload);
+    });
+  }
   if (typeof window.createBuildAdvisor === 'function') {
     buildAdvisor = window.createBuildAdvisor({
       api,

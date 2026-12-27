@@ -362,6 +362,10 @@ class CurrencyRatesClient {
     }
   }
 
+  getCraftingRates(league = 'Conquerors of Wraeclast', options = {}) {
+    return this.getOfficialExchangeHistory.getCraftingRates(league, options);
+  }
+
   async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', options = {}) {
     const category = NINJA_CATEGORIES.find(row => row.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
     const base = { league, category:category.id, categoryLabel:category.label, categoryGroup:category.group,

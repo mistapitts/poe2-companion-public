@@ -12,7 +12,7 @@ const materials = require('../hub/craft-data/essences-and-floors.json');
 const ledger = require('../hub/craft-data/rules-ledger.json');
 
 const ROOT = path.resolve(__dirname, '..');
-const DEFAULT_SOURCES = 'C:/Users/mista/Documents/poe2-companion-ops/scratch/ch4b_mit_sources/repoe';
+const DEFAULT_SOURCES = process.env.POE2_REPOE_SOURCES || '';
 const REVISION = 'a81cb43314612d1f577f0ad08f413cc8a6f92f64';
 const PINS = Object.freeze({
   'base_items.json': '6edd67b10939742279ee70cd5fe3823b97c146a6a72cd73620f6ad732d996914',
@@ -202,6 +202,7 @@ function loadClearance(file) {
 
 function generatePack({ sources=DEFAULT_SOURCES, clearancePath, verificationPath } = {}) {
   const approval=loadClearance(clearancePath);
+  if (typeof sources!=='string' || !sources.trim()) fail('An explicit --sources directory path is required.');
   if (!verificationPath) fail('An approved pack verification fixture manifest is required.');
   const verification=JSON.parse(fs.readFileSync(verificationPath,'utf8'));
   const input=Object.fromEntries(Object.keys(PINS).map(name=>{

@@ -1,4 +1,4 @@
-PoE2 Companion Public Edition 1.3.39 — Third-Party License Notices
+PoE2 Companion Public Edition 1.3.40 — Third-Party License Notices
 Generated from installed production npm packages and the installed Electron runtime.
 Individual components remain subject to their own license terms.
 
@@ -66,6 +66,18 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The bundled Craft Helper data in hub/craft-data/craft-pack.json records its exact source and compiler outputs in hub/craft-data/craft-pack.provenance.json. The source notice is shipped at hub/craft-data/LICENSE_RePoE.txt:
+
+Copyright (c) repoe-fork/poe2 contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Underlying data attribution: Derived from MIT-licensed repoe-fork/poe2 export (a81cb43314612d1f577f0ad08f413cc8a6f92f64); identical provenance to Chapter 4B hub/pricer-data/.
 
 ===== Sidekick PoE 2 Trade Stats (Sidekick-Poe/Sidekick, MIT License) =====
 Trade stat ID mappings and anoint recipe references in hub/pricer-data/pricer-mod-table.json and hub/pricer-data/anoint-recipes.json use the MIT-licensed Sidekick PoE 2 stat lists (https://github.com/Sidekick-Poe/Sidekick; full provenance in hub/pricer-data/pricer-mod-table.provenance.json, license text at hub/pricer-data/LICENSE_Sidekick.txt):

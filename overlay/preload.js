@@ -95,3 +95,32 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   onClientConfigUpdated: (cb) => ipcRenderer.on('overlay:client-config-updated', (_e, cfg) => cb(cfg)),
   onToast: (cb) => ipcRenderer.on('overlay:toast', (_e, data) => cb(data)),
 });
+
+
+contextBridge.exposeInMainWorld('poe2Craft', {
+  catalogV2: query => invoke('craft:catalog-v2', query),
+  pasteV2: rawText => invoke('craft:paste-v2', { rawText }),
+  ratesV2: ({ league, manualAction } = {}) => invoke('craft:rates-v2', { league, manualAction:manualAction===true }),
+  goldV2: items => invoke('craft:gold-v2', { items }),
+  levelsV2: rows => invoke('craft:levels-v2', { rows }),
+  modifiersLinkV2: itemClass => invoke('craft:modifiers-link-v2', { itemClass, manualAction:true }),
+  openCraftOfExile: rawText => invoke('craft:openCraftOfExile', { rawText, manualAction:true }),
+  planV2: state => invoke('craft:plan-v2', state),
+  stepV2: input => invoke('craft:step-v2', input),
+  variantV2: input => invoke('craft:variant-v2', input),
+  cancelV2: () => invoke('craft:cancel-v2'),
+  weightsGet: () => invoke('craft:weights-get'),
+  weightsSet: input => invoke('craft:weights-set', input),
+  onHotkeyCapture: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener=(_event, payload)=>callback(payload);
+    ipcRenderer.on('overlay:open-craft-capture',listener);
+    return ()=>ipcRenderer.removeListener('overlay:open-craft-capture',listener);
+  },
+  onProgressV2: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener=(_event, result)=>callback(result);
+    ipcRenderer.on('craft:progress-v2',listener);
+    return ()=>ipcRenderer.removeListener('craft:progress-v2',listener);
+  },
+});

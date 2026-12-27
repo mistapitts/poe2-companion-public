@@ -1,6 +1,16 @@
 {
-  "latestVersion": "1.3.39",
+  "latestVersion": "1.3.40",
   "releases": [
+    {
+      "version": "1.3.40",
+      "date": "2026-12-27",
+      "changes": [
+        "New step-by-step Craft Helper tab walks you from base and goal choices through three ranked plans, a shopping list, and one clear next click at a time.",
+        "Hover an item in Path of Exile 2 and press F3 to read it once and update your next crafting step, with a compact 3-line view in Slim Mode.",
+        "Works out of the box without needing Path of Building installed, using official completed-hour exchange prices and equal default odds plus optional local custom weights saved on your own PC alongside direct Craft of Exile and poe2db links.",
+        "Shows clear start-over, sell-this-miss, and buy-finished breakpoints plus batch stash search text when crafting across many bases."
+      ]
+    },
     {
       "version": "1.3.39",
       "date": "2026-12-27",

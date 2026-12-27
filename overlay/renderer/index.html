@@ -136,6 +136,7 @@
           <button class="tab-btn active" data-tab="ask">Ask AI</button>
           <button class="tab-btn" data-tab="build">⚔️ Build Advisor</button>
           <button class="tab-btn" data-tab="price">Price Check</button>
+          <button class="tab-btn" data-tab="craft">?? Craft Helper</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
           <button class="tab-btn" data-tab="ninja" title="Economy Overview (Data via poe.ninja)">💰 Economy <span class="tab-source">(poe.ninja)</span></button>
@@ -649,6 +650,18 @@
             <button type="button" class="credit-link-btn credit-support" data-open-external="https://github.com/sponsors/Wires77">♥ Sponsor PoB2 Dev (Wires77) ↗</button>
           </span>
         </div>
+      </section>
+
+      <section id="tab-craft" class="tab-view craft-view hidden">
+        <link rel="stylesheet" href="craft-helper.css" />
+        <header class="craft-v2-head">
+          <h2>Craft Helper</h2>
+          <button id="craft-v2-price-status" type="button" class="btn btn-secondary">Refresh prices</button>
+          <button id="craft-v2-reset" type="button" class="btn btn-secondary">New craft</button>
+        </header>
+        <p id="craft-v2-status" class="craft-v2-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="craft-v2-screen" aria-label="Craft Helper"></div>
+        <p class="craft-v2-notice">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</p>
       </section>
 
       <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (WORKS ON RITUAL REWARDS + WAYSTONE DANGER) -->
@@ -1444,6 +1457,7 @@
   <script src="ask-routing.js"></script>
   <script src="../../hub/coach-habit-command.js"></script>
   <script src="character-sheet-refresh.js"></script>
+  <script src="craft-helper.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
