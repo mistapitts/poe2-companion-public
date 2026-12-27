@@ -68,3 +68,25 @@ test('call audit is append-only, records no notes, cannot change a past call',t=
   assert.equal(log.listCalls()[0].currencyAmount,19);
   assert.equal(log.listCalls()[0].notes,undefined);
 });
+
+test('only the unfinished tail of either local journal is ignored and repaired on the next append',t=>{
+  const {dir,log}=fixture(t);
+  const orders=path.join(dir,'exchange-fill-log.jsonl');
+  const audit=path.join(dir,'exchange-call-audit.jsonl');
+  const receipt={id:'crash-first',checkedHour:Math.floor(at/3600000)*3600-3600,item:base.item,
+    side:'sell',qty:5,currency:'divine',currencyAmount:19,expiresAt:new Date(at+3600000).toISOString()};
+  log.logOrder(base);log.recordCall(receipt);
+  const before=fs.readFileSync(orders,'utf8'),beforeAudit=fs.readFileSync(audit,'utf8');
+  fs.appendFileSync(orders,'{"v":1,"kind":"ord');
+  fs.appendFileSync(audit,'{"v":1,"kind":"cal\n');
+  assert.equal(log.listOrders().length,1);assert.equal(log.listCalls().length,1);
+  log.logOrder(base);log.recordCall({...receipt,id:'crash-second'});
+  assert.ok(fs.readFileSync(orders,'utf8').startsWith(before));assert.ok(fs.readFileSync(audit,'utf8').startsWith(beforeAudit));
+  assert.equal(log.listOrders().length,2);assert.equal(log.listCalls().length,2);
+  const clean=fs.readFileSync(orders,'utf8');
+  fs.writeFileSync(orders,clean.replace('\n','\n{"v":\n'));
+  assert.throws(()=>log.listOrders());
+  assert.throws(()=>log.logOrder(base));
+  fs.writeFileSync(orders,clean+'x'.repeat(8193));
+  assert.throws(()=>log.listOrders(),/too large/i);
+});

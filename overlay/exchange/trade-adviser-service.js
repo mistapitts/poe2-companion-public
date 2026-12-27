@@ -6,7 +6,7 @@ const {createExchangeClient,customDigestUrl}=require('./exchange-client');
 const {createGoldFeeStore}=require('./gold-fees');
 const {createFillLog}=require('./fill-log');
 const {NO_DATA,leagueKey}=require('../../hub/exchange-archive');
-const {adviseTrade,adviseLootBatch,getOpportunities,evaluateHoldings,resolveItem,CHECK,GGG_NOTICE}=require('../../hub/hideout-guru-engine');
+const {adviseTrade,adviseLootBatch,getOpportunities,evaluateHoldings,resolveItem,holdingsGapPct,CHECK,GGG_NOTICE}=require('../../hub/hideout-guru-engine');
 const {parseNaturalQuery,buildDeterministicTemplate}=require('../../hub/hideout-guru-ai-guard');
 
 const LC='Conquerors of Wraeclast';
@@ -126,6 +126,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     // Refresh only checks again; it cannot bypass the hourly reservation.
     const receipt=await from.getDigest(league);
     if(closed||networkAllowed()!==true||sourceRevision!==revision||!receipt?.ok||!receipt.digest)return null;
+    if(leagueKey(receipt.digest.league)!==leagueKey(league))return null;
     const d=withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p);
     const k=leagueKey(league);
     digests.delete(k);digests.set(k,d);if(digests.size>5)digests.delete(digests.keys().next().value);
@@ -151,8 +152,9 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       const first=row.best;
       const record=fillLog.recordCall({checkedHour:d.hour,item:row.item.id,side:row.side,qty:first.itemQty,
         currency:first.currency,currencyAmount:first.currencyAmount,expiresAt:new Date(until).toISOString()});
+      for(const [id,previous] of explanations)if(previous.expiresAt<=time)explanations.delete(id);
       explanations.set(record.id,{league:d.league,receipt:row,catalog:d.items,expiresAt:until,revision:sourceRevision});
-      if(explanations.size>36)explanations.delete(explanations.keys().next().value);
+      if(explanations.size>256)explanations.delete(explanations.keys().next().value);
       const stats=d.items.find(x=>x.id===row.item.id);
       return {...row,callId:record.id,checkedHour:d.hour,expiresAt:record.expiresAt,
         data:{possiblyTruncated:d.possiblyTruncated,move1hPct:stats?.move1hPct??null,move6hPct:stats?.move6hPct??null,
@@ -170,12 +172,16 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(!reply)return failed();
     const digest=reply.digest;
     const defaults={digest,goldFees,settings:siteSettings(),now:now()};
-    if(!batch)return {...rememberCall(adviseTrade({...defaults,side:input.side,item:input.item,qty:input.qty}),digest),
-      checkedHour:digest.hour,sourceMode:reply.mode};
+    if(!batch){
+      const row=adviseTrade({...defaults,side:input.side,item:input.item,qty:input.qty});
+      const result=input.priceCheckOnly===true?{...row,strong:false,best:null,
+        summary:row.item?'Checked past prices, not an order.':row.summary}:rememberCall(row,digest);
+      return {...result,checkedHour:digest.hour,hourIso:digest.hourIso,league:digest.league,sourceMode:reply.mode};
+    }
     const rows=adviseLootBatch({...defaults,rawText:input.rawText});
-    const issued=rows.listable.map(row=>rememberCall(row,digest));
+    const issued=rows.listable.map(row=>({...rememberCall(row,digest),hourIso:digest.hourIso,league:digest.league}));
     return {ok:true,...rows,listable:issued.filter(row=>row.strong),notWorthListing:[
-      ...rows.notWorthListing,...issued.filter(row=>!row.strong).map(row=>({item:row.item,qty:row.requestedQty,reason:row.summary})),
+      ...rows.notWorthListing,...issued.filter(row=>!row.strong).map(row=>({item:row.item,qty:row.requestedQty,reason:row.summary,warnings:row.warnings})),
     ]};
   }
   function learnEntry(input={}){
@@ -198,9 +204,10 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     const holdUntil=input.holdUntil==null?null:parseIso(input.holdUntil);
     if(input.holdUntil!=null&&!holdUntil)return failed('Enter a valid time or leave it blank.');
     const rows=holdingRows();
-    const replacement={id:randomUUID(),item:item.id,name:item.name,league:digest.league,holdUntil,createdAt:new Date(now()).toISOString()};
+    const initialGapPct=holdingsGapPct(digest,item,now());
+    const replacement={id:randomUUID(),item:item.id,name:item.name,league:digest.league,holdUntil,initialGapPct,createdAt:new Date(now()).toISOString()};
     const index=rows.findIndex(x=>x.item===item.id&&leagueKey(x.league)===leagueKey(league));
-    if(index>=0)rows[index]={...rows[index],holdUntil};
+    if(index>=0)rows[index]={...rows[index],holdUntil,initialGapPct:rows[index].initialGapPct??initialGapPct};
     else if(rows.length<300)rows.push(replacement);
     else return failed('Remove an older holding first.');
     saveLocal(holdingsFile,{rows});return {ok:true,rows};
@@ -217,7 +224,10 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     manual(input);
     const callId=words(input.callId,80);
     const record=explanations.get(callId);
-    if(callId&&(!record||record.revision!==sourceRevision))return failed('Load that advice again or enter the order you actually placed.');
+    if(callId&&(!record||record.revision!==sourceRevision||
+      input.league!==undefined&&leagueKey(input.league)!==leagueKey(record.league)))
+      return failed('Check prices again or enter the order you actually placed.');
+    if(record&&record.expiresAt<=now())return failed('That advice has expired. Check prices again before using it.');
     // The form may edit actual order values. These checked references are
     // never accepted from an untrusted renderer payload.
     const entry=fields(input,['side','item','qty','payCurrency','payAmount','receiveCurrency','receiveAmount','goldCharged','notes','holdDivineBaseline']);
@@ -249,9 +259,9 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     listHoldings:()=>({ok:true,rows:holdingRows()}),saveHolding,removeHolding,
     async evaluateHoldings(input={}){
       const reply=await getChecked(input);
-      if(!reply)return {ok:true,unavailable:true,alerts:[]};
-      const league=leagueKey(reply.digest.league);
-      return {ok:true,alerts:evaluateHoldings({digest:reply.digest,holdings:holdingRows().filter(r=>leagueKey(r.league)===league),now:now()})};
+      const league=leagueKey(input?.league??LC);
+      const holdings=league?holdingRows().filter(r=>leagueKey(r.league)===league):[];
+      return {ok:true,unavailable:!reply,alerts:evaluateHoldings({digest:reply?.digest,holdings,now:now()})};
     },
     logOrder,
     updateOrderStatus(input={}){

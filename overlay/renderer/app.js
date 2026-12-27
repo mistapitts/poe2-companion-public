@@ -652,6 +652,7 @@ function applyHubSettings({ settings, agentInboxWarnings = [] } = {}) {
   const previousLeague = state.hubSettings?.poe2League;
   const wasBrowserOnly = state.hubSettings?.tradeBrowserOnlyMode === true;
   state.hubSettings = settings;
+  if (typeof window !== 'undefined') void window.POE2_TRADE_ADVISER?.onLeagueChanged?.();
   fillField('set-trade-browser-only', settings.tradeBrowserOnlyMode === true);
   updatePriceBrowserModeControls();
   if (wasBrowserOnly !== (settings.tradeBrowserOnlyMode === true) && state.parsedItem) {
@@ -724,7 +725,16 @@ function getEffectiveBuildContext() {
   return parts.join(' | ');
 }
 
+function getTradeAdviserLeague() {
+  const checked = value => typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown' ? value.trim() : null;
+  const active = state.autoCharacter;
+  const confirmed = state.autoCharacterUnverified !== true &&
+    (active?.identityConfirmed === true || active?.characterConfidence === 'confirmed');
+  return (confirmed && checked(active?.league)) || checked(state.hubSettings?.poe2League) || 'Conquerors of Wraeclast';
+}
+
 function renderAutoCharacterStrip() {
+  if (typeof window !== 'undefined') void window.POE2_TRADE_ADVISER?.onLeagueChanged?.();
   const askEl = $('ask-char-banner');
   const setEl = $('settings-auto-char');
   const text = getEffectiveBuildContext();
@@ -7471,7 +7481,7 @@ async function init() {
   if (typeof window.createTradeAdviser === 'function' && window.poe2TradeAdviser) {
     window.POE2_TRADE_ADVISER = window.createTradeAdviser({
       document, api:window.poe2TradeAdviser,
-      getLeague: () => state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+      getLeague: getTradeAdviserLeague,
       saveLocalExport: ({text,filename}) => {
         if (typeof text !== 'string' || !/^exchange-fill-log\.(?:json|csv)$/.test(filename)) return false;
         const file=new Blob([text],{type:filename.endsWith('.csv')?'text/csv;charset=utf-8':'application/json;charset=utf-8'});

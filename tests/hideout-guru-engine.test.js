@@ -113,3 +113,59 @@ test('optional price checks do not suggest a market-derived holding exit',()=>{
   const row=evaluateHoldings({digest:d,holdings:[{item:omen,holdUntil:at(now-1)}],now})[0];
   assert.deepEqual(row.reasons.map(w=>w.code),['EXPIRED']);
 });
+
+test('whole-unit limits never turn a small historical price into a huge fake gain',()=>{
+  const price=(price)=>({price,units:40000,hourlyDivVol:8000});
+  const exalted={...row,id:'exalted',name:'Exalted Orb',busiestCurrency:'divine',pairs:{divine:price(1/350),chaos:price(1/14)}};
+  const cheap={...row,id:'iron-rune',name:'Iron Rune',busiestCurrency:'divine',pairs:{divine:price(.01),exalted:price(3.5)}};
+  const purchase={...row,pairs:{divine:price(1.9),exalted:price(665)}};
+  const d=digest({divineRates:{exPerDiv:350,chaosPerDiv:25},items:[exalted,cheap,purchase]});
+  const trade=(id,qty,side='sell')=>ask(d,null,{item:id,qty,side});
+  for(const r of [trade('exalted',100),trade('exalted',14),trade('iron-rune',1),trade(omen,1,'buy')]){
+    const rounded=r.options.find(x=>x.currency==='divine');
+    assert.equal(rounded.roundingTooCoarse,true);
+    assert.equal(rounded.eligible,false);
+    assert.equal(rounded.ratio,null);
+    assert.notEqual(r.best?.currency,'divine');
+  }
+  const hundred=ask({...d,divineRates:{exPerDiv:400,chaosPerDiv:25},items:[{...exalted,pairs:{divine:price(.0025),chaos:price(.06)}}]},null,{item:'exalted',qty:100});
+  assert.equal(hundred.options.find(o=>o.currency==='divine').exactDivineValue,.25);
+  assert.equal(hundred.options.find(o=>o.currency==='divine').roundingTooCoarse,true);
+  const ex=trade('exalted',14);
+  assert.equal(ex.best.ratio,'14 for 1 Chaos');
+  assert.ok(Math.abs(ex.gainVsBusiestPct)<1e-9);
+  assert.ok(Math.abs(ex.ruleOfThumb.gainPct)<1e-9);
+  assert.equal(trade(omen,1,'buy').best.ratio,'1 for 665 Exalted');
+  const close={...d,divineRates:{exPerDiv:400,chaosPerDiv:25},items:[{...cheap,pairs:{divine:price(.01),exalted:price(4)}}]};
+  assert.equal(ask(close,null,{item:'iron-rune',qty:1}).best.ratio,'1 for 4 Exalted');
+  const small=adviseLootBatch({digest:close,rawText:'Iron Rune',now});
+  assert.equal(small.listable.length,0);
+  assert.match(small.notWorthListing[0].reason,/too small/i);
+  assert.doesNotMatch(small.notWorthListing[0].reason,/ask for/i);
+  const held=adviseLootBatch({digest:{...d,possiblyTruncated:true},rawText:'5x Omen of Whittling',now});
+  assert.equal(held.listable.length,0);
+  assert.ok(held.notWorthListing[0].warnings.some(w=>w.code==='TRUNCATED'));
+});
+test('loot quantities understand copied stack fractions, trailing counts and bare names',()=>{
+  const fixtures=[
+    ['Item Class: Currency\nRarity: Currency\nOmen of Whittling\n--------\nStack Size: 3/20',3],
+    ['Item Class: Currency\nRarity: Currency\nOmen of Whittling\n--------\nStack Size: 1,250/5,000',1250],
+    ['Omen of Whittling x3',3],['Omen of Whittling 12',12],['Omen of Whittling',1],
+  ];
+  for(const [rawText,qty] of fixtures){
+    const out=adviseLootBatch({digest:digest(),rawText,now});
+    const found=out.listable[0]?.requestedQty??out.notWorthListing[0]?.qty;
+    assert.equal(found,qty,rawText);
+  }
+});
+test('holding deadlines work without a price, while market exits require verified evidence of an actual prior gap',()=>{
+  const item={...row,pairs:{divine:{price:2},chaos:{price:50}},totalHourlyDivVol12h:90};
+  const d=digest({items:[item]});
+  const h={item:omen,name:'Omen of Whittling',holdUntil:at(now-1)};
+  const of=(snapshot,holding=h)=>evaluateHoldings({digest:snapshot,holdings:[holding],now})[0]?.reasons.map(r=>r.code);
+  assert.deepEqual(of({...d,items:[]}),['EXPIRED']);
+  assert.deepEqual(of({...d,operatorUnverified:true},{...h,initialGapPct:20}),['EXPIRED']);
+  assert.ok(!of(d).includes('GAP_CLOSED'));
+  assert.ok(of(d,{...h,initialGapPct:10}).includes('GAP_CLOSED'));
+  assert.ok(!of(d,{...h,initialGapPct:9.99}).includes('GAP_CLOSED'));
+});

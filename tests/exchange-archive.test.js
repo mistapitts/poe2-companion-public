@@ -158,3 +158,65 @@ test('a blocked browser-only check does not reserve or send a Public exchange re
 test('optional client refuses unsupported source modes without a remote request',t=>{
   assert.throws(()=>createExchangeClient({userData:temp(t),mode:'unsupported'}),/Unknown exchange source/);
 });
+
+
+test('48 distinct finished hours are admitted even with alternating query timing',async()=>{
+  let at=instant;
+  const seen=[];
+  const archive=new ExchangeArchive({now:()=>at});
+  const poller=createHourPoller({archive,now:()=>at,history:{fetchFinishedHourRaw:async(hour)=>{
+    seen.push(hour);return raw(hour);
+  }}});
+  try{
+    for(let i=0;i<48;i++){
+      at=instant+i*H*1000+(i%2===0?10:5);
+      assert.equal(await poller.poll(),true);
+      assert.equal(await poller.poll(),false,'same-hour request cannot dispatch again');
+    }
+    assert.equal(seen.length,48);
+    assert.equal(new Set(seen).size,48);
+    assert.deepEqual(seen.slice(1).map((h,i)=>h-seen[i]),Array(47).fill(H));
+    assert.equal(archive.buildDigest(league).hoursStored,48);
+  }finally{poller.stop();}
+});
+
+test('official finished-hour claims survive restarts and never jump an active Retry-After',async t=>{
+  let at=instant+53*60*1000+59000;
+  const dir=temp(t),hits=[];
+  const hour=finishedHour(at);
+  const history={async fetchFinishedHourRaw(h){
+    hits.push(h);
+    if(h===hour)throw Object.assign(new Error('fixture rate limit'),{status:429,retryAfterMs:120000});
+    return raw(h);
+  }};
+  const create=()=>createHourPoller({archive:new ExchangeArchive({archiveDir:dir,now:()=>at}),now:()=>at,history});
+  const a=create();
+  try{
+    assert.equal(await a.poll(),false);assert.deepEqual(hits,[hour]);
+    at+=1000;
+    const b=create();
+    try{
+      assert.equal(await b.poll(),false);assert.deepEqual(hits,[hour]);
+      at+=120000;
+      assert.equal(await b.poll(),true);assert.deepEqual(hits,[hour,hour+H]);
+      assert.equal(await a.poll(),false);assert.equal(hits.length,2);
+    }finally{b.stop();}
+  }finally{a.stop();}
+});
+test('custom results, cache and hourly claims stay isolated by league',async t=>{
+  const seen=[];
+  const a=new ExchangeArchive({now:()=>instant});
+  a.ingest(raw(finishedHour(instant),[...markets(),pair(item,'divine',1000,7500,other)]));
+  const client=createExchangeClient({mode:'custom',customUrl:'https://fixtures.example.org/digest',userData:temp(t),now:()=>instant,
+    fetchImpl:()=>assert.fail('must not fall back to another source'),optionalRequest:async(_url,wanted)=>{
+      seen.push(wanted);return {ok:true,digest:a.buildDigest(wanted)};
+    }});
+  try{
+    const results=await Promise.all([client.getDigest(league),client.getDigest(other)]);
+    assert.deepEqual(results.map(r=>r.digest.league),[league,other]);
+    assert.ok(results.every(r=>r.digest.operatorUnverified===true));
+    assert.equal((await client.getDigest(league)).cached,true);
+    assert.equal((await client.getDigest(other)).cached,true);
+    assert.deepEqual(seen,[league,other]);
+  }finally{client.close();}
+});

@@ -117,13 +117,13 @@ class Node {
   set innerHTML(_){assert.fail('untrusted string entered markup');}
 }
 const all=node=>[node,...node.children.flatMap(all)];
-function fixtureUi(api){
+function fixtureUi(api,{clock=()=>now,getLeague=()=>lg,timers={}}={}){
   const section=new Node('section'),screen=new Node('div'),msg=new Node('p');
   const nodes={'tab-trade-adviser':section,'trade-adviser-screen':screen,'trade-adviser-status':msg};
   const document={getElementById:id=>nodes[id],createElement:t=>new Node(t)};
   const window={};
-  vm.runInNewContext(app,{window});
-  const controller=window.createTradeAdviser({document,api,getLeague:()=>lg,now:()=>now});
+  vm.runInNewContext(app,{window,...timers});
+  const controller=window.createTradeAdviser({document,api,getLeague,now:clock});
   const click=(label)=>all(screen).find(n=>n.tagName==='button'&&n.textContent===label).fire('click');
   const field=async(label,value)=>{
     const labelNode=all(screen).find(n=>n.tagName==='label'&&n.content===label);
@@ -166,4 +166,151 @@ test('market view preserves the flip-off warning and the log renders hostile not
   assert.ok(ui.screen.textContent.includes('<script>fake</script>'));
   assert.equal(all(ui.screen).some(x=>x.tagName==='script'),false);
   assert.ok(ui.copy.footer.includes("isn't affiliated"));
+});
+
+const snapshotCard=(side='sell',id='fixture-card',name='Omen of Whittling',league=lg)=>({
+  ok:true,side,requestedQty:5,item:{id:omen,name},league,callId:id,expiresAt:iso(now+300000),hourIso:show().hourIso,
+  strong:true,best:{currency:'divine',itemQty:5,currencyAmount:19,ratio:'5 for 19 Divine',gold:{known:true,gold:15200}},
+  options:[{currency:'divine',historicalUnitsPerItem:.002857,hourlyDivVol:9000}],warnings:[],
+});
+const typed=ui=>Promise.all([ui.field('Exchange item','Omen of Whittling'),ui.field('Quantity','5')]);
+test('actual app league resolver prioritizes confirmed character and stale advice is erased on change',async()=>{
+  const appSource=fs.readFileSync(path.join(__dirname,'../overlay/renderer/app.js'),'utf8');
+  const start=appSource.indexOf('function getTradeAdviserLeague()');
+  const end=appSource.indexOf('function renderAutoCharacterStrip()',start);
+  const game={autoCharacter:{name:'MadeUp',league:lg,identityConfirmed:true,characterConfidence:'confirmed'},hubSettings:{poe2League:'Settings League'}};
+  const gameLeague=vm.runInNewContext(appSource.slice(start,end)+'\ngetTradeAdviserLeague',{state:game});
+  assert.equal(gameLeague(),lg);
+  game.autoCharacter.league='HC '+lg;
+  assert.equal(gameLeague(),'HC '+lg);
+  const requests=[];
+  const ui=fixtureUi({
+    getPrefs:async()=>({ok:true,prefs:{}}),
+    getDigest:async({league})=>{requests.push(league);return {ok:false};},
+    adviseTrade:async({league,priceCheckOnly})=>league===lg?snapshotCard():
+      {ok:true,league,side:'sell',requestedQty:5,item:{id:omen,name:'Omen of Whittling'},strong:false,
+        summary:priceCheckOnly?'Historical prices only.':'Hardcore check only.',options:[],warnings:[]},
+  },{getLeague:gameLeague});
+  game.autoCharacter.league=lg;
+  await ui.controller.onTabOpened();
+  await typed(ui);await ui.submit('Check sale');
+  assert.match(ui.screen.textContent,/Log this order/);
+  game.autoCharacter.league='HC '+lg;
+  await ui.controller.onLeagueChanged();
+  assert.match(ui.screen.textContent,/League: HC Conquerors/);
+  assert.doesNotMatch(ui.screen.textContent,/Log this order|5 for 19 Divine/);
+  assert.deepEqual(requests,['HC '+lg]);
+  game.autoCharacter.league='Standard';
+  game.hubSettings=null;
+  ui.controller.onHidden();await ui.controller.onTabOpened();
+  assert.match(ui.screen.textContent,/League: Standard/);
+  assert.deepEqual(requests,['HC '+lg,'Standard']);
+  game.autoCharacter.identityConfirmed=false;game.autoCharacter.characterConfidence='candidate';game.autoCharacterUnverified=true;
+  game.hubSettings={poe2League:'Settings League'};
+  assert.equal(gameLeague(),'Settings League');
+});
+test('reopen keeps valid card and edited order draft, and a clock tick removes expired advice',async()=>{
+  let at=now,callback=null;
+  const ui=fixtureUi({
+    getPrefs:async()=>({ok:true,prefs:{}}),adviseTrade:async()=>snapshotCard(),listOrders:async()=>({ok:true,orders:[]}),
+  },{clock:()=>at,timers:{setTimeout(fn){callback=fn;return 1;},clearTimeout(){callback=null;}}});
+  await ui.controller.onTabOpened();await typed(ui);await ui.submit('Check sale');
+  ui.controller.onHidden();await ui.controller.onTabOpened();
+  assert.match(ui.screen.textContent,/5 for 19 Divine/);
+  await ui.click('Log this order');
+  await ui.field('Local note (optional)','A draft I have not saved');
+  ui.controller.onHidden();await ui.controller.onTabOpened();
+  assert.equal(all(ui.screen).find(n=>n.tagName==='label'&&n.content==='Local note (optional)').children[0].value,'A draft I have not saved');
+  at+=301000;assert.equal(typeof callback,'function');callback();
+  assert.match(ui.msg.textContent,/expired/i);
+  assert.equal(all(ui.screen).find(n=>n.tagName==='label'&&n.content==='Local note (optional)').children[0].value,'');
+  await ui.click('Sell');assert.doesNotMatch(ui.screen.textContent,/Log this order|5 for 19 Divine/);
+});
+test('oldest open order stays editable ahead of completed history; cancelling preserves entered fill and Gold',async()=>{
+  const oldest={...sale,id:'oldest',item:'Oldest open order',status:'open',filledQty:0};
+  const recent=Array.from({length:205},(_,i)=>({...sale,id:'done-'+i,item:'Completed '+i,status:'filled'}));
+  let outcome=null;
+  const ui=fixtureUi({getPrefs:async()=>({ok:true,prefs:{}}),listOrders:async()=>({ok:true,orders:[oldest,...recent]}),
+    updateOrderStatus:async value=>{outcome=value;return {ok:true};}});
+  await ui.controller.onTabOpened();await ui.click('My Trade Log');
+  assert.match(ui.screen.textContent,/Oldest open order/);
+  assert.doesNotMatch(ui.screen.textContent,/Completed 0\b/);
+  await ui.field('Number filled so far','2');await ui.field('Gold actually charged','210');
+  await ui.click('Mark Cancelled');
+  assert.equal(outcome.id,'oldest');assert.equal(outcome.status,'cancelled');
+  assert.equal(outcome.filledQty,2);assert.equal(outcome.goldCharged,210);
+  await ui.click('Show older completed');assert.match(ui.screen.textContent,/Completed 0\b/);
+});
+test('unknown Gold fee can be entered even when the Gold budget blocks every buy option',async t=>{
+  const {service}=profile(t);
+  service.savePrefs({goldBudget:50000,manualAction:true});
+  const ui=fixtureUi({getPrefs:service.getPrefs,
+    adviseTrade:input=>service.adviseTrade({...input,manualAction:true}),
+    setGoldFee:(item,feePerUnit)=>service.setGoldFee({item,feePerUnit,manualAction:true})});
+  await ui.controller.onTabOpened();await ui.click('Buy');await typed(ui);await ui.submit('Check purchase');
+  assert.match(ui.screen.textContent,/Gold fee: enter from game/);
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  await ui.field('Gold per unit received','215');await ui.submit('Save fee on this PC');await ui.submit('Check purchase');
+  assert.match(ui.screen.textContent,/1,075 Gold/);
+});
+test('batch explanations are per call; tiny price comparisons stay non-zero',async()=>{
+  const [a,b]=[snapshotCard('sell','first','First item'),snapshotCard('sell','second','Second item')];
+  const ui=fixtureUi({getPrefs:async()=>({ok:true,prefs:{}}),
+    adviseLootBatch:async()=>({ok:true,listable:[a,b],notWorthListing:[{item:{name:'Held rune'},reason:'Not available',
+      warnings:[{text:'Some markets may be missing.'}]}]}),explainDeterministic:async id=>({ok:true,text:'Explanation for '+id})});
+  await ui.controller.onTabOpened();await ui.click('Paste Loot Stack');
+  await ui.field('Paste copied items or lines such as 5x Omen of Whittling','First item');
+  await ui.submit('Check these items');
+  assert.match(ui.screen.textContent,/0\.002857 per item/);
+  assert.match(ui.screen.textContent,/Some markets may be missing/);
+  await all(ui.screen).find(x=>x.tagName==='button'&&x.content==='Explain in plain words').fire('click');
+  const cards=all(ui.screen).filter(x=>x.tagName==='section'&&x.children.some(y=>y.tagName==='h3'&&/SELL/.test(y.content)));
+  assert.equal(cards.length,2);
+  assert.match(cards[0].textContent,/Explanation for first/);
+  assert.doesNotMatch(cards[1].textContent,/Explanation for first/);
+});
+test('a natural item price question is a comparison only and reopening preserves local holdings',async t=>{
+  const {service,userData}=profile(t);
+  await service.getDigest({league:lg});
+  service.saveHolding({league:lg,item:omen,holdUntil:iso(now-1000),manualAction:true});
+  const ui=fixtureUi({...service,adviseTrade:input=>service.adviseTrade({...input,manualAction:true})});
+  await ui.controller.onTabOpened();
+  await ui.field('Ask a quick question','Check the price of 5 Omen of Whittling');
+  await ui.submit('Ask');
+  assert.match(ui.screen.textContent,/Checked prices: 5 × Omen of Whittling/);
+  assert.match(ui.screen.textContent,/Exit alert: Omen of Whittling/);
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  assert.equal(fs.existsSync(path.join(userData,'exchange-call-audit.jsonl')),false,'comparison is not a recommendation');
+  ui.controller.onHidden();await ui.controller.onTabOpened();
+  assert.match(ui.screen.textContent,/My Holdings.*Omen of Whittling.*Exit alert/s);
+});
+test('a batch past the old 36-call limit stays loggable, but a call expires dynamically',async t=>{
+  const {userData}=profile(t);
+  let at=now;
+  const rows=Array.from({length:40},(_,i)=>({...item,id:'fixture-'+i,name:'Fixture material '+i}));
+  const service=createTradeAdviserService({userData,now:()=>at,createClient:()=>({
+    getDigest:async()=>({ok:true,digest:{...show(),items:rows}}),close(){},
+  })});
+  t.after(()=>service.close());
+  const result=await service.adviseLootBatch({league:lg,manualAction:true,rawText:rows.map(r=>'5x '+r.name).join('\n')});
+  assert.equal(result.listable.length,40);
+  const first=result.listable[0],last=result.listable.at(-1);
+  assert.equal(service.logOrder({...sale,item:rows[0].id,payCurrency:rows[0].id,manualAction:true,callId:first.callId,league:lg}).ok,true);
+  assert.equal((await service.getDigest({league:lg})).ok,true);
+  const hold=service.saveHolding({league:lg,item:rows[0].id,holdUntil:iso(now+1),manualAction:true});
+  assert.ok(hold.rows[0].initialGapPct>=10);
+  at+=3*3600000;
+  const stale=service.logOrder({...sale,item:rows[39].id,payCurrency:rows[39].id,manualAction:true,callId:last.callId,league:lg});
+  assert.equal(stale.ok,false);assert.match(stale.error,/expired/i);
+});
+
+test('a mismatched league digest cannot become advice and local deadlines still show without data',async t=>{
+  const {service,set}=profile(t);
+  await service.getDigest({league:lg});
+  assert.equal(service.saveHolding({league:lg,item:omen,holdUntil:iso(now-1),manualAction:true}).ok,true);
+  assert.equal((await service.adviseTrade({side:'sell',item:omen,qty:5,league:'HC '+lg,manualAction:true})).ok,false);
+  set(null);
+  const result=await service.evaluateHoldings({league:lg});
+  assert.equal(result.unavailable,true);
+  assert.deepEqual(result.alerts[0].reasons.map(w=>w.code),['EXPIRED']);
 });

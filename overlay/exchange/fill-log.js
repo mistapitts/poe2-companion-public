@@ -27,23 +27,46 @@ function inspect(file){
     return info;
   }catch(error){if(error.code==='ENOENT')return null;throw error;}
 }
+function readEvents(bytes){
+  if(bytes.length>MAX_LOG)throw new Error('The local exchange log is unavailable.');
+  const events=[];
+  let start=0;
+  while(start<bytes.length){
+    const end=bytes.indexOf(10,start);
+    const last=end<0||end===bytes.length-1;
+    const length=(end<0?bytes.length:end)-start;
+    if(length>MAX_EVENT)throw new Error('The local exchange event was too large.');
+    // A newline is the commit delimiter. Never replay an unfinished write.
+    if(end<0)break;
+    if(length){
+      let obj;
+      try{obj=JSON.parse(bytes.toString('utf8',start,end));}
+      catch(error){if(last&&error instanceof SyntaxError)break;throw error;}
+      if(!obj||obj.v!==1)throw new Error('The local exchange event could not be read.');
+      events.push(obj);
+    }
+    start=end+1;
+  }
+  return {events,committedBytes:start};
+}
 function replay(file){
-  if(!inspect(file))return [];
-  const doc=fs.readFileSync(file,'utf8');
-  if(Buffer.byteLength(doc)>MAX_LOG||doc&&!doc.endsWith('\n'))throw new Error('The local exchange log has an incomplete event.');
-  return doc.split('\n').filter(Boolean).map(line=>{
-    if(Buffer.byteLength(line)>MAX_EVENT)throw new Error('The local exchange event was too large.');
-    const obj=JSON.parse(line);
-    if(!obj||obj.v!==1)throw new Error('The local exchange event could not be read.');
-    return obj;
-  });
+  return inspect(file)?readEvents(fs.readFileSync(file)).events:[];
 }
 function append(file,event){
   const line=JSON.stringify({v:1,...event})+'\n',bytes=Buffer.from(line);
-  if(bytes.length>MAX_EVENT||(inspect(file)?.size||0)+bytes.length>MAX_LOG)throw new Error('The local exchange log is full.');
+  if(bytes.length>MAX_EVENT)throw new Error('The local exchange event was too large.');
+  inspect(file);
   fs.mkdirSync(path.dirname(file),{recursive:true});
-  const fd=fs.openSync(file,fs.constants.O_CREAT|fs.constants.O_WRONLY|fs.constants.O_APPEND|(fs.constants.O_NOFOLLOW||0),0o600);
+  const fd=fs.openSync(file,fs.constants.O_CREAT|fs.constants.O_RDWR|fs.constants.O_APPEND|(fs.constants.O_NOFOLLOW||0),0o600);
   try{
+    const st=fs.fstatSync(fd);
+    if(!st.isFile()||st.size>MAX_LOG)throw new Error('The local exchange log is unavailable.');
+    const existing=fs.readFileSync(fd);
+    const {committedBytes}=readEvents(existing);
+    if(committedBytes+bytes.length>MAX_LOG||fs.fstatSync(fd).size!==existing.length)
+      throw new Error('The local exchange log could not be saved.');
+    // Remove only the uncommitted crash tail. Prefix records stay byte-identical.
+    if(committedBytes<existing.length)fs.ftruncateSync(fd,committedBytes);
     if(fs.writeSync(fd,bytes,0,bytes.length)!==bytes.length)throw new Error('The local exchange event was not fully written.');
     fs.fsyncSync(fd);
   }finally{fs.closeSync(fd);}

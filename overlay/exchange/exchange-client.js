@@ -4,7 +4,7 @@ const path=require('node:path');
 const https=require('node:https');
 const dns=require('node:dns/promises');
 const nodeNet=require('node:net');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {USER_AGENT,finishedHour,createExchangeHistory}=require('../../hub/ggg-exchange-history');
 const {ExchangeArchive,HOUR,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller}=require('../../hub/exchange-archive');
 
@@ -133,25 +133,24 @@ function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now
   const dir=cacheRef(userData);
   const archive=new ExchangeArchive({archiveDir:dir,now});
   const unavailable={ok:false,unavailable:true,error:NO_DATA};
-  let pending=null,closed=false;
-  const life=new AbortController();
   const allowed=()=>!closed&&canDispatch()===true;
+  const pending=new Map();
+  let closed=false;
+  const life=new AbortController();
   const poller=createHourPoller({archive,history:createExchangeHistory({fetchImpl:(...args)=>{
     if(!allowed())throw new Error(NO_DATA);
     return fetchImpl(...args);
   },now}),now});
   const custom=mode==='custom'?customDigestUrl(customUrl):null;
   if(mode==='custom'&&!custom)throw new TypeError('The configured exchange source is not verified.');
-  const cacheFile=path.join(dir,'custom-digest.json');
-  const sourceId=custom?.href??null;
-  const gate=createHourGate(dir,'custom');
-
+  const sourceId=String(custom?.href??'GGG');
   function present(digest,cached=false){
     return {ok:true,cached,digest:{...digest,dataAgeHours:Math.max(0,(now()/1000-digest.hour-HOUR)/HOUR),
       ...(mode==='custom'?{operatorUnverified:true}:{})}};
   }
   async function getDigest(league,opts={}){
-    if(!allowed()||!leagueKey(league)||/\bstandard\b/i.test(league))return unavailable;
+    const key=leagueKey(league);
+    if(!allowed()||!key||/\bstandard\b/i.test(league))return unavailable;
     if(mode==='standalone'){
       try{
         await poller.poll();
@@ -159,20 +158,22 @@ function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now
         return allowed()&&validDigest(d,league,now())?present(d):unavailable;
       }catch{return unavailable;}
     }
+    const tag=createHash('sha256').update(sourceId+'\0'+key).digest('hex').slice(0,24);
+    const cacheFile=path.join(dir,'custom-'+tag+'-digest.json');
+    const gate=createHourGate(dir,'custom-'+tag,{cooldownLane:'custom'});
     const read=()=>{
       const record=loadCache(cacheFile);
       return record?.source===sourceId&&validDigest(record.digest,league,now())?record.digest:null;
     };
-    if(pending){
-      const inFlight=await pending;
+    if(pending.has(key)){
+      const inFlight=await pending.get(key);
       if(!allowed())return unavailable;
-      if(inFlight&&validDigest(inFlight,league,now()))return present(inFlight,true);
-      const saved=read();return saved?present(saved,true):unavailable;
+      const saved=inFlight??read();return saved?present(saved,true):unavailable;
     }
     const hour=finishedHour(now()),prior=read();
     try{if(prior?.hour===hour||!gate.claim(hour,now()))return prior?present(prior,true):unavailable;}
     catch{return prior?present(prior,true):unavailable;}
-    pending=(async()=>{
+    const run=(async()=>{
       try{
         const payload=await optionalRequest(custom.href,league,{now,signal:life.signal,canDispatch:allowed});
         const d=payload?.ok===true?payload.digest:payload;
@@ -184,8 +185,9 @@ function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now
         return null;
       }
     })();
+    pending.set(key,run);
     let received;
-    try{received=await pending;}finally{pending=null;}
+    try{received=await run;}finally{pending.delete(key);}
     if(!allowed())return unavailable;
     return received?present(received):prior?present(prior,true):unavailable;
   }

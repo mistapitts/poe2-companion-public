@@ -6,7 +6,7 @@
   const DEFAULT={currencyBudgetDiv:null,goldBudget:null,holdTime:'can_wait',risk:'careful',
     patchPausedUntilIso:null,customDigestUrl:null,sourceMode:'standalone'};
   const n=Number.isFinite;
-  const fmt=x=>n(x)?new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(x):'Not known';
+  const fmt=x=>n(x)?new Intl.NumberFormat('en-US',x!==0&&Math.abs(x)<.1?{maximumSignificantDigits:4}:{maximumFractionDigits:2}).format(x):'Not known';
   const text=x=>typeof x==='string'?x:'';
   const list=x=>Array.isArray(x)?x:[];
   const denominations=Object.freeze({divine:'Divine',chaos:'Chaos',exalted:'Exalted'});
@@ -20,9 +20,41 @@
     const target=document.getElementById('trade-adviser-screen'),status=document.getElementById('trade-adviser-status');
     const state={view:'sell',active:false,slim:false,revision:0,busy:false,market:null,advice:null,loot:null,
       catalog:[],prefs:{...DEFAULT},draft:null,form:{},lootMode:false,watch:[],alerts:[],orders:[],stats:null,
-      orderDraft:null,explanation:'',exportText:null,message:''};
-    let fieldCount=0;
-    const league=()=>text(getLeague())||'Conquerors of Wraeclast';
+      orderDraft:null,explanations:Object.create(null),exportText:null,message:'',currentLeague:null,
+      completedLimit:200,marketItem:null,comparison:null,leagueComparison:null,recheck:null,refreshLeague:false};
+    let fieldCount=0,ageTimer=null;
+    const league=()=>text(getLeague()).trim()||'Conquerors of Wraeclast';
+    const sameLeague=(a,b)=>text(a).trim().toLowerCase()===text(b).trim().toLowerCase();
+    const fresh=row=>!!row&&(!row.league||sameLeague(row.league,league()))&&
+      (!row.expiresAt||Date.parse(row.expiresAt)>now())&&
+      (!row.hourIso||now()-Date.parse(row.hourIso)<=7200000);
+    function ageText(result){
+      const at=Date.parse(result.hourIso);
+      return n(at)?'Prices to '+new Date(at).toISOString().slice(11,16)+' UTC, '+
+        Number((Math.max(0,now()-at)/3600000).toFixed(1))+'h old.':text(result.ageText);
+    }
+    function clearAgeTimer(){
+      if(ageTimer!==null&&typeof clearTimeout==='function')clearTimeout(ageTimer);
+      ageTimer=null;
+    }
+    function watchAge(){
+      clearAgeTimer();
+      if(typeof setTimeout!=='function'||!state.active)return;
+      const cards=[state.advice,...list(state.loot?.listable),state.orderDraft].filter(r=>r?.expiresAt&&fresh(r));
+      if(!cards.length)return;
+      const next=Math.min(...cards.map(c=>Date.parse(c.expiresAt)-now()));
+      ageTimer=setTimeout(()=>{ageTimer=null;render();},Math.max(1,next));
+    }
+    function dropExpired(){
+      let dropped=false;
+      if(state.advice?.strong&&!fresh(state.advice)){state.advice=null;dropped=true;}
+      if(state.loot?.listable){
+        const valid=state.loot.listable.filter(fresh);
+        if(valid.length!==state.loot.listable.length){state.loot={...state.loot,listable:valid};dropped=true;}
+      }
+      if(state.orderDraft?.callId&&!fresh(state.orderDraft)){state.orderDraft=null;dropped=true;}
+      if(dropped)tell('That advice has expired or is for a different league. Check prices again.');
+    }
     function dom(tag,label,attrs={},children=[]){
       const node=lines(document,tag);
       if(label!=null)node.textContent=String(label);
@@ -69,13 +101,14 @@
       return element;
     }
     function resetResults(){
-      state.advice=null;state.loot=null;state.explanation='';
+      state.advice=null;state.loot=null;state.explanations=Object.create(null);
     }
     function resetPane(){
       state.revision++;state.busy=false;state.exportText=null;
     }
     async function request(method,input,{message='Checking...',error=true,exclusive=true}={}){
       if(!state.active||typeof api?.[method]!=='function'||exclusive&&state.busy)return null;
+      if(!sameLeague(state.currentLeague,league())){void onLeagueChanged();return null;}
       const rev=state.revision,startLeague=league();
       if(exclusive)state.busy=true;
       if(message)tell(message);
@@ -141,7 +174,7 @@
       return dom('datalist',null,{id:'ta-catalog-items'},state.catalog.slice(0,5000).map(item=>dom('option',null,{value:item.name})));
     }
     async function checkTrade(){
-      resetResults();
+      resetResults();state.leagueComparison=null;render();
       const qty=parseNum(String(state.form.qty??''));
       const side=state.view;
       if(!text(state.form.item).trim()||!Number.isSafeInteger(qty)||qty<1){
@@ -154,7 +187,7 @@
       render();
     }
     async function checkLoot(){
-      resetResults();
+      resetResults();state.leagueComparison=null;render();
       const rawText=text(state.form.loot);
       if(!rawText.trim()){tell('Paste the items you want to check.');render();return;}
       const reply=await request('adviseLootBatch',{league:league(),rawText});
@@ -166,6 +199,8 @@
       if(!reply)return;
       const q=reply.query;
       if(q.intent==='check'){
+        state.marketItem=q.itemId?{item:q.itemId,qty:q.qty??1}:null;
+        state.comparison=null;
         await setView('market');
         if(q.goldCaution)tell('Set a Gold budget to compare what you can afford; nothing has been traded.');
       }else{
@@ -177,12 +212,15 @@
       return o.gold?.known?fmt(o.gold.gold)+' Gold':'Gold fee: enter from game';
     }
     function displayOptions(result,actionable){
+      const checkedPrice=o=>fmt(o.historicalUnitsPerItem)+' per item (past trades)'+
+        (!actionable&&result.requestedQty>1&&n(o.historicalUnitsPerItem)?
+          '; about '+fmt(o.historicalUnitsPerItem*result.requestedQty)+' for '+result.requestedQty:'');
       const cells=(values,tag)=>dom('tr',null,{},values.map(v=>dom(tag,v,tag==='th'?{scope:'col'}:{})));
       return dom('details',null,{class:'ta-details'},[dom('summary','More Trader Details'),
         dom('div',null,{class:'ta-table-wrap'},[dom('table',null,{'aria-label':'Currency comparison'},[
           dom('thead',null,{},[cells(['Currency','Checked price','Gold','Divine traded an hour','Value per 1M Gold'],'th')]),
           dom('tbody',null,{},list(result.options).map(o=>cells([o.name||currency(o.currency),
-            actionable&&o.ratio?o.ratio:fmt(o.historicalUnitsPerItem)+' per item (past trades)',
+            actionable&&o.ratio?o.ratio:checkedPrice(o),
             actionable&&o.ratio?optionText(o):'Not an order',
             fmt(o.hourlyDivVol),actionable?fmt(o.valuePerMillionGold):'Not shown'],'td'))),
         ])]),
@@ -191,15 +229,15 @@
         result.data?.possiblyTruncated?note('Some exchange markets may be missing.'):null,
         actionable&&result.callId?action('Explain in plain words',async()=>{
           const reply=await request('explainDeterministic',result.callId,{message:''});
-          if(reply){state.explanation=text(reply.text);render();}
+          if(reply&&fresh(result)){state.explanations[result.callId]=text(reply.text);render();}
         }):null,
-        state.explanation?note(state.explanation):null]);
+        actionable&&result.callId&&state.explanations[result.callId]?note(state.explanations[result.callId]):null]);
     }
     function prefillOrder(result){
       const b=result.best, item=result.item;
-      if(!b||!item)return;
+      if(!b||!item||!fresh(result)){render();return;}
       const sell=result.side==='sell';
-      state.orderDraft={callId:result.callId,side:result.side,item:item.id,qty:String(b.itemQty),
+      state.orderDraft={callId:result.callId,expiresAt:result.expiresAt,hourIso:result.hourIso,league:league(),side:result.side,item:item.id,qty:String(b.itemQty),
         payCurrency:sell?item.id:b.currency,payAmount:String(sell?b.itemQty:b.currencyAmount),
         receiveCurrency:sell?b.currency:item.id,receiveAmount:String(sell?b.currencyAmount:b.itemQty),goldCharged:'',notes:''};
       return setView('log');
@@ -210,26 +248,27 @@
     function card(result){
       if(!result)return null;
       const best=result.best;
-      const strong=result.strong===true&&best&&(!result.expiresAt||Date.parse(result.expiresAt)>now());
+      const strong=result.strong===true&&best&&fresh(result);
       const header=result.item?(result.side==='sell'?'SELL ':'BUY ')+result.requestedQty+' \u00d7 '+result.item.name:'Trade advice';
       const checks=list(result.warnings).map(w=>dom('li',w.text));
       const goldTarget=result.side==='sell'?best?.currency:result.item?.id;
       const goldInput={};
       const alternatives=strong?list(result.options).filter(o=>o.currency!==best.currency):[];
-      return box(dom('h3',header),result.ageText?note(result.ageText,'ta-age'):null,
+      return box(dom('h3',header),ageText(result)?note(ageText(result),'ta-age'):null,
         checks.length?dom('ul',null,{class:'ta-warning','aria-label':'Market warnings'},checks):null,
         dom('p',strong?(result.side==='sell'?'Ask for ':'Pay with ')+currency(best.currency).toUpperCase()+
           ' \u2014 '+best.ratio+' \u2014 '+optionText(best):result.strong?'This checked advice has expired. Check again.':
           text(result.summary)||text(result.error)||'No strong advice for this item right now.',{class:'ta-primary-result'}),
         ...alternatives.map(o=>note((o.eligible&&o.ratio?'Or ':'Avoid ')+currency(o.currency).toUpperCase()+
           (o.eligible&&o.ratio?' \u2014 '+o.ratio+' \u2014 '+optionText(o):' \u2014 not suitable for these limits.'))),
-        strong&&!best.gold?.known&&goldTarget?form([field('Gold per unit received','gold',goldInput,{type:'number',required:true})],
+        (strong&&!best.gold?.known||result.side==='buy'&&result.goldFeeMissing===true)&&goldTarget?
+          box(note('Gold fee: enter from game'),form([field('Gold per unit received','gold',goldInput,{type:'number',required:true})],
           'Save fee on this PC',async()=>{
             const value=parseNum(String(goldInput.gold??''));
             if(!Number.isSafeInteger(value)||value<0){tell('Enter the whole Gold fee shown in game.');return;}
             const reply=await request('setGoldFee',[goldTarget,value],{message:'Saving on this PC...'});
             if(reply){tell('Gold fee saved. Check prices again to use it.');state.advice=null;state.loot=null;render();}
-          }):null,
+          })):null,
         line('Why',strong?result.why:null),
         line('Wait',strong?result.wait?.summary:null),
         line('Risk',n(result.risk?.hourlyMove90Pct)?'Price moves were at most '+fmt(result.risk.hourlyMove90Pct)+'% in 9 out of 10 observed hours.':null),
@@ -245,7 +284,9 @@
       const basket=(label,rows,body)=>box(dom('h3',label),...(rows.length?rows.map(body):[note('None.')]));
       return dom('div',null,{},[
         basket('Worth Listing',list(l.listable),card),
-        basket('Not Worth Listing',list(l.notWorthListing),r=>note((r.item?.name??'Item')+': '+(r.reason||'No strong advice.'))),
+        basket('Not Worth Listing',list(l.notWorthListing),r=>box(
+          note((r.item?.name??'Item')+': '+(r.reason||'No strong advice.')),
+          ...list(r.warnings).filter(w=>w.text&&w.text!==r.reason).map(w=>note(w.text,'ta-warning')))),
         basket('Not on the Currency Exchange',list(l.notOnExchange),r=>note(r.name+': '+r.reason)),
       ]);
     }
@@ -257,7 +298,12 @@
           'Check these items',checkLoot):
           form([field('Exchange item','item',state.form,{limit:140,datalist:'ta-catalog-items',required:true}),
             field('Quantity','qty',state.form,{type:'number',required:true})],state.view==='sell'?'Check sale':'Check purchase',checkTrade),
-        catalogOptions(),loot?lootCards():card(state.advice)];
+        catalogOptions(),loot?lootCards():card(state.advice?.side===state.view?state.advice:null),
+        state.leagueComparison?.item&&state.leagueComparison.side===state.view?
+          box(dom('h3','Checked prices: '+state.leagueComparison.item.name),
+            note('Past prices only. Check again for advice.'),
+            ...list(state.leagueComparison.warnings).map(w=>note(w.text,'ta-warning')),
+            displayOptions(state.leagueComparison,false)):null];
     }
     async function openMarket(){
       const ref=state.revision;
@@ -272,7 +318,15 @@
       if(!state.active||ref!==state.revision)return;
       const held=await request('evaluateHoldings',{league:league()},{message:''});
       if(held)state.alerts=list(held.alerts);
-      if(state.active&&ref===state.revision)render();
+      if(state.active&&ref===state.revision){
+        if(state.marketItem)await compareItem(state.marketItem);
+        if(state.active&&ref===state.revision)render();
+      }
+    }
+    async function compareItem(input){
+      const rev=state.revision,start=league();
+      const r=await request('adviseTrade',{...input,side:'sell',league:league(),priceCheckOnly:true},{message:'',error:false});
+      if(state.active&&rev===state.revision&&sameLeague(start,league()))state.comparison=r??null;
     }
     function marketView(){
       const r=state.market;
@@ -283,6 +337,11 @@
         note('Flip calls stay off until real logged fills prove they work.'),
         r?.exDrift7dPct<-10?note('Exalted lost '+fmt(-r.exDrift7dPct)+'% against Divine in the last seven days.','ta-warning'):null,
         action('Check prices again',openMarket)),
+        state.comparison?.item?box(dom('h3','Checked prices: '+state.comparison.requestedQty+' × '+state.comparison.item.name),
+          ageText(state.comparison)?note(ageText(state.comparison),'ta-age'):null,
+          note('Past prices only. No order was suggested or placed.'),
+          ...list(state.comparison.warnings).map(w=>note(w.text,'ta-warning')),
+          displayOptions(state.comparison,false)):state.marketItem?note('No checked price for that item in this league.'):null,
         box(dom('h3','My Holdings'),
           note('This list stays on this PC. It never places orders.'),
           form([field('Held exchange item','holding',state.form,{limit:140,datalist:'ta-catalog-items',required:true}),
@@ -328,7 +387,8 @@
         field('Gold charged (optional)','goldCharged',order,{type:'number'}),
         field('Local note (optional)','notes',order,{limit:600}),
       ],'Save placed order',async()=>{
-        const out=await request('logOrder',{...order,qty:parseNum(order.qty),payAmount:parseNum(order.payAmount),
+        if(order.callId&&!fresh(order)){render();return;}
+        const out=await request('logOrder',{...order,league:league(),qty:parseNum(order.qty),payAmount:parseNum(order.payAmount),
           receiveAmount:parseNum(order.receiveAmount),goldCharged:parseNum(order.goldCharged)});
         if(out){state.orderDraft=null;tell('Order saved on this PC.');await loadLog();}
       });
@@ -336,7 +396,7 @@
     function orderRecord(order){
       const edit={filledQty:String(order.filledQty??0),goldCharged:'',actualNetDivine:'',holdDivineBaseline:''};
       async function mark(status){
-        const params={id:order.id,status,filledQty:status==='filled'?order.qty:status==='cancelled'?order.filledQty:parseNum(edit.filledQty),
+        const params={id:order.id,status,filledQty:status==='filled'?order.qty:parseNum(edit.filledQty),
           goldCharged:parseNum(edit.goldCharged),actualNetDivine:parseNum(edit.actualNetDivine),holdDivineBaseline:parseNum(edit.holdDivineBaseline)};
         const out=await request('updateOrderStatus',params,{message:'Saving on this PC...'});
         if(out)await loadLog();
@@ -352,6 +412,8 @@
     }
     function logView(){
       const stats=state.stats,p=stats?.calibrationProgress;
+      const open=state.orders.filter(o=>['open','partial'].includes(o.status)).reverse();
+      const done=state.orders.filter(o=>!['open','partial'].includes(o.status)).reverse();
       return [box(dom('h3','My Trade Log'),note('Record orders you already placed in game. This log stays on this PC.'),
         state.orderDraft?note('Check these amounts against the order you placed. Nothing has been placed for you.'):null,
         orderForm()),
@@ -365,48 +427,84 @@
           line('Divine difference per 1M Gold',fin(stats.divinePerMillionGold,' Divine')),
           group(action('Export JSON',()=>exportLog('json')),action('Export CSV',()=>exportLog('csv'))),
           state.exportText!==null?dom('pre',state.exportText,{class:'ta-export',tabindex:'0','aria-label':'Local export text'}):null):null,
-        ...state.orders.slice(-200).reverse().map(orderRecord)];
+        ...open.map(orderRecord),...done.slice(0,state.completedLimit).map(orderRecord),
+        done.length>state.completedLimit?action('Show older completed',()=>{state.completedLimit+=200;render();}):null];
     }
     async function setView(next){
       resetPane();
-      state.view=next;state.advice=null;state.loot=null;state.explanation='';tell('');render();
+      state.view=next;tell('');render();
       target?.querySelector?.('[data-ta-view-heading]')?.focus?.();
       if(next==='market')await openMarket();
       if(next==='log')await loadLog();
     }
     function render(){
       if(!target||!state.active)return;
+      dropExpired();
       const heading=VIEWS.find(([name])=>name===state.view)?.[1]||'Sell';
       target.replaceChildren(
         dom('h2','What do you want to do: Sell, Buy, or Check Market?'),
+        note('League: '+league(),'ta-age'),
         dom('nav',null,{'aria-label':'Trade Adviser sections',class:'ta-row'},VIEWS.map(([id,label])=>
           action(label,()=>setView(id),{'aria-pressed':state.view===id}))),
         form([field('Ask a quick question','query',state.form,{limit:300,placeholder:'Sell 5 Omen of Whittling'})],'Ask',submitQuery),
         settings(),dom('h2',heading,{tabindex:'-1','data-ta-view-heading':''}),
         ...(state.view==='market'?marketView():state.view==='log'?logView():trading()).filter(Boolean)
       );
+      watchAge();
     }
     function init(){if(status)status.textContent='';}
+    function setLeague(){
+      const next=league(),previous=state.currentLeague;
+      if(sameLeague(previous,next))return false;
+      state.currentLeague=next;
+      if(previous===null)return false;
+      const before=state.advice??state.leagueComparison;
+      if(before?.item&&before.side===state.view)state.recheck={item:before.item.id,qty:before.requestedQty,side:before.side};
+      resetPane();resetResults();state.orderDraft=null;state.leagueComparison=null;
+      state.market=null;state.comparison=null;state.catalog=[];state.alerts=[];
+      state.refreshLeague=true;
+      return true;
+    }
+    async function refreshForLeague(){
+      state.refreshLeague=false;
+      if(state.view==='market')await openMarket();
+      else {
+        const rev=state.revision,input=state.recheck;
+        state.recheck=null;
+        await readMarket();
+        if(input&&rev===state.revision){
+          const r=await request('adviseTrade',{...input,league:league(),priceCheckOnly:true},{message:'',error:false});
+          if(r&&rev===state.revision){state.leagueComparison=r;render();}
+        }
+      }
+    }
+    async function onLeagueChanged(){
+      if(!setLeague()||!state.active)return;
+      tell('League changed. Checking prices for '+league()+'.');render();
+      await refreshForLeague();
+    }
     async function onTabOpened(){
       if(!tab||!target)return;
-      if(state.active)return;
-      state.active=true;render();
+      if(state.active){await onLeagueChanged();render();return;}
+      setLeague();state.active=true;render();
       const out=await request('getPrefs',undefined,{message:''});
-      if(out){state.prefs=out.prefs;state.draft=null;render();}
+      if(!state.active)return;
+      if(out){state.prefs=out.prefs;render();}
+      if(state.refreshLeague)await refreshForLeague();
+      else if(state.view==='market')await openMarket();
       if(state.view==='log')await loadLog();
     }
     function onHidden(){
-      state.active=false;resetPane();
+      state.active=false;resetPane();clearAgeTimer();
       delete state.form.loot;delete state.form.query;
-      state.exportText=null;state.orderDraft=null;state.advice=null;state.loot=null;state.market=null;
-      state.catalog=[];state.watch=[];state.alerts=[];state.orders=[];state.stats=null;state.explanation='';
+      state.orders=[];state.stats=null;
       target?.replaceChildren();tell('');
     }
     function onSlimModeChanged(slim){
       state.slim=slim===true;
       tab?.classList.toggle('ta-slim',state.slim);
     }
-    return {init,onTabOpened,onHidden,onSlimModeChanged};
+    return {init,onTabOpened,onHidden,onSlimModeChanged,onLeagueChanged};
   }
   window.createTradeAdviser=createTradeAdviser;
   window.POE2_TRADE_ADVISER_COPY=Object.freeze({check:CHECK,footer:FOOT});

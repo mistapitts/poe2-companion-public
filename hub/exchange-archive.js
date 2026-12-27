@@ -162,11 +162,12 @@ function validHour(snapshot,hour){
 }
 // These tiny receipts contain only poll timing, never unpublished prices,
 // item data or credentials. An exclusive marker preserves the cap on restart.
-function createHourGate(dir,lane){
+function createHourGate(dir,lane,{cooldownLane=lane,releaseOnDenial=false}={}){
   if(dir!==null&&(!path.isAbsolute(dir)||/^(?:\\\\|\/\/)/.test(dir)))throw new TypeError('Use a local exchange folder.');
-  if(!/^[a-z-]{1,24}$/.test(lane))throw new TypeError('Unknown polling lane.');
-  let last=null,lastAt=-Infinity,until=0;
-  const pace=dir&&path.join(dir,'poll-'+lane+'-cooldown.json');
+  const validLane=/^[a-z][a-z0-9-]{0,40}$/;
+  if(!validLane.test(lane)||!validLane.test(cooldownLane))throw new TypeError('Unknown polling lane.');
+  let last=null,until=0,lease=null;
+  const pace=dir&&path.join(dir,'poll-'+cooldownLane+'-cooldown.json');
   const mark=hour=>path.join(dir,'poll-'+lane+'-'+hour+'.lock');
   function available(now){
     if(now<until)return false;
@@ -180,20 +181,15 @@ function createHourGate(dir,lane){
   }
   return {
     claim(hour,now){
-      if(last===hour||now-lastAt<3600000||!available(now))return false;
+      if(!finite(now)||!Number.isSafeInteger(hour)||hour<0||hour!==finishedHour(now)||
+        last!==null&&hour<=last||!available(now))return false;
+      const owner=releaseOnDenial?randomUUID():null;
       if(dir){
         fs.mkdirSync(dir,{recursive:true});
-        const previous=mark(hour-HOUR);
-        try{
-          const info=fs.lstatSync(previous);
-          if(!info.isFile()||info.size>40)return false;
-          const receipt=JSON.parse(fs.readFileSync(previous,'utf8'));
-          if(!finite(receipt.at)||now-receipt.at<3600000)return false;
-        }catch(e){if(e.code!=='ENOENT')return false;}
         let fd;
         try{fd=fs.openSync(mark(hour),'wx',0o600);}
         catch(e){if(e.code==='EEXIST')return false;throw e;}
-        try{fs.writeFileSync(fd,JSON.stringify({at:now}));fs.fsyncSync(fd);}
+        try{fs.writeFileSync(fd,JSON.stringify({at:now,...(owner?{owner}:{})}));fs.fsyncSync(fd);}
         finally{fs.closeSync(fd);}
         const receiptPattern=new RegExp('^poll-'+lane+'-(\\d{1,12})\\.lock$');
         try {
@@ -206,7 +202,19 @@ function createHourGate(dir,lane){
           }
         } catch {}
       }
-      last=hour;lastAt=now;return true;
+      lease=owner?{hour,owner,previous:last}:null;
+      last=hour;return true;
+    },
+    releaseDenied(hour){
+      if(!lease||lease.hour!==hour||last!==hour)return false;
+      if(dir){
+        try{
+          const file=mark(hour),st=fs.lstatSync(file);
+          if(!st.isFile()||st.size>150||JSON.parse(fs.readFileSync(file,'utf8')).owner!==lease.owner)return false;
+          fs.unlinkSync(file);
+        }catch{return false;}
+      }
+      last=lease.previous;lease=null;return true;
     },
     defer(end){
       if(!finite(end))return;
@@ -216,6 +224,13 @@ function createHourGate(dir,lane){
       let own=false;
       try{
         fs.mkdirSync(dir,{recursive:true});
+        try{
+          const st=fs.lstatSync(pace);
+          if(st.isFile()&&st.size<=96){
+            const old=JSON.parse(fs.readFileSync(pace,'utf8')).until;
+            if(finite(old))until=Math.max(until,old);
+          }
+        }catch{}
         const fd=fs.openSync(tmp,'wx',0o600);own=true;
         try{fs.writeFileSync(fd,JSON.stringify({until}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
         fs.renameSync(tmp,pace);
