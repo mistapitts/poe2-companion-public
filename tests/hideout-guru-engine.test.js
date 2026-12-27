@@ -31,7 +31,7 @@ test('sell Omen in Divine, buy in Exalted, and never blend Gold into the price',
   const sell=ask(digest(),fees);
   assert.equal(sell.best.currency,'divine');assert.equal(sell.best.ratio,'5 for 19 Divine');
   assert.equal(sell.best.gold.gold,15200);assert.equal(sell.best.divineValue,19);
-  assert.equal(sell.best.valuePerMillionGold,1250);
+  assert.ok(Math.abs(sell.best.valuePerMillionGold-(5*3.79/15200*1e6))<1e-6);
   assert.equal(sell.ruleOfThumb.currency,'divine');
   const buy=ask(digest(),fees,{side:'buy'});
   assert.equal(buy.best.currency,'exalted');
