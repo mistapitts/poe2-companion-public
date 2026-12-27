@@ -630,4 +630,37 @@ test('RC7 P1/P2 regressions: ilvl<=35 full-price Sanguar across classes, multi-s
     assert.equal(bfRisk.usesUnverifiedOdds,true);
     assert.equal(bfRisk.insideBudgetPct,null);
   }
+
+  // 5. 5-mod ilvl 35 Rare Ruby Ring with Sanguar Oil priced solves cleanly without OVER_BUDGET
+  const mana1=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedMana'&&pack.mods[id].level===1);
+  const light1=pack.pools[rb.pool].find(id=>pack.mods[id].family==='LightningResistance'&&pack.mods[id].level===1);
+  const rare5=`Item Class: Rings\nRarity: Rare\nTest Ring\nRuby Ring\n--------\nItem Level: 35\n--------\n`+
+    [life1Id,mana1,coldId,lowFireId,light1].map(id=>{
+      const m=pack.mods[id];
+      return `{ ${m.side==='prefix'?'Prefix':'Suffix'} Modifier "${m.name}" (Modifier Level: ${m.level}) }\n${m.lines[0].replace(/\(\d+-\d+\)/,String(m.rolls[0][0]))}`;
+    }).join('\n');
+  const r5Plan=await runFull({baseId:ringId,pool:rb.pool,itemLevel:35,rawText:rare5,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:33}],basePrice:2,
+    prices:{...fullPrices,'Omen of Sinistral Annulment':.5,'Omen of Dextral Annulment':.5},manualAction:true});
+  assert.equal(r5Plan.ok,true,JSON.stringify(r5Plan));
+  assert.equal(r5Plan.partial,false);
+
+  // 6. Already-applied Upgrading Forgemark keeps bench finish even when Sanguar Oil is banned/unpriced
+  const markedBanned=await runFull({baseId:ringId,pool:rb.pool,itemLevel:12,rawText:marked12,
+    upgradeHint:{side:'suffix',id:lowFireId},
+    goals:[{side:'suffix',families:['FireResistance'],minLevel:12}],basePrice:10,
+    prices:{'Orb of Transmutation':.2,'Orb of Augmentation':.3},bans:['Sanguar Oil'],manualAction:true});
+  assert.equal(markedBanned.ok,true,JSON.stringify(markedBanned));
+  assert.equal(markedBanned.step.click.use,'Finish the marked modifier');
+
+  // 7. Post-roll banPrice prices the current rolled/finished item (0 Ex once Finished!)
+  const doneCheck=await runFull({baseId:ringId,pool:rb.pool,itemLevel:12,rawText:ring12Fire,
+    goals:[{side:'suffix',families:['FireResistance'],minLevel:12}],basePrice:10,
+    prices:{'Sanguar Oil':2,'Orb of Transmutation':.2},manualAction:true});
+  assert.equal(doneCheck.ok,true);
+  await host.step({rawText:marked12});
+  const finStep=await host.step({rawText:fracFire12});
+  assert.equal(finStep.step.click.use,'Finished');
+  const banAfter=await host.variant({kind:'ban',material:'Sanguar Oil',manualAction:true});
+  assert.equal(banAfter.ok,true);assert.equal(banAfter.result.extra,0);
 });

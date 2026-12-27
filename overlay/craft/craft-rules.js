@@ -210,30 +210,24 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
   const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
   const cls = base?.cls || '';
-  const sangGroup = /^(?:bows?|crossbows?|spears?|quarterstaves|maces?|(?:one|two) hand (?:maces|swords)|swords?|daggers?|traps?|wands?|staves|talismans)$/i.test(cls) || /quivers/i.test(cls) ? 0
+  const sangGroup = /^(?:bows?|crossbows?|spears?|quarterstaves|maces?|(?:one|two) hand (?:maces|swords)|swords?|daggers?|traps?|wands?|staves|sceptres?|talismans)$/i.test(cls) || /quivers/i.test(cls) ? 0
     : /(?:armou?rs?|helmets|gloves|boots|shields|targes|bucklers|foci)/i.test(cls) || /belts/i.test(cls) ? 1
     : /^(?:rings|amulets)$/i.test(cls) ? 2 : -1;
   const classSanguar = sangGroup >= 0 ? ['Sanguar Resin','Sanguar Thread','Sanguar Oil'][sangGroup] : null;
   const upMarkPriced = itemLevel <= 35 && Boolean(classSanguar) &&
     !bannedKeys.has(key(classSanguar)) && (!pricedKeys || pricedKeys.has(key(classSanguar)));
   const keepConcreteIds = new Set();
-  if (compact && upMarkPriced) {
-    const pastedIds = new Set();
+  if (compact) {
     for (const m of (request.item?.mods || [])) {
-      if (m?.id) pastedIds.add(m.id);
-      if (m?.upgradedFromId) pastedIds.add(m.upgradedFromId);
+      if (m?.mark === 'upgrading' && m.upgradedFromId) keepConcreteIds.add(m.upgradedFromId);
     }
-    for (const r of regular) {
-      if (r.virtual || r.level > itemLevel) continue;
-      if (goalFamilies.has(r.family) || pastedIds.has(r.id)) {
-        keepConcreteIds.add(r.id);
-        if (pastedIds.has(r.id) && r.level <= 35) {
-          const better = regular.filter(o => !o.virtual && o.family === r.family && o.side === r.side && o.level > r.level && o.level <= itemLevel);
-          if (better.length) {
-            const nextLvl = Math.min(...better.map(o => o.level));
-            for (const o of better) if (o.level === nextLvl) keepConcreteIds.add(o.id);
-          }
-        }
+    if (upMarkPriced) {
+      for (const r of regular) {
+        if (r.virtual || r.goal >= 0 || r.level > 35 || !goalFamilies.has(r.family)) continue;
+        const better = regular.filter(o => !o.virtual && o.family === r.family && o.side === r.side && o.level > r.level && o.level <= itemLevel);
+        if (!better.length) continue;
+        const nextLvl = Math.min(...better.map(o => o.level));
+        if (better.some(o => o.level === nextLvl && o.goal >= 0)) keepConcreteIds.add(r.id);
       }
     }
   }

@@ -212,7 +212,7 @@ function startWorker(port,meta) {
           }
           if(/^Sanguar (?:Resin|Thread|Oil)$/i.test(nextCard.click?.use||'')&&stepItem?.mods?.length) {
             const eligible=stepItem.mods.filter(m=>m.id&&!m.fractured&&!m.unrevealed&&!m.mark);
-            if(eligible.length===1) pendingUpgrade={baseId:request?.baseId,itemLevel:request?.itemLevel,side:eligible[0].side,id:eligible[0].id};
+            pendingUpgrade=eligible.length===1?{baseId:request?.baseId,itemLevel:request?.itemLevel,side:eligible[0].side,id:eligible[0].id}:null;
           } else if(!stepItem?.mods?.some(m=>m.mark==='upgrading')) {
             pendingUpgrade=null;
           }
@@ -229,7 +229,8 @@ function startWorker(port,meta) {
           try {
             checkpoint(true);
             const options={...settings(true),makeVariantTick:()=>makeBudget({slim:meta.slim===true,check:()=>checkpoint(true),maxMs:15000})};
-            const result=msg.kind==='ban'?banPrice(active,active.request,msg.material,options):
+            const currentItem=lastItem&&lastItem!==initialItem?lastItem:null;
+            const result=msg.kind==='ban'?banPrice(active,active.request,msg.material,{...options,currentItem}):
               msg.kind==='shorter'?shorterShopping(active,active.request,recentCounts,options):
                 rankedPlans(active,active.request,{options});
             emit(msg.id,'reply',{ok:true,result});

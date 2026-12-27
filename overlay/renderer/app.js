@@ -8623,7 +8623,7 @@ async function init() {
     if (s === 'stale') {
       return 'Item copy request expired while queued — hover over the item and press the hotkey again.';
     }
-    if (s === 'clipboard_recovery_pending') {
+    if (s === 'clipboard_recovery_pending' || s === 'clipboard-recovery-pending') {
       return 'Waiting for previous Windows clipboard restoration to finish before copying. Try again in a moment.';
     }
     if (s === 'dispatch_failed') {

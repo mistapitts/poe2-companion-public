@@ -106,6 +106,14 @@ function itemLevelOptions(options){
 }
 function banPrice(best,request,material,options={}){
   if(typeof material!=='string'||!material.trim())fail('INPUT','Choose one material to leave out.');
+  const curItem=options.currentItem;
+  if(curItem) {
+    const curCard=stepCard(best,curItem);
+    if(curCard.click?.use==='Finished')return { material,extra:0 };
+    const baseVal=Number.isFinite(curCard.remaining?.average)?curCard.remaining.average:best.values[best.start];
+    const alternate=solveCraft({...request,item:curItem,bans:[...(request.bans||[]),material]},options);
+    return { material,extra:Math.max(0,alternate.values[alternate.start]-baseVal) };
+  }
   const alternate=solveCraft({...request,bans:[...(request.bans||[]),material]},options);
   return { material,extra:alternate.values[alternate.start]-best.values[best.start] };
 }

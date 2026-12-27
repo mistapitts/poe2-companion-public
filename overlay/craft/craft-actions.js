@@ -9,7 +9,7 @@ const sid = s => s === 0 ? 'Sinistral' : 'Dextral';
 const omen = name => 'Omen of ' + name;
 const bands = ['', 'Greater ', 'Perfect '];
 const variantName = (material, grade) => grade + material;
-const weapons = /^(?:bows?|crossbows?|spears?|quarterstaves|maces?|(?:one|two) hand (?:maces|swords)|swords?|daggers?|traps?|wands?|staves|talismans)$/i;
+const weapons = /^(?:bows?|crossbows?|spears?|quarterstaves|maces?|(?:one|two) hand (?:maces|swords)|swords?|daggers?|traps?|wands?|staves|sceptres?|talismans)$/i;
 const jewellery = /^(?:rings|amulets)$/i;
 const armour = /(?:armou?rs?|helmets|gloves|boots|shields|targes|bucklers|foci)/i;
 const supportedGrade = (name, itemLevel, f) => itemLevel >= f && !(f === 0 && /Bloodstone of Sevira/i.test(name));
@@ -315,15 +315,17 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     const candidates=removable().filter(([slot])=>!(slot&DESECRATE));
     if (candidates.length>=4) for (const [,i] of candidates) send(2,slots.map((s,j)=>j===i?s|LOCK:s),1/candidates.length);
   } else if (active==='mark' && rarity>0 && !hasLock && !hasMark && (!a.flag || !(a.flag&BLOOD) || !slots.some(s=>s&BLOOD))) {
-    const isConcreteUp = slot => {
+    const hasNext = r => !r.virtual && !r.abstract && r.level<=35 &&
+      model.rows.some(o=>o&&!o.virtual&&!o.abstract&&o.family===r.family&&o.side===r.side&&o.level>r.level&&o.level<=model.itemLevel);
+    const isUsefulUp = slot => (!model.compact || !model.collapse.has(slot&ID)) && hasNext(rowFor(slot));
+    const isCandidateUp = slot => {
       const r = rowFor(slot);
-      return !r.virtual && !r.abstract && r.level<=35 &&
-        model.rows.some(o=>o&&!o.virtual&&!o.abstract&&o.family===r.family&&o.side===r.side&&o.level>r.level&&o.level<=model.itemLevel);
+      return isUsefulUp(slot) || r.abstract || (model.compact && model.collapse.has(slot&ID) && hasNext(r));
     };
     let candidates=removable(a.side).filter(([slot])=>!(slot&MARK));
     if (a.flag&UP) {
-      if (!candidates.some(([slot])=>isConcreteUp(slot))) return false;
-      candidates=candidates.filter(([slot])=>isConcreteUp(slot)||(rowFor(slot).abstract&&rowFor(slot).junk));
+      if (!candidates.some(([slot])=>isUsefulUp(slot))) return false;
+      candidates=candidates.filter(([slot])=>isCandidateUp(slot));
     }
     for (const [slot,i] of candidates) {
       // A mark frees the original crafted and desecrated slots immediately.
@@ -339,7 +341,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     let eligible=rollPool(rest,rarity,side,slot&MP?50:slot&MG?35:0);
     if (slot&UP) {
       const r=rowFor(slot);
-      if (r.abstract && r.junk) { send(rarity,[...rest,(slot&ID)|LOCK],1); return true; }
+      if (r.abstract) { send(rarity,[...rest,(slot&ID)|LOCK],1); return true; }
       const better=model.rows.filter(o=>o&&!o.virtual&&!o.abstract&&o.family===r.family&&o.side===side&&o.level>r.level&&o.level<=model.itemLevel);
       if (!better.length) return false;
       const next=Math.min(...better.map(row=>row.level));

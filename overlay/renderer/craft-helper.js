@@ -136,6 +136,7 @@ function readCraftClipboardOnce(readClipboard) {
       put(STORE,{v:2,baseId:state.base.id,itemClass:state.itemClass,pool:state.base.pool,level:state.level,
         label:state.base.name.slice(0,80),basePrice:state.basePrice,finPrice:state.finPrice,budget:state.budget,spent:state.spent,
         goals:state.goals.map(g=>({side:g.side,families:g.families,...(g.modIds?{modIds:g.modIds}:{}),minLevel:g.minLevel,count:1,label:g.label})),
+        goalModIds:state.goalModIds,
         prices:state.prices,presets:state.presets,
         bans:[...state.bans].slice(0,400)});
     }
@@ -352,7 +353,7 @@ function readCraftClipboardOnce(readClipboard) {
         if(reply.step.click?.lord)state.pendingLord={side:reply.step.click.side,lord:reply.step.click.lord};
         else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
         if(reply.upgradeHint)state.pendingUpgrade=reply.upgradeHint;
-        else if(!state.item?.observed?.some(x=>x.mark==='upgrading')&&!/^Sanguar (?:Resin|Thread|Oil)$/i.test(reply.step.click?.use||''))state.pendingUpgrade=null;
+        else if(!state.item?.observed?.some(x=>x.mark==='upgrading'))state.pendingUpgrade=null;
         const overall={kind:'overall',title:'Best overall value',step:state.step,risk:null};
         state.plans=[overall];state.choice=overall;
         saveProject();show('step');
@@ -444,7 +445,7 @@ function readCraftClipboardOnce(readClipboard) {
           if(result.step.click?.lord)state.pendingLord={side:result.step.click.side,lord:result.step.click.lord};
           else if(!state.item?.observed?.some(x=>x.hidden))state.pendingLord=null;
           if(result.upgradeHint)state.pendingUpgrade=result.upgradeHint;
-          else if(!state.item?.observed?.some(x=>x.mark==='upgrading')&&!/^Sanguar (?:Resin|Thread|Oil)$/i.test(result.step.click?.use||''))state.pendingUpgrade=null;
+          else if(!state.item?.observed?.some(x=>x.mark==='upgrading'))state.pendingUpgrade=null;
         }
         if(result.risk)state.risk=result.risk;
         if(state.step){
@@ -465,7 +466,7 @@ function readCraftClipboardOnce(readClipboard) {
       if(!craftApi?.planV2){notify(WORDS.UNAVAILABLE);return;}
       const id='craft-'+(++gen);
       state.revision++;
-      state.pending=id;state.busy=true;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.shortList=null;
+      state.pending=id;state.busy=true;state.stepAwaiting=false;state.rolled=false;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.shortList=null;
       saveProject();notify(WORDS.WORKING);
       if(!refresh)show('plans');else render(false);
       const result=await craftApi.planV2({...draft,clientRequestId:id});
@@ -501,6 +502,7 @@ function readCraftClipboardOnce(readClipboard) {
           await chooseBase(base,Number.isInteger(saved.level)?saved.level:base.itemLevel);
           state.itemClass=base.itemClass;
           state.goals=list(saved.goals).filter(g=>['prefix','suffix'].includes(g.side)&&Array.isArray(g.families)).slice(0,6);
+          state.goalModIds=saved.goalModIds&&typeof saved.goalModIds==='object'&&!Array.isArray(saved.goalModIds)?{...saved.goalModIds}:{};
           state.bans=new Set(list(saved.bans).filter(s=>typeof s==='string').slice(0,400));
           state.prices=saved.prices&&typeof saved.prices==='object'&&!Array.isArray(saved.prices)?{...saved.prices}:{};
           state.presets=saved.presets&&typeof saved.presets==='object'&&!Array.isArray(saved.presets)?{...saved.presets}:{};
