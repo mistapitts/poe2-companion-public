@@ -53,7 +53,7 @@ function filteredSeries(hours,league) {
         const idKey=id+'|'+against;
         const earlier=(priors.get(idKey)||[]).filter(row=>hour-row.hour<=24*HOUR);
         const reference=earlier.length>=3?median(earlier.map(row=>row.price)):null;
-        if(reference!==null&&(price>reference*5||price<reference*.2))continue;
+        if(reference!==null&&(price>reference*5||price*5<reference-1e-12))continue;
         earlier.push({hour,price});priors.set(idKey,earlier);
         pairs[against]={price,units,quoteUnits};
       }
@@ -82,20 +82,18 @@ function filteredSeries(hours,league) {
 }
 function aggregateVolume(series,history,hour,span){
   const snapshots=history.filter(row=>row.hour<=hour&&row.hour>hour-span*HOUR);
-  // An hour that was not collected is unknown, not zero. Insist on
-  // sufficient coverage before giving an average a 12-/24-hour label.
-  if(snapshots.length<Math.ceil(span*.75))return null;
+  const covered=snapshots.filter(row=>!row.possiblyTruncated||series.has(row.hour));
+  // Missing data on an incomplete feed is not a zero-trade hour and
+  // must not let one observed market qualify as an entire history.
+  if(snapshots.length>=6&&covered.length<snapshots.length&&covered.length<Math.ceil(span*.5))return null;
   let total=0,seen=0;
-  for(const snap of snapshots) {
+  for(const snap of covered){
     const quote=series.get(snap.hour);
-    if(quote && !quote.unconverted && finite(quote.divVol)){
+    if(quote&&!quote.unconverted&&finite(quote.divVol)){
       total+=quote.divVol;seen++;
     }
   }
-  // Don't manufacture volume on a missing hour. Require coverage and be
-  // conservative about the denominator for covered, zero-item hours.
-  if(!seen)return null;
-  return total/(snapshots.filter(s=>!s.possiblyTruncated||series.has(s.hour)).length||seen);
+  return seen?total/covered.length:null;
 }
 function seriesItem(item,history,latest,now){
   const rows=item.rows, quote=rows.get(latest);
@@ -366,7 +364,7 @@ function createHourPoller({archive,history,now=Date.now}){
   function poll(){
     if(pending)return pending;
     const at=now(),hour=finishedHour(at);
-    if(stopped)return Promise.resolve(false);
+    if(stopped||history.officialCooldownUntil?.()>at)return Promise.resolve(false);
     try {if(archive.hasHour(hour)||!gate.claim(hour,at))return Promise.resolve(false);}
     catch{return Promise.resolve(false);}
     control=new AbortController();
@@ -383,4 +381,17 @@ function createHourPoller({archive,history,now=Date.now}){
   }
   return {poll,stop(){stopped=true;control?.abort();}};
 }
-module.exports={ExchangeArchive,HOUR,HOURS,CURRENCIES,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller};
+function startExchangeScheduler({poller,now=Date.now,jitterMs=Math.floor(Math.random()*20000),setTimer=setTimeout,clearTimer=clearTimeout}){
+  let timer=null,stopped=false;
+  function arm(){
+    if(stopped)return;
+    const at=now(),boundary=Math.floor(at/3600000)*3600000;
+    const delay=120000+Math.max(0,Math.min(20000,jitterMs));
+    const next=at<boundary+delay?boundary+delay:boundary+3600000+delay;
+    timer=setTimer(async()=>{try{await poller.poll();}finally{arm();}},Math.max(1,next-at));
+    timer.unref?.();
+  }
+  arm();
+  return ()=>{stopped=true;clearTimer(timer);poller.stop();};
+}
+module.exports={ExchangeArchive,HOUR,HOURS,CURRENCIES,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller,startExchangeScheduler};

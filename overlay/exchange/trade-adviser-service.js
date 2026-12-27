@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {createExchangeClient,customDigestUrl}=require('./exchange-client');
-const {createGoldFeeStore}=require('./gold-fees');
+const {createGoldFeeStore,goldItemId}=require('./gold-fees');
 const {createFillLog}=require('./fill-log');
 const {NO_DATA,leagueKey}=require('../../hub/exchange-archive');
 const {adviseTrade,adviseLootBatch,getOpportunities,evaluateHoldings,resolveItem,holdingsGapPct,CHECK,GGG_NOTICE}=require('../../hub/hideout-guru-engine');
@@ -96,6 +96,9 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(next.sourceMode==='custom'&&!next.customDigestUrl)return failed('Enter a public HTTPS price feed first.');
     saveLocal(prefsFile,{prefs:next});
     if(next.sourceMode!==current.sourceMode||next.customDigestUrl!==current.customDigestUrl)closeClients();
+    else if(Object.keys(DEFAULT).some(k=>next[k]!==current[k])){
+      sourceRevision++;explanations.clear();
+    }
     return {ok:true,prefs:next};
   }
   function create(mode,p){
@@ -117,6 +120,11 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(!local||Date.parse(local)<=now()||Date.parse(local)<=Date.parse(d.patchGuard?.pausedUntilIso??''))return d;
     return {...d,patchGuard:{active:true,pausedUntilIso:local,reason:'Prices are still settling after a patch.'}};
   }
+  function invalidateLeague(key){
+    if(!key)return;
+    digests.delete(key);
+    for(const [id,row] of explanations)if(leagueKey(row.league)===key)explanations.delete(id);
+  }
   async function getChecked(input={}){
     if(closed||networkAllowed()!==true)return null;
     const league=input.league===undefined?LC:words(input.league,80);
@@ -129,12 +137,21 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(leagueKey(receipt.digest.league)!==leagueKey(league))return null;
     const d=withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p);
     const k=leagueKey(league);
-    digests.delete(k);digests.set(k,d);if(digests.size>5)digests.delete(digests.keys().next().value);
+    const prior=digests.get(k);
+    if(prior&&d.hour<prior.hour)return null;
+    if(prior&&d.hour!==prior.hour)invalidateLeague(k);
+    digests.delete(k);digests.set(k,d);
+    if(digests.size>5)invalidateLeague(digests.keys().next().value);
     return {digest:d,mode,cached:receipt.cached===true};
   }
   async function getDigest(input){
-    const out=await getChecked(input);
-    if(!out)return failed();
+    const key=leagueKey(input?.league??LC),revision=sourceRevision;
+    let out=null;
+    try{out=await getChecked(input);}catch{}
+    if(!out){
+      if(sourceRevision===revision)invalidateLeague(key);
+      return failed();
+    }
     const d=out.digest;
     return {ok:true,mode:out.mode,cached:out.cached,hour:d.hour,hourIso:d.hourIso,dataAgeHours:d.dataAgeHours,
       league:d.league,marketStats:d.marketStats,leagueContext:d.leagueContext,
@@ -180,7 +197,8 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     }
     const rows=adviseLootBatch({...defaults,rawText:input.rawText});
     const issued=rows.listable.map(row=>({...rememberCall(row,digest),hourIso:digest.hourIso,league:digest.league}));
-    return {ok:true,...rows,listable:issued.filter(row=>row.strong),notWorthListing:[
+    return {ok:true,...rows,checkedHour:digest.hour,hourIso:digest.hourIso,league:digest.league,
+      listable:issued.filter(row=>row.strong),notWorthListing:[
       ...rows.notWorthListing,...issued.filter(row=>!row.strong).map(row=>({item:row.item,qty:row.requestedQty,reason:row.summary,warnings:row.warnings})),
     ]};
   }
@@ -231,7 +249,8 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     // The form may edit actual order values. These checked references are
     // never accepted from an untrusted renderer payload.
     const entry=fields(input,['side','item','qty','payCurrency','payAmount','receiveCurrency','receiveAmount','goldCharged','notes','holdDivineBaseline']);
-    const advised=record?.receipt?.best;
+    const prior=record?.receipt;
+    const advised=prior&&prior.side===entry.side&&goldItemId(prior.item)===goldItemId(entry.item)?prior.best:null;
     return {ok:true,order:fillLog.logOrder({...entry,advisedCurrency:advised?.currency,advisedRatio:advised?.ratio})};
   }
   return {

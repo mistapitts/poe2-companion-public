@@ -6,7 +6,7 @@ const dns=require('node:dns/promises');
 const nodeNet=require('node:net');
 const {randomUUID,createHash}=require('node:crypto');
 const {USER_AGENT,finishedHour,createExchangeHistory}=require('../../hub/ggg-exchange-history');
-const {ExchangeArchive,HOUR,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller}=require('../../hub/exchange-archive');
+const {ExchangeArchive,HOUR,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller,startExchangeScheduler}=require('../../hub/exchange-archive');
 
 const LIMIT=4*1024*1024;
 const MAX_CACHE_AGE=24*HOUR;
@@ -127,8 +127,9 @@ function writeCache(file,record){
     fs.renameSync(temp,file);
   }finally{if(opened)try{fs.unlinkSync(temp);}catch{}}
 }
+const officialFetch=(...args)=>fetch(...args);
 function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now,
-  canDispatch=()=>true,fetchImpl=(...a)=>fetch(...a),optionalRequest=loadCredentialFreeDigest}={}){
+  canDispatch=()=>true,fetchImpl=officialFetch,optionalRequest=loadCredentialFreeDigest,schedule=startExchangeScheduler}={}){
   if(!['standalone','custom'].includes(mode))throw new TypeError('Unknown exchange source.');
   const dir=cacheRef(userData);
   const archive=new ExchangeArchive({archiveDir:dir,now});
@@ -140,10 +141,13 @@ function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now
   const poller=createHourPoller({archive,history:createExchangeHistory({fetchImpl:(...args)=>{
     if(!allowed())throw new Error(NO_DATA);
     return fetchImpl(...args);
-  },now}),now});
+  },now,useSharedCooldown:fetchImpl===officialFetch&&now===Date.now}),now});
   const custom=mode==='custom'?customDigestUrl(customUrl):null;
   if(mode==='custom'&&!custom)throw new TypeError('The configured exchange source is not verified.');
   const sourceId=String(custom?.href??'GGG');
+  const stopScheduler=mode==='standalone'?schedule({now,poller:{
+    poll:()=>allowed()?poller.poll():Promise.resolve(false),stop:()=>poller.stop(),
+  }}):()=>poller.stop();
   function present(digest,cached=false){
     return {ok:true,cached,digest:{...digest,dataAgeHours:Math.max(0,(now()/1000-digest.hour-HOUR)/HOUR),
       ...(mode==='custom'?{operatorUnverified:true}:{})}};
@@ -191,6 +195,6 @@ function createExchangeClient({userData,mode='standalone',customUrl,now=Date.now
     if(!allowed())return unavailable;
     return received?present(received):prior?present(prior,true):unavailable;
   }
-  return {getDigest,close(){closed=true;life.abort();poller.stop();}};
+  return {getDigest,close(){if(closed)return;closed=true;life.abort();stopScheduler();}};
 }
 module.exports={createExchangeClient,customDigestUrl,publicAddress,validDigest,loadCredentialFreeDigest};

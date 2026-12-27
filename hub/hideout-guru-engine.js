@@ -54,12 +54,14 @@ function marketWarnings(digest,row,{now=Date.now()}={}){
   const spike=Date.parse(row?.spikeCooldownUntilIso||'');
   if(spike>now||row?.spikeCooldownActive===true&&!f(spike))add('SPIKE','Already moved. Wait for the prices to settle.');
   const floor=digest?.marketStats?.lateLeagueShrinkActive===true?150:100;
-  const available=Math.min(row?.totalHourlyDivVol12h??0,row?.totalHourlyDivVol24h??0);
-  if(!f(available)||available<floor){
-    const gathering=f(digest?.hoursStored)&&digest.hoursStored<18&&row?.totalHourlyDivVol24h==null;
-    add('THIN',gathering?'Still collecting finished hours. A checked price may be available, but advice needs more history.':
-      'Thin market: slower fills and prices can swing.');
-  }
+  const observed=row?.hoursObserved;
+  if(Number.isSafeInteger(observed)&&observed>0&&observed<3)
+    add('COLLECTING_HISTORY','Based on '+observed+' finished '+(observed===1?'hour':'hours')+
+      ' stored so far; wait and trend checks get sharper as more hours are collected.',false);
+  const v12=row?.totalHourlyDivVol12h,v24=row?.totalHourlyDivVol24h;
+  const available=f(v12)&&f(v24)?Math.min(v12,v24):null;
+  if(available===null)add('THIN','Not enough checked volume to recommend an order.');
+  else if(available<floor)add('THIN','Thin market: slower fills and prices can swing.');
   if(digest?.possiblyTruncated===true)add('TRUNCATED','This exchange hour reached the feed limit; some markets may be missing.');
   return {warnings,ageText,liquidityFloor:floor};
 }
@@ -94,32 +96,39 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
     if(!pair||!p(pair.price)||!p(pair.units)||!p(pair.hourlyDivVol)||!against||currency===row.id)return [];
     return [{currency,pair,against}];
   });
-  const thinSide=known.length?Math.min(...known.map(o=>o.pair.hourlyDivVol)):null;
-  const rowLimit=p(thinSide)?thinSide*.05:0;
   const fraction=settings.risk==='careful'?.75:1;
-  const hasHistoricalSpread=known.length>=2;
   const options=[];
   for(const {currency,pair,against} of known){
-    const cap=Math.max(0,Math.floor(Math.min(pair.units*.05,rowLimit*against/pair.price*fraction,
-      currencyBudget*against/pair.price)));
-    const executableQty=Math.min(qty,cap);
-    const requested=Math.min(qty,Math.floor(1e9));
+    const limit=Math.min(pair.hourlyDivVol*.05*fraction,currencyBudget);
+    const cap=Math.max(0,Math.floor(Math.min(pair.units*.05,limit*against/pair.price)));
+    const requested=qty;
+    let executableQty=Math.min(requested,cap);
+    const today=side==='sell'&&settings.holdTime==='today';
+    function quoteFor(units){
+      const raw=units*pair.price,fast=raw*.95;
+      const average=pickPairValue(side,raw);
+      const faster=side==='sell'?pickPairValue(side,fast):null;
+      const exactCurrencyAmount=today?fast:raw;
+      const {amount,tooCoarse:roundingTooCoarse}=today?faster:average;
+      const dive=amount===null?null:amount/against;
+      return {average,faster,exactCurrencyAmount,amount,roundingTooCoarse,dive,
+        within:dive!==null&&dive<=limit+1e-10};
+    }
+    let evaluated=quoteFor(executableQty);
+    // Rounding a near-cap sale up can cross the limit; try one fewer
+    // item and then run every eligibility check against that actual lot.
+    if(evaluated.dive!==null&&!evaluated.within&&executableQty>1){
+      executableQty--;evaluated=quoteFor(executableQty);
+    }
+    const {average,faster,exactCurrencyAmount,amount,roundingTooCoarse,dive,within}=evaluated;
     const exactDivineUnit=pair.price/against;
     const exactDivineValue=executableQty*exactDivineUnit;
-    const average=pickPairValue(side,executableQty*pair.price);
-    const faster=side==='sell'?pickPairValue(side,executableQty*pair.price*.95):null;
-    const today=side==='sell'&&settings.holdTime==='today';
-    const exactCurrencyAmount=executableQty*pair.price*(today ? .95 : 1);
-    const {amount,tooCoarse:roundingTooCoarse}=today?faster:average;
-    // Whole-unit rounding can add more than the available size or budget.
-    const dive=amount===null?null:amount/against;
-    const within=amount!==null&&dive<=Math.min(rowLimit*fraction,pair.hourlyDivVol*.05,currencyBudget)+1e-10;
     const receiveId=side==='sell'?currency:row.id;
     const receiveUnits=side==='sell'?amount:executableQty;
     const gold=within?goldQuote(goldFees,receiveId,receiveUnits):{known:false,gold:null,prompt:'Gold fee: enter from game'};
     const costWithin=gold.known?gold.gold<=goldBudget:goldBudget===Infinity;
-    const sizeExceeded=requested>cap;
-    const volumeThin=pair.hourlyDivVol<shared.liquidityFloor||(hasHistoricalSpread&&thinSide<shared.liquidityFloor);
+    const sizeExceeded=requested>executableQty;
+    const volumeThin=pair.hourlyDivVol<shared.liquidityFloor;
     const eligible=within&&!roundingTooCoarse&&costWithin&&!volumeThin&&warnings.every(w=>!w.hold);
     const valuePerMillionGold=within&&gold.known&&gold.gold>0?exactDivineValue/gold.gold*1e6:null;
     options.push({currency,name:CURRENCY_NAMES[currency],historicalUnitsPerItem:pair.price,hourlyDivVol:pair.hourlyDivVol,
@@ -133,28 +142,29 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
   const drift=currency=>currency==='exalted'?digest.divineRates?.exDrift7dPct:currency==='chaos'?digest.divineRates?.chaosDrift7dPct:null;
   if(options.some(o=>o.sizeExceeded))warnings.push({code:'ORDER_CAP',text:'The requested lot exceeds a checked size or budget limit. Any suggested lot is smaller.',hold:false});
   if(options.some(o=>o.overGoldBudget))warnings.push({code:'GOLD_BUDGET',text:'Some options cost too much Gold or the fee is not known.',hold:false});
-  if(options.some(o=>o.volumeThin)&&!warnings.some(w=>w.code==='THIN'))warnings.push({code:'THIN_SIDE',text:'The thinner currency market is below the trading minimum.',hold:true});
+  if(options.some(o=>o.volumeThin)&&!warnings.some(w=>w.code==='THIN'))warnings.push({code:'THIN_SIDE',
+    text:'One or more currency options are too thin for an order.',hold:false});
   for(const currency of ['exalted','chaos'])if(options.some(o=>o.currency===currency)&&drift(currency)<-10)
     warnings.push({code:'FALLING_CURRENCY',text:CURRENCY_NAMES[currency]+' lost more than 10% against Divine in the last seven days.',hold:false});
   const eligible=options.filter(x=>x.eligible&&!warnings.some(w=>w.hold));
-  // Never compare proceeds for different quantities. Order by checked unit
-  // price; when Gold actually limits the choice, use the separate Gold value.
-  const perUnit=o=>o.exactDivineUnit;
-  const goldLimited=side==='sell'&&goldBudget!==Infinity&&options.some(o=>o.overGoldBudget);
-  const best=eligible.sort((a,b)=>(goldLimited&&a.valuePerMillionGold!==null&&b.valuePerMillionGold!==null?
-    b.valuePerMillionGold-a.valuePerMillionGold:0)||
-    (side==='buy'?perUnit(a)-perUnit(b):perUnit(b)-perUnit(a))||b.itemQty-a.itemQty||a.currency.localeCompare(b.currency))[0]||null;
-  const busiest=options.find(o=>o.currency===row.busiestCurrency&&p(perUnit(o)));
+  // Compare actual executable offers of different sizes by one item,
+  // after all volume, rounding, Gold and budget checks have passed.
+  const perUnit=o=>o.divineValue/o.itemQty;
+  const compareOffers=(a,b)=>side==='buy'?perUnit(a)-perUnit(b):perUnit(b)-perUnit(a);
+  const best=eligible.sort((a,b)=>compareOffers(a,b)||b.itemQty-a.itemQty||a.currency.localeCompare(b.currency))[0]||null;
+  // Explain historical differences separately, without attributing a
+  // difference introduced by whole-number rounding to the market.
+  const busiest=options.find(o=>o.currency===row.busiestCurrency&&p(o.exactDivineUnit));
   const ruleOfThumb=side==='sell'?'divine':'exalted';
-  const free=options.find(o=>o.currency===ruleOfThumb&&p(perUnit(o)));
-  const compare=o=>best&&o?(side==='sell'?perUnit(best)/perUnit(o)-1:1-perUnit(best)/perUnit(o))*100:null;
-  const alternative=best?options.filter(o=>o!==best&&o.eligible&&o.itemQty===best.itemQty)
-    .sort((a,b)=>side==='buy'?perUnit(a)-perUnit(b):perUnit(b)-perUnit(a))[0]:null;
+  const free=options.find(o=>o.currency===ruleOfThumb&&p(o.exactDivineUnit));
+  const compare=o=>best&&o?(side==='sell'?best.exactDivineUnit/o.exactDivineUnit-1:1-best.exactDivineUnit/o.exactDivineUnit)*100:null;
+  const alternative=best?options.filter(o=>o!==best&&o.eligible&&o.itemQty===best.itemQty).sort(compareOffers)[0]:null;
   const adjusted=best&&best.currencyAmount>1?(best.currencyAmount-1)/convert(digest,best.currency):null;
   const changes=best?{oneUnitLessDivine:adjusted,alternativeCurrency:alternative?.currency??null,
     changesBest:adjusted!==null&&alternative?side==='sell'?alternative.divineValue>adjusted:alternative.divineValue<adjusted:null}:null;
+  const itemGoldFee=side==='buy'?goldQuote(goldFees,row.id,1):null;
   return {...base,ok:options.length>0,side,item:{id:row.id,name:row.name},requestedQty:qty,strong:!!best,
-    goldFeeMissing:side==='buy'&&!goldQuote(goldFees,row.id,1).known,
+    goldFeeMissing:side==='buy'&&!itemGoldFee.known,itemGoldFee,
     summary:best?(side==='sell'?'Ask for ':'Pay with ')+best.name+': '+best.ratio+'.':
       'No strong advice for this item right now.',best,options,ageText:shared.ageText,busiestCurrency:row.busiestCurrency,
     gainVsBusiestPct:compare(busiest),ruleOfThumb:{currency:ruleOfThumb,gainPct:compare(free)},
@@ -162,13 +172,32 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
     risk:f(row.p90HourlyMovePct)?{hourlyMove90Pct:row.p90HourlyMovePct}:null,changes,warnings};
 }
 function readStackSize(value){
-  const m=typeof value==='string'?/^\s*([\d,]+)\s*(?:\/\s*[\d,]+)?\s*$/.exec(value):null;
-  return count(m?Number(m[1].replace(/,/g,'')):value,1e9)??1;
+  if(typeof value==='string'){
+    const groups=/^\s*(\d+(?:[.,'’ \u00a0\u202f]\d{3})*)\s*(?:\/\s*\d+(?:[.,'’ \u00a0\u202f]\d{3})*)?\s*$/;
+    const m=groups.exec(value);
+    value=m?Number(m[1].replace(/[^\d]/g,'')):null;
+  }
+  return count(value,1e9)??1;
+}
+function splitLoot(raw){
+  const parts=[];
+  let block=[],headerNeedsRarity=false;
+  const save=()=>{if(block.length)parts.push(block.join('\n'));block=[];};
+  for(const line of raw.split(/\r?\n/)){
+    if(/^Item Class:/i.test(line)){
+      save();headerNeedsRarity=true;
+    }else if(/^Rarity:/i.test(line)){
+      if(!headerNeedsRarity)save();
+      headerNeedsRarity=false;
+    }else if(line.trim())headerNeedsRarity=false;
+    block.push(line);
+  }
+  save();return parts;
 }
 function adviseLootBatch({digest,goldFees,rawText,settings={},now=Date.now()}={}){
   const output={listable:[],notWorthListing:[],notOnExchange:[],check:CHECK,gggNotice:GGG_NOTICE};
   if(typeof rawText!=='string'||rawText.length>24000)return output;
-  const pieces=rawText.split(/\n(?=Item Class:)/i);
+  const pieces=splitLoot(rawText);
   const loot=[];
   for(const block of pieces.slice(0,80)){
     if(isLikelyPoeItem(block)){
@@ -225,15 +254,16 @@ function evaluateHoldings({digest,holdings,now=Date.now()}={}){
     const reasons=[];
     const add=(code,text)=>reasons.push({code,text});
     const expired=Date.parse(h?.holdUntil||'')<=now;
-    let vol=0;
+    let vol=null;
     const checked=row&&digest?.operatorUnverified!==true;
     if(checked){
       const receipt=marketWarnings(digest,row,{now});
       const fresh=!receipt.warnings.some(w=>['STALE','STANDARD','TRUNCATED'].includes(w.code));
       const gap=holdingsGapPct(digest,row,now);
       if(f(h.initialGapPct)&&h.initialGapPct>=10&&gap!==null&&gap<5)add('GAP_CLOSED','The earlier currency-price gap has closed.');
-      vol=Math.min(row.totalHourlyDivVol12h??0,row.totalHourlyDivVol24h??0);
-      if(fresh&&vol<100)add('THIN','Trading slowed; a sale may take longer.');
+      const v12=row.totalHourlyDivVol12h,v24=row.totalHourlyDivVol24h;
+      vol=f(v12)&&f(v24)?Math.min(v12,v24):null;
+      if(fresh&&vol!==null&&vol<receipt.liquidityFloor)add('THIN','Trading slowed; a sale may take longer.');
       if(receipt.warnings.some(w=>w.code==='PATCH'))add('PATCH','Prices are settling after a patch.');
       if(fresh&&receipt.warnings.some(w=>w.code==='SPIKE'))add('SPIKE','The price already moved sharply.');
     }

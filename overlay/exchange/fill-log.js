@@ -49,27 +49,59 @@ function readEvents(bytes){
   }
   return {events,committedBytes:start};
 }
-function replay(file){
-  return inspect(file)?readEvents(fs.readFileSync(file)).events:[];
+const sameFile=(a,b)=>!!a&&!!b&&a.dev===b.dev&&a.ino===b.ino;
+function sameVersion(a,b){
+  return !a&&!b||sameFile(a,b)&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
 }
-function append(file,event){
-  const line=JSON.stringify({v:1,...event})+'\n',bytes=Buffer.from(line);
+function readSnapshot(file,version=inspect(file)){
+  if(!version)return {version:null,events:[],committedBytes:0};
+  const bytes=fs.readFileSync(file);
+  if(bytes.length!==version.size||!sameVersion(version,inspect(file)))
+    throw new Error('The local exchange log changed while it was read.');
+  return {version,...readEvents(bytes)};
+}
+function replay(file){
+  return readSnapshot(file).events;
+}
+function append(file,event,snapshot=readSnapshot(file)){
+  const bytes=Buffer.from(JSON.stringify({v:1,...event})+'\n');
+  const {committedBytes}=snapshot;
+  let {version}=snapshot;
   if(bytes.length>MAX_EVENT)throw new Error('The local exchange event was too large.');
-  inspect(file);
+  if(committedBytes+bytes.length>MAX_LOG||!sameVersion(version,inspect(file)))
+    throw new Error('The local exchange log could not be saved.');
   fs.mkdirSync(path.dirname(file),{recursive:true});
-  const fd=fs.openSync(file,fs.constants.O_CREAT|fs.constants.O_RDWR|fs.constants.O_APPEND|(fs.constants.O_NOFOLLOW||0),0o600);
+  const noFollow=fs.constants.O_NOFOLLOW||0;
+  // Windows does not allow ftruncate through an append handle. The
+  // existing committed prefix is untouched, and the repair is flushed
+  // before reconnecting to the append path.
+  if(version&&committedBytes<version.size){
+    const tfd=fs.openSync(file,fs.constants.O_RDWR|noFollow);
+    try{
+      if(!sameVersion(version,fs.fstatSync(tfd)))throw new Error('The local exchange log changed before repair.');
+      fs.ftruncateSync(tfd,committedBytes);
+      fs.fsyncSync(tfd);
+    }finally{fs.closeSync(tfd);}
+    const repaired=inspect(file);
+    if(!sameFile(version,repaired)||repaired.size!==committedBytes)
+      throw new Error('The local exchange log changed after repair.');
+    version=repaired;
+  }
+  const createFlags=version?0:fs.constants.O_CREAT|fs.constants.O_EXCL;
+  const fd=fs.openSync(file,createFlags|fs.constants.O_WRONLY|fs.constants.O_APPEND|noFollow,0o600);
+  let opened;
   try{
-    const st=fs.fstatSync(fd);
-    if(!st.isFile()||st.size>MAX_LOG)throw new Error('The local exchange log is unavailable.');
-    const existing=fs.readFileSync(fd);
-    const {committedBytes}=readEvents(existing);
-    if(committedBytes+bytes.length>MAX_LOG||fs.fstatSync(fd).size!==existing.length)
-      throw new Error('The local exchange log could not be saved.');
-    // Remove only the uncommitted crash tail. Prefix records stay byte-identical.
-    if(committedBytes<existing.length)fs.ftruncateSync(fd,committedBytes);
+    opened=fs.fstatSync(fd);
+    if(!opened.isFile()||opened.size!==committedBytes||version&&!sameVersion(version,opened))
+      throw new Error('The local exchange log changed before the append.');
     if(fs.writeSync(fd,bytes,0,bytes.length)!==bytes.length)throw new Error('The local exchange event was not fully written.');
     fs.fsyncSync(fd);
   }finally{fs.closeSync(fd);}
+  // Take the cache version after closing the final writer, including on Windows.
+  const after=inspect(file);
+  if(!sameFile(opened,after)||after.size!==committedBytes+bytes.length)
+    throw new Error('The local exchange log changed during the append.');
+  return {version:after,committedBytes:after.size};
 }
 function revise(before,payload,at){
   if(!before||!['open','partial'].includes(before.status))throw new Error('That order is not open.');
@@ -90,6 +122,19 @@ function createFillLog({userData,goldFees,now=Date.now}={}){
   if(typeof userData!=='string'||!path.isAbsolute(userData)||/^(?:\\\\|\/\/)/.test(userData))
     throw new TypeError('Choose a local profile folder.');
   const log=path.join(userData,'exchange-fill-log.jsonl'),audit=path.join(userData,'exchange-call-audit.jsonl');
+  let knownCalls=null;
+  function callSnapshot(){
+    const version=inspect(audit);
+    if(knownCalls&&sameVersion(version,knownCalls.version))return knownCalls;
+    const {events,...snapshot}=readSnapshot(audit,version),ids=new Set();
+    for(const event of events){
+      const id=event.call?.id;
+      if(event.kind!=='call'||typeof id!=='string'||!idFormat.test(id)||ids.has(id))
+        throw new Error('The local exchange audit could not be replayed.');
+      ids.add(id);
+    }
+    knownCalls={...snapshot,ids};return knownCalls;
+  }
   function orders(){
     const result=new Map();
     for(const event of replay(log)){
@@ -160,9 +205,13 @@ function createFillLog({userData,goldFees,now=Date.now}={}){
     if(!idFormat.test(id)||!['buy','sell'].includes(side)||!itemId||!['divine','chaos','exalted'].includes(code)||
       !whole(qty,1,1e9)||!whole(currencyAmount,1,1e12)||!whole(checkedHour,0,1e12)||checkedHour%3600||
       (checkedHour+3600)*1000>now()||!until||Date.parse(until)<=Date.parse(at))throw new TypeError('Check the issued trade advice.');
-    if(replay(audit).some(r=>r.call?.id===id))throw new Error('That call is already recorded.');
+    const snapshot=callSnapshot();
+    if(snapshot.ids.has(id))throw new Error('That call is already recorded.');
     const call={id,at,checkedHour,item:itemId,side,qty,currency:code,currencyAmount,expiresAt:until};
-    append(audit,{kind:'call',call});return call;
+    const receipt=append(audit,{kind:'call',call},snapshot);
+    snapshot.ids.add(id);
+    knownCalls={...receipt,ids:snapshot.ids};
+    return call;
   }
   function listCalls(){return replay(audit).map(x=>x.call);}
   function exportData(type){

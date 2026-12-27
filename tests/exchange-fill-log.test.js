@@ -90,3 +90,60 @@ test('only the unfinished tail of either local journal is ignored and repaired o
   fs.writeFileSync(orders,clean+'x'.repeat(8193));
   assert.throws(()=>log.listOrders(),/too large/i);
 });
+
+test('journal repair truncates through a non-append handle before its next append',t=>{
+  const {dir,log}=fixture(t);
+  const filename=path.join(dir,'exchange-fill-log.jsonl');
+  log.logOrder(base);
+  const committed=fs.statSync(filename).size;
+  fs.appendFileSync(filename,'{"v":1,"kind":"or');
+  const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
+  let repairs=0;
+  t.mock.method(fs,'openSync',(file,options,...extra)=>{
+    const fd=open(file,options,...extra);
+    if(file===filename)flags.set(fd,options);
+    return fd;
+  });
+  t.mock.method(fs,'ftruncateSync',(fd,size)=>{
+    repairs++;
+    assert.equal((flags.get(fd)&fs.constants.O_APPEND),0);
+    assert.ok(flags.get(fd)&fs.constants.O_RDWR);
+    assert.equal(size,committed);
+    return truncate(fd,size);
+  });
+  log.logOrder(base);
+  assert.equal(repairs,1);assert.equal(log.listOrders().length,2);
+});
+test('audit deduplication caches unchanged versions across 120 calls and notices external edits',t=>{
+  const {dir,log}=fixture(t),file=path.join(dir,'exchange-call-audit.jsonl');
+  const record={checkedHour:Math.floor(at/3600000)*3600-3600,item:base.item,
+    side:'sell',qty:5,currency:'divine',currencyAmount:19,expiresAt:new Date(at+3600000).toISOString()};
+  log.recordCall({...record,id:'seed'});
+  const again=createFillLog({userData:dir,now:()=>at});
+  const read=fs.readFileSync;
+  let reads=0;
+  t.mock.method(fs,'readFileSync',(filename,...args)=>{
+    if(filename===file)reads++;
+    return read(filename,...args);
+  });
+  for(let i=0;i<120;i++)again.recordCall({...record,id:'lot-'+i});
+  assert.equal(reads,1,'no repeated full audit read per successful append');
+  fs.appendFileSync(file,JSON.stringify({v:1,kind:'call',call:{...record,id:'external'}})+'\n');
+  assert.throws(()=>again.recordCall({...record,id:'external'}),/already recorded/i);
+  assert.equal(reads,2);
+  assert.throws(()=>again.recordCall({...record,id:'lot-0'}),/already recorded/i);
+  assert.equal(reads,2);
+});
+test('ordinary orbs use the same learned Gold key as recommendations',t=>{
+  const {log,fees}=fixture(t);
+  const row=log.logOrder({side:'buy',item:'Orb of Alchemy',qty:5,payCurrency:'Exalted Orb',payAmount:2,
+    receiveCurrency:'Orb of Alchemy',receiveAmount:5});
+  log.updateOrderStatus(row.id,{status:'filled',filledQty:5,goldCharged:450});
+  assert.equal(fees.getFee('alch').feePerUnit,90);
+  assert.equal(fees.getFee('Orb of Alchemy').id,'alch');
+  for(const [display,id] of [['Vaal Orb','vaal'],['Regal Orb','regal'],['Orb of Chance','chance'],
+    ['Gemcutter\'s Prism','gcp'],["Blacksmith's Whetstone",'whetstone']]){
+    fees.setFee(display,21);
+    assert.equal(fees.getFee(id).feePerUnit,21);
+  }
+});

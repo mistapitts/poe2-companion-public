@@ -287,20 +287,20 @@ test('a natural item price question is a comparison only and reopening preserves
 test('a batch past the old 36-call limit stays loggable, but a call expires dynamically',async t=>{
   const {userData}=profile(t);
   let at=now;
-  const rows=Array.from({length:40},(_,i)=>({...item,id:'fixture-'+i,name:'Fixture material '+i}));
+  const rows=Array.from({length:120},(_,i)=>({...item,id:'fixture-'+i,name:'Fixture material '+i}));
   const service=createTradeAdviserService({userData,now:()=>at,createClient:()=>({
     getDigest:async()=>({ok:true,digest:{...show(),items:rows}}),close(){},
   })});
   t.after(()=>service.close());
   const result=await service.adviseLootBatch({league:lg,manualAction:true,rawText:rows.map(r=>'5x '+r.name).join('\n')});
-  assert.equal(result.listable.length,40);
+  assert.equal(result.listable.length,120);
   const first=result.listable[0],last=result.listable.at(-1);
   assert.equal(service.logOrder({...sale,item:rows[0].id,payCurrency:rows[0].id,manualAction:true,callId:first.callId,league:lg}).ok,true);
   assert.equal((await service.getDigest({league:lg})).ok,true);
   const hold=service.saveHolding({league:lg,item:rows[0].id,holdUntil:iso(now+1),manualAction:true});
   assert.ok(hold.rows[0].initialGapPct>=10);
   at+=3*3600000;
-  const stale=service.logOrder({...sale,item:rows[39].id,payCurrency:rows[39].id,manualAction:true,callId:last.callId,league:lg});
+  const stale=service.logOrder({...sale,item:rows[119].id,payCurrency:rows[119].id,manualAction:true,callId:last.callId,league:lg});
   assert.equal(stale.ok,false);assert.match(stale.error,/expired/i);
 });
 
@@ -313,4 +313,111 @@ test('a mismatched league digest cannot become advice and local deadlines still 
   const result=await service.evaluateHoldings({league:lg});
   assert.equal(result.unavailable,true);
   assert.deepEqual(result.alerts[0].reasons.map(w=>w.code),['EXPIRED']);
+});
+
+const valueOf=(ui,label)=>all(ui.screen).find(n=>n.tagName==='label'&&n.content===label)?.children[0].value;
+test('saved settings load after restart without overwriting unsaved edits or patch protection',async t=>{
+  const {service,userData}=profile(t);
+  const originals={currencyBudgetDiv:12,goldBudget:50000,holdTime:'today',risk:'balanced',
+    sourceMode:'custom',customDigestUrl:'https://prices.example.org/digest',patchPausedUntilIso:iso(now+3600000)};
+  service.savePrefs({...originals,manualAction:true});
+  service.close();
+  const restarted=createTradeAdviserService({userData,now:()=>now,createClient:()=>assert.fail('Settings never need a provider')});
+  t.after(()=>restarted.close());
+  const ui=fixtureUi({getPrefs:restarted.getPrefs,savePrefs:input=>restarted.savePrefs({...input,manualAction:true})});
+  await ui.controller.onTabOpened();
+  assert.equal(String(valueOf(ui,'Currency budget (Divine)')),'12');
+  assert.equal(String(valueOf(ui,'Gold budget')),'50000');
+  assert.equal(valueOf(ui,'Holding time'),'today');assert.equal(valueOf(ui,'Risk'),'balanced');
+  assert.equal(valueOf(ui,'Price source'),'custom');assert.equal(valueOf(ui,'Public HTTPS feed address'),originals.customDigestUrl);
+  assert.match(ui.screen.textContent,/Advice paused until/);
+  await ui.field('Gold budget','60000');
+  ui.controller.onHidden();await ui.controller.onTabOpened();
+  assert.equal(String(valueOf(ui,'Gold budget')),'60000');
+  await ui.click('Save settings');
+  assert.deepEqual(restarted.getPrefs().prefs,{...originals,goldBudget:60000});
+});
+test('an edit made before saved prefs arrive merges only its own field',async()=>{
+  let resolve,stored;
+  const saved={currencyBudgetDiv:9,goldBudget:1000,holdTime:'today',risk:'balanced',patchPausedUntilIso:iso(now+600000)};
+  const ui=fixtureUi({getPrefs:()=>new Promise(r=>{resolve=r;}),savePrefs:async patch=>{
+    stored={...patch};return {ok:true,prefs:{...saved,...patch}};
+  }});
+  const opening=ui.controller.onTabOpened();
+  await ui.field('Gold budget','1500');
+  resolve({ok:true,prefs:saved});await opening;
+  assert.equal(String(valueOf(ui,'Currency budget (Divine)')),'9');
+  assert.equal(String(valueOf(ui,'Gold budget')),'1500');
+  await ui.click('Save settings');
+  assert.deepEqual(stored,{goldBudget:1500});
+});
+test('a new held price hour and an unavailable refresh clear old UI advice and service call references',async t=>{
+  let at=Date.UTC(2026,11,27,18,59);
+  const {userData}=profile(t);
+  const digest=(override={})=>({...show(),hour:finishedHour(at),hourIso:iso((finishedHour(at)+3600)*1000),...override});
+  let reply={ok:true,digest:digest()};
+  const service=createTradeAdviserService({userData,now:()=>at,createClient:()=>({getDigest:async()=>reply,close(){}})});
+  t.after(()=>service.close());
+  const forUi=fixtureUi({getPrefs:service.getPrefs,getDigest:service.getDigest,
+    adviseTrade:input=>service.adviseTrade({...input,manualAction:true})},{clock:()=>at});
+  const initial=await buy(service);
+  assert.ok(initial.callId);
+  await forUi.controller.onTabOpened();await typed(forUi);await forUi.submit('Check sale');
+  assert.match(forUi.screen.textContent,/Log this order/);
+  at+=120000;
+  reply={ok:true,digest:digest({possiblyTruncated:true,items:[{...item,spikeCooldownActive:true}]})};
+  await forUi.click('Load exchange prices');
+  assert.doesNotMatch(forUi.screen.textContent,/Log this order/);
+  assert.match(forUi.msg.textContent,/click Check to refresh your recommendation/);
+  assert.equal(String(valueOf(forUi,'Quantity')),'5','refresh retains inputs');
+  assert.equal(service.logOrder({...sale,callId:initial.callId,manualAction:true,league:lg}).ok,false);
+  await forUi.submit('Check sale');
+  assert.match(forUi.screen.textContent,/feed limit/);
+  assert.doesNotMatch(forUi.screen.textContent,/Log this order/);
+  reply={ok:true,digest:digest()};
+  await forUi.submit('Check sale');
+  const before=await buy(service);
+  assert.ok(before.callId);
+  reply={ok:false,authDenied:true};
+  await forUi.click('Load exchange prices');
+  assert.doesNotMatch(forUi.screen.textContent,/Log this order/);
+  assert.equal(service.logOrder({...sale,callId:before.callId,manualAction:true,league:lg}).ok,false);
+});
+test('a typed correction to item or direction detaches unrelated advice from the local order',async t=>{
+  const {service}=profile(t);
+  const card=await buy(service);
+  const changed=service.logOrder({...sale,item:'Chaos Orb',payCurrency:'Chaos Orb',
+    callId:card.callId,manualAction:true});
+  assert.equal(changed.ok,true);assert.equal(changed.order.advisedCurrency,null);
+  assert.equal(changed.order.advisedRatio,'');
+  const reversed=service.logOrder({side:'buy',item:omen,qty:5,payCurrency:'divine',payAmount:19,
+    receiveCurrency:omen,receiveAmount:5,callId:card.callId,manualAction:true});
+  assert.equal(reversed.order.advisedRatio,'');
+  const same=service.logOrder({...sale,callId:card.callId,manualAction:true});
+  assert.equal(same.order.advisedRatio,card.best.ratio);
+});
+test('a saved Gold fee remains editable while it blocks a purchase',async t=>{
+  const {service}=profile(t);
+  service.savePrefs({goldBudget:1100,manualAction:true});
+  service.setGoldFee({item:omen,feePerUnit:2150,manualAction:true});
+  const ui=fixtureUi({getPrefs:service.getPrefs,
+    adviseTrade:input=>service.adviseTrade({...input,manualAction:true}),
+    setGoldFee:(item,feePerUnit)=>service.setGoldFee({item,feePerUnit,manualAction:true})});
+  await ui.controller.onTabOpened();await ui.click('Buy');await typed(ui);await ui.submit('Check purchase');
+  assert.match(ui.screen.textContent,/Edit fee/);assert.equal(valueOf(ui,'Gold per unit received'),'2150');
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  await ui.field('Gold per unit received','215');await ui.submit('Save fee on this PC');await ui.submit('Check purchase');
+  assert.match(ui.screen.textContent,/1,075 Gold/);
+  assert.match(ui.screen.textContent,/Log this order/);
+});
+test('natural holdings questions keep the checked item, quantity and low-Gold advice',async t=>{
+  const {service,userData}=profile(t);
+  const ui=fixtureUi({...service,adviseTrade:input=>service.adviseTrade({...input,manualAction:true})});
+  await ui.controller.onTabOpened();
+  await ui.field('Ask a quick question','I have 5 Omen of Whittling and low Gold');
+  await ui.submit('Ask');
+  assert.match(ui.screen.textContent,/Checked prices: 5 × Omen of Whittling/);
+  assert.match(ui.msg.textContent,/Low Gold/);
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  assert.equal(fs.existsSync(path.join(userData,'exchange-call-audit.jsonl')),false);
 });

@@ -154,7 +154,13 @@ function marketItem(raw, crafting = false) {
     if (!meta) id = craftingPriceKey(raw) || id;
     return CRAFT_ITEMS.get(id) || null;
   }
-  if (!id || !Object.hasOwn(EXCHANGE_ITEMS,id)) return null;
+  if(!id)return null;
+  const uncut=/^uncut-(skill|support|spirit)-gem-level-([1-9]\d?)$/.exec(id);
+  if(uncut){
+    const type=uncut[1][0].toUpperCase()+uncut[1].slice(1);
+    return {id,name:'Uncut '+type+' Gem (Level '+uncut[2]+')',category:'UncutGems'};
+  }
+  if(!Object.hasOwn(EXCHANGE_ITEMS,id))return null;
   const [name,category]=EXCHANGE_ITEMS[id];
   return {id,name,category};
 }
@@ -344,7 +350,23 @@ async function readRawJson(response) {
   return JSON.parse(Buffer.concat(chunks,used).toString('utf8'));
 }
 
-function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now,answerTimeoutMs=8000,downloadTimeoutMs=12000}={}) {
+const desktopOfficialCooldown={until:0};
+function createExchangeHistory(options={}) {
+  const {fetchImpl=(...args)=>fetch(...args),now=Date.now,answerTimeoutMs=8000,downloadTimeoutMs=12000,
+    useSharedCooldown=options.fetchImpl===undefined&&options.now===undefined,
+    cooldownState=useSharedCooldown?desktopOfficialCooldown:{until:0}}=options;
+  const cooldownAt=()=>cooldownState.until;
+  function deferRateLimit(wait){
+    cooldownState.until=Math.max(cooldownAt(),now()+wait);
+  }
+  function rateLimited(){
+    return Object.assign(new Error('Exchange history is rate limited; try again shortly.'),
+      {status:429,retryAfterMs:Math.max(0,cooldownAt()-now())});
+  }
+  function requestOfficial(url,init){
+    if(now()<cooldownAt())throw rateLimited();
+    return fetchImpl(url,init);
+  }
   async function deadline(work, ms, control) {
     let timer;
     const abort = new Promise((_,reject) => { timer=setTimeout(() => {
@@ -353,7 +375,7 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     try { return await Promise.race([Promise.resolve().then(work),abort]); }
     finally { clearTimeout(timer); }
   }
-  let saved=null, inFlight=null, unpublished=null, rateLimitUntil=0;
+  let saved=null, inFlight=null, unpublished=null;
   function parseRetryAfterMs(headerVal) {
     if (!headerVal) return 60_000;
     const raw = String(headerVal).trim();
@@ -377,11 +399,9 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     possiblyTruncated:snapshot.markets.length>=5000});
   async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
-    if (now() < rateLimitUntil) {
-      if (freshFor(saved,hour)) return output(saved,league,true);
-      const err=new Error('Exchange history is rate limited; try again shortly.');
-      err.status=429; err.retryAfterMs=Math.max(0, rateLimitUntil-now());
-      throw err;
+    if(now()<cooldownAt()){
+      if(freshFor(saved,hour))return output(saved,league,true);
+      throw rateLimited();
     }
     if (unpublished?.hour===hour && now()<unpublished.retryAt) {
       if (freshFor(saved,hour)) return output(saved,league,true);
@@ -392,12 +412,12 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
         const request={hour};
         request.promise=(async()=>{
           const control=new AbortController();
-          const response=await deadline(() => fetchImpl(exchangeUrl(hour,now()),
+          const response=await deadline(() => requestOfficial(exchangeUrl(hour,now()),
             {headers:{'User-Agent':USER_AGENT,Accept:'application/json'},redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
           if (response.status===404) return unpublishedHour(hour);
           if (response.status===429) {
             const waitMs=parseRetryAfterMs(response.headers?.get?.('retry-after'));
-            rateLimitUntil=Math.max(rateLimitUntil, now()+waitMs);
+            deferRateLimit(waitMs);
             if (freshFor(saved,finishedHour(now()))) return {snapshot:saved,cached:true};
             const err=new Error('Exchange history is rate limited; try again shortly.');
             err.status=429; err.retryAfterMs=waitMs;
@@ -446,17 +466,17 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
       possiblyTruncated:[...observations.values()].some(row=>row.possiblyTruncated),usingLastKnown:Boolean(issue || response?.cached && response.hour!==hour)};
   };
 
+  exchangeHistory.officialCooldownUntil=cooldownAt;
+
   // Dedicated archive path: no fallback to a different hour is allowed.
   // Sharing a successful hour here does not change the legacy quote cache.
-  let rawSaved=null,rawPending=null,rawCooldown=0,rawUnpublished=null;
+  let rawSaved=null,rawPending=null,rawUnpublished=null;
   exchangeHistory.fetchFinishedHourRaw = async function fetchFinishedHourRaw(hour=finishedHour(now()),{signal}={}) {
     const url=exchangeUrl(hour,now());
     if(rawSaved?.hour===hour)return rawSaved;
     if(rawPending?.hour===hour)return rawPending.promise;
     if(rawPending)throw new Error('Another finished hour is being read.');
-    if(now()<rawCooldown){
-      throw Object.assign(new Error('Exchange history is rate limited.'),{status:429,retryAfterMs:rawCooldown-now()});
-    }
+    if(now()<cooldownAt())throw rateLimited();
     if(rawUnpublished?.hour===hour&&now()<rawUnpublished.until){
       throw Object.assign(new Error('That finished exchange hour has not been published yet.'),{status:404});
     }
@@ -467,11 +487,11 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
       const abort=()=>control.abort();
       signal?.addEventListener('abort',abort,{once:true});
       try {
-        const response=await deadline(()=>fetchImpl(url,{headers:{'User-Agent':USER_AGENT,Accept:'application/json'},
+        const response=await deadline(()=>requestOfficial(url,{headers:{'User-Agent':USER_AGENT,Accept:'application/json'},
           credentials:'omit',redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
         if(response.status===429){
           const retryAfterMs=parseRetryAfterMs(response.headers?.get?.('retry-after'));
-          rawCooldown=Math.max(rawCooldown,now()+retryAfterMs);
+          deferRateLimit(retryAfterMs);
           throw Object.assign(new Error('Exchange history is rate limited.'),{status:429,retryAfterMs});
         }
         let body=null;

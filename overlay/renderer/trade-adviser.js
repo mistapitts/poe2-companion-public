@@ -21,7 +21,8 @@
     const state={view:'sell',active:false,slim:false,revision:0,busy:false,market:null,advice:null,loot:null,
       catalog:[],prefs:{...DEFAULT},draft:null,form:{},lootMode:false,watch:[],alerts:[],orders:[],stats:null,
       orderDraft:null,explanations:Object.create(null),exportText:null,message:'',currentLeague:null,
-      completedLimit:200,marketItem:null,comparison:null,leagueComparison:null,recheck:null,refreshLeague:false};
+      completedLimit:200,marketItem:null,comparison:null,leagueComparison:null,recheck:null,refreshLeague:false,
+      draftDirty:false,draftFields:new Set(),priceHour:null};
     let fieldCount=0,ageTimer=null;
     const league=()=>text(getLeague()).trim()||'Conquerors of Wraeclast';
     const sameLeague=(a,b)=>text(a).trim().toLowerCase()===text(b).trim().toLowerCase();
@@ -87,7 +88,10 @@
         ...(type==='number'?{min:options.min??'0',step:options.step??'1'}:{})},
       choices?.map(([v,t])=>dom('option',t,{value:v})));
       control.value=store[key]??'';
-      const change=()=>{store[key]=control.value;};
+      const change=()=>{
+        store[key]=control.value;
+        if(store===state.draft){state.draftFields.add(key);state.draftDirty=true;}
+      };
       control.addEventListener('input',change);control.addEventListener('change',change);
       return dom('label',label,{class:'ta-field',for:name},[control]);
     }
@@ -131,20 +135,34 @@
       if(!state.draft)state.draft={...state.prefs};
       return state.draft;
     }
-    async function writePrefs(extra={}){
+    function acceptPrefs(prefs){
+      state.prefs=prefs;
+      if(!state.draftDirty){state.draft=null;return;}
+      // Merge only fields the player actually edited. A late startup or
+      // save reply must not replace in-progress input or saved limits.
+      const draft=state.draft;
+      const edited=Object.fromEntries([...state.draftFields].map(k=>[k,draft[k]]));
+      Object.assign(draft,prefs,edited);
+    }
+    async function writePrefs(){
       const draft=draftPrefs();
-      const patch={...draft,currencyBudgetDiv:parseNum(String(draft.currencyBudgetDiv??'')),
-        goldBudget:parseNum(String(draft.goldBudget??'')),customDigestUrl:text(draft.customDigestUrl).trim()||null,...extra};
+      const submitted=Object.fromEntries([...state.draftFields].map(k=>[k,draft[k]]));
+      const patch={...submitted};
+      for(const k of ['currencyBudgetDiv','goldBudget'])
+        if(Object.hasOwn(patch,k))patch[k]=parseNum(String(patch[k]??''));
+      if(Object.hasOwn(patch,'customDigestUrl'))patch.customDigestUrl=text(patch.customDigestUrl).trim()||null;
       const out=await request('savePrefs',patch,{message:'Saving on this PC...'});
       if(!out)return;
-      state.prefs=out.prefs;state.draft=null;state.catalog=[];state.market=null;
-      resetResults();
+      for(const [key,value] of Object.entries(submitted))if(state.draft?.[key]===value)state.draftFields.delete(key);
+      state.draftDirty=state.draftFields.size>0;
+      acceptPrefs(out.prefs);state.catalog=[];state.market=null;
+      clearPriceAdvice();
       tell('Saved on this PC.');render();
     }
     async function pauseForPatch(){
       const out=await request('savePrefs',{patchPausedUntilIso:new Date(now()+86400000).toISOString()},{message:'Saving on this PC...'});
       if(!out)return;
-      state.prefs=out.prefs;state.draft=null;resetResults();
+      acceptPrefs(out.prefs);clearPriceAdvice();
       tell('Advice paused on this PC.');render();
       if(state.view==='market')await openMarket();
     }
@@ -165,9 +183,33 @@
           group(field('Price source','sourceMode',draft,{choices:[['standalone','Official feed'],['custom','Optional public feed']]}),
             field('Public HTTPS feed address','customDigestUrl',draft,{limit:420}),action('Save price source',()=>writePrefs()))]));
     }
-    async function readMarket(){
-      const reply=await request('getDigest',{league:league(),forceRefresh:true});
-      if(reply){state.catalog=list(reply.catalog);tell('Prices to '+dateText(reply.hourIso)+'.');render();}
+    function clearPriceAdvice(){
+      const had=!!(state.advice||state.loot||state.orderDraft?.callId);
+      resetResults();state.leagueComparison=null;state.comparison=null;
+      if(state.orderDraft?.callId)state.orderDraft=null;
+      return had;
+    }
+    function applyPriceReceipt(reply){
+      const hour=Number.isSafeInteger(reply?.hour)?reply.hour:null;
+      const had=state.advice?.checkedHour??state.loot?.checkedHour??state.orderDraft?.checkedHour??state.priceHour;
+      const changed=reply?.ok!==true||hour!==null&&had!==null&&hour!==had;
+      const cleared=changed&&clearPriceAdvice();
+      if(reply?.ok){
+        if(hour!==null)state.priceHour=hour;
+        state.catalog=list(reply.catalog);
+      }else{
+        state.catalog=[];state.priceHour=null;
+      }
+      if(cleared)tell('Prices updated — click Check to refresh your recommendation.');
+      else if(!reply?.ok)tell(text(reply?.error)||'No recent exchange data right now.');
+      else if(reply.hourIso)tell('Prices to '+dateText(reply.hourIso)+'.');
+      render();
+    }
+    async function readMarket({forceRefresh=true,message='Checking...'}={}){
+      if(!state.active||state.busy||typeof api?.getDigest!=='function')return null;
+      const rev=state.revision,startLeague=league();
+      const reply=await request('getDigest',{league:startLeague,forceRefresh},{error:false,message});
+      if(state.active&&rev===state.revision&&sameLeague(startLeague,league()))applyPriceReceipt(reply);
       return reply;
     }
     function catalogOptions(){
@@ -183,6 +225,7 @@
       const reply=await request('adviseTrade',{league:league(),side,item:text(state.form.item).trim(),qty},{error:false});
       if(!reply)return;
       state.advice=reply;
+      if(Number.isSafeInteger(reply.checkedHour))state.priceHour=reply.checkedHour;
       if(!reply.ok&&!reply.strong)tell(text(reply.error)||text(reply.summary)||'No recent exchange data right now.');
       render();
     }
@@ -191,7 +234,7 @@
       const rawText=text(state.form.loot);
       if(!rawText.trim()){tell('Paste the items you want to check.');render();return;}
       const reply=await request('adviseLootBatch',{league:league(),rawText});
-      if(reply){state.loot=reply;render();}
+      if(reply){state.loot=reply;if(Number.isSafeInteger(reply.checkedHour))state.priceHour=reply.checkedHour;render();}
     }
     async function submitQuery(){
       const rawText=text(state.form.query);
@@ -199,10 +242,11 @@
       if(!reply)return;
       const q=reply.query;
       if(q.intent==='check'){
-        state.marketItem=q.itemId?{item:q.itemId,qty:q.qty??1}:null;
+        const selected=q.holding??q;
+        state.marketItem=selected.itemId?{item:selected.itemId,qty:selected.qty??1}:null;
         state.comparison=null;
         await setView('market');
-        if(q.goldCaution)tell('Set a Gold budget to compare what you can afford; nothing has been traded.');
+        if(q.goldCaution)tell('Low Gold? Set a Gold budget to compare what you can afford. Nothing has been traded.');
       }else{
         resetPane();state.view=q.intent;state.form.qty=String(q.qty);state.form.item=q.itemId;state.lootMode=false;
         await checkTrade();
@@ -237,7 +281,7 @@
       const b=result.best, item=result.item;
       if(!b||!item||!fresh(result)){render();return;}
       const sell=result.side==='sell';
-      state.orderDraft={callId:result.callId,expiresAt:result.expiresAt,hourIso:result.hourIso,league:league(),side:result.side,item:item.id,qty:String(b.itemQty),
+      state.orderDraft={callId:result.callId,expiresAt:result.expiresAt,hourIso:result.hourIso,checkedHour:result.checkedHour,league:league(),side:result.side,item:item.id,qty:String(b.itemQty),
         payCurrency:sell?item.id:b.currency,payAmount:String(sell?b.itemQty:b.currencyAmount),
         receiveCurrency:sell?b.currency:item.id,receiveAmount:String(sell?b.currencyAmount:b.itemQty),goldCharged:'',notes:''};
       return setView('log');
@@ -252,7 +296,17 @@
       const header=result.item?(result.side==='sell'?'SELL ':'BUY ')+result.requestedQty+' \u00d7 '+result.item.name:'Trade advice';
       const checks=list(result.warnings).map(w=>dom('li',w.text));
       const goldTarget=result.side==='sell'?best?.currency:result.item?.id;
-      const goldInput={};
+      const fee=result.side==='sell'?best?.gold:result.itemGoldFee??best?.gold;
+      const editable=fee?.known&&fee.source==='user';
+      const missing=strong&&!best.gold?.known||result.side==='buy'&&result.goldFeeMissing===true;
+      const goldInput={gold:editable?String(fee.feePerUnit):''};
+      const goldEditor=(missing||editable)&&goldTarget?form([field('Gold per unit received','gold',goldInput,{type:'number',required:true})],
+        'Save fee on this PC',async()=>{
+          const value=parseNum(String(goldInput.gold??''));
+          if(!Number.isSafeInteger(value)||value<0){tell('Enter the whole Gold fee shown in game.');return;}
+          const reply=await request('setGoldFee',[goldTarget,value],{message:'Saving on this PC...'});
+          if(reply){tell('Gold fee saved. Check prices again to use it.');clearPriceAdvice();render();}
+        }):null;
       const alternatives=strong?list(result.options).filter(o=>o.currency!==best.currency):[];
       return box(dom('h3',header),ageText(result)?note(ageText(result),'ta-age'):null,
         checks.length?dom('ul',null,{class:'ta-warning','aria-label':'Market warnings'},checks):null,
@@ -261,14 +315,8 @@
           text(result.summary)||text(result.error)||'No strong advice for this item right now.',{class:'ta-primary-result'}),
         ...alternatives.map(o=>note((o.eligible&&o.ratio?'Or ':'Avoid ')+currency(o.currency).toUpperCase()+
           (o.eligible&&o.ratio?' \u2014 '+o.ratio+' \u2014 '+optionText(o):' \u2014 not suitable for these limits.'))),
-        (strong&&!best.gold?.known||result.side==='buy'&&result.goldFeeMissing===true)&&goldTarget?
-          box(note('Gold fee: enter from game'),form([field('Gold per unit received','gold',goldInput,{type:'number',required:true})],
-          'Save fee on this PC',async()=>{
-            const value=parseNum(String(goldInput.gold??''));
-            if(!Number.isSafeInteger(value)||value<0){tell('Enter the whole Gold fee shown in game.');return;}
-            const reply=await request('setGoldFee',[goldTarget,value],{message:'Saving on this PC...'});
-            if(reply){tell('Gold fee saved. Check prices again to use it.');state.advice=null;state.loot=null;render();}
-          })):null,
+        goldEditor?(editable?dom('details',null,{class:'ta-details'},[dom('summary','Edit fee'),goldEditor]):
+          box(note('Gold fee: enter from game'),goldEditor)):null,
         line('Why',strong?result.why:null),
         line('Wait',strong?result.wait?.summary:null),
         line('Risk',n(result.risk?.hourlyMove90Pct)?'Price moves were at most '+fmt(result.risk.hourlyMove90Pct)+'% in 9 out of 10 observed hours.':null),
@@ -292,7 +340,7 @@
     }
     function trading(){
       const loot=state.view==='sell'&&state.lootMode;
-      return [group(action('Load exchange prices',readMarket),
+      return [group(action('Load exchange prices',()=>readMarket()),
         state.view==='sell'?action('Paste Loot Stack',()=>{state.lootMode=!state.lootMode;resetResults();render();},{'aria-pressed':loot}):null),
         loot?form([field('Paste copied items or lines such as 5x Omen of Whittling','loot',state.form,{type:'area',limit:24000})],
           'Check these items',checkLoot):
@@ -307,9 +355,8 @@
     }
     async function openMarket(){
       const ref=state.revision;
-      const prices=await request('getDigest',{league:league()},{error:false,message:'Checking the market...'});
+      await readMarket({forceRefresh:false,message:'Checking the market...'});
       if(!state.active||ref!==state.revision)return;
-      if(prices?.ok)state.catalog=list(prices.catalog);
       const result=await request('getOpportunities',{league:league()},{message:''});
       if(!result)return;
       state.market=result;
@@ -461,7 +508,7 @@
       const before=state.advice??state.leagueComparison;
       if(before?.item&&before.side===state.view)state.recheck={item:before.item.id,qty:before.requestedQty,side:before.side};
       resetPane();resetResults();state.orderDraft=null;state.leagueComparison=null;
-      state.market=null;state.comparison=null;state.catalog=[];state.alerts=[];
+      state.market=null;state.comparison=null;state.catalog=[];state.alerts=[];state.priceHour=null;
       state.refreshLeague=true;
       return true;
     }
@@ -489,9 +536,10 @@
       setLeague();state.active=true;render();
       const out=await request('getPrefs',undefined,{message:''});
       if(!state.active)return;
-      if(out){state.prefs=out.prefs;render();}
+      if(out){acceptPrefs(out.prefs);render();}
       if(state.refreshLeague)await refreshForLeague();
       else if(state.view==='market')await openMarket();
+      else if(state.advice||state.loot||state.orderDraft?.callId)await readMarket({forceRefresh:false,message:''});
       if(state.view==='log')await loadLog();
     }
     function onHidden(){

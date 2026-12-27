@@ -10,6 +10,7 @@ const {createExchangeHistory,finishedHour,extractExchangeHourSummary,USER_AGENT}
 const {ExchangeArchive,createHourPoller}=require('../hub/exchange-archive');
 const {createExchangeClient,publicAddress,customDigestUrl,loadCredentialFreeDigest}=require('../overlay/exchange/exchange-client');
 
+const {adviseTrade}=require('../hub/hideout-guru-engine');
 const league='Test League', other='Other League', H=3600;
 const instant=Date.UTC(2026,11,27,18,6);
 const item='omen-of-whittling';
@@ -219,4 +220,61 @@ test('custom results, cache and hourly claims stay isolated by league',async t=>
     assert.equal((await client.getDigest(other)).cached,true);
     assert.deepEqual(seen,[league,other]);
   }finally{client.close();}
+});
+
+test('fresh finished-hour volume is usable; a sparse or severely truncated history still holds',()=>{
+  const h=finishedHour(instant),lg='Conquerors of Wraeclast';
+  const q=(rows)=>({hour:rows[0],markets:[pair('divine','exalted',100,35000,lg),
+    ...(rows[1]>0?[pair(item,'divine',1000,rows[1],lg)]:[])],possiblyTruncated:rows[2]===true});
+  const ask=archive=>adviseTrade({digest:archive.buildDigest(lg),item,qty:2,side:'sell',now:instant});
+  for(const hours of [1,2,3]){
+    const archive=new ExchangeArchive({now:()=>instant});
+    for(let i=hours-1;i>=0;i--)assert.equal(archive.ingest(q([h-i*H,4000])),true);
+    const checked=archive.buildDigest(lg).items.find(x=>x.id===item);
+    assert.equal(checked.totalHourlyDivVol24h,4000);
+    const result=ask(archive);
+    assert.equal(result.strong,true);
+    assert.equal(result.warnings.some(w=>w.code==='COLLECTING_HISTORY'&&w.hold===false),hours<3);
+  }
+  for(const truncated of [false,true]){
+    const archive=new ExchangeArchive({now:()=>instant});
+    for(let i=23;i>=1;i--)assert.equal(archive.ingest(q([h-i*H,0,truncated])),true);
+    assert.equal(archive.ingest(q([h,400])),true);
+    const checked=archive.buildDigest(lg).items.find(x=>x.id===item);
+    assert.equal(checked.totalHourlyDivVol24h,truncated?null:400/24);
+    const result=ask(archive);
+    assert.equal(result.strong,false);
+    assert.ok(result.warnings.some(w=>w.code==='THIN'&&w.hold===true));
+  }
+});
+test('both exact 0.2x boundaries are observed without admitting an adjacent below-boundary price',()=>{
+  const h=finishedHour(instant);
+  for(const [prior,quote,low] of [[.1,.02,.019],[3,.6,.599]]){
+    const archive=new ExchangeArchive({now:()=>instant});
+    for(let i=3;i>=1;i--)assert.ok(archive.ingest(raw(h-i*H,markets(prior))));
+    archive.ingest(raw(h,markets(quote)));
+    assert.equal(archive.buildDigest(league).items.find(x=>x.id===item).pairs.divine.price,quote);
+    const otherArchive=new ExchangeArchive({now:()=>instant});
+    for(let i=3;i>=1;i--)otherArchive.ingest(raw(h-i*H,markets(prior)));
+    otherArchive.ingest(raw(h,markets(low)));
+    assert.equal(otherArchive.buildDigest(league).items.find(x=>x.id===item).pairs.divine,undefined);
+  }
+});
+test('standalone scheduler obeys network permission, coalesces a foreground check and stops at close',async t=>{
+  let at=instant,enabled=false,runs=0,loop,finished;
+  const client=createExchangeClient({userData:temp(t),now:()=>at,canDispatch:()=>enabled,schedule:({poller})=>{
+    loop=poller.poll;return ()=>{finished=true;poller.stop();};
+  },fetchImpl:async()=>{
+    runs++;return json({markets:markets()});
+  }});
+  try{
+    assert.equal(await loop(),false);assert.equal(runs,0);
+    enabled=true;
+    const [stored,view]=await Promise.all([loop(),client.getDigest(league)]);
+    assert.equal(stored,true);assert.equal(view.ok,true);assert.equal(runs,1);
+    assert.equal(await loop(),false);assert.equal(runs,1);
+  }finally{client.close();}
+  assert.equal(finished,true);
+  at+=H*1000;
+  assert.equal(await loop(),false);assert.equal(runs,1);
 });

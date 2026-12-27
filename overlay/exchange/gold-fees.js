@@ -3,7 +3,16 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const CORE_FEES=Object.freeze({exalted:120,chaos:160,divine:800,annul:1000});
-const ALIAS=Object.freeze({'exalted-orb':'exalted','chaos-orb':'chaos','divine-orb':'divine','orb-of-annulment':'annul','annulment':'annul'});
+const ALIAS=Object.freeze({
+  'exalted-orb':'exalted','chaos-orb':'chaos','divine-orb':'divine','orb-of-annulment':'annul','annulment':'annul',
+  'regal-orb':'regal','vaal-orb':'vaal','orb-of-alchemy':'alch','orb-of-chance':'chance',
+  'orb-of-transmutation':'transmute','orb-of-augmentation':'aug',augment:'aug','mirror-of-kalandra':'mirror',
+  artificers:'artificers-orb','greater-exalted':'greater-exalted-orb',
+  'gemcutters-prism':'gcp','glassblowers-bauble':'bauble','arcanists-etcher':'etcher',
+  'armourers-scrap':'scrap','blacksmiths-whetstone':'whetstone','scroll-of-wisdom':'wisdom',
+  'lesser-jeweller-orb':'lesser-jewellers-orb','greater-jeweller-orb':'greater-jewellers-orb',
+  'perfect-jeweller-orb':'perfect-jewellers-orb',
+});
 const LIMIT=256*1024;
 const UNKNOWN=Object.freeze({known:false,feePerUnit:null,prompt:'Gold fee: enter from game'});
 function goldItemId(value){
@@ -27,7 +36,17 @@ function createGoldFeeStore(filePath,{now=Date.now}={}){
     const parsed=JSON.parse(fs.readFileSync(file,'utf8'));
     if(parsed?.schema!==1||!parsed.fees||typeof parsed.fees!=='object'||Array.isArray(parsed.fees))
       throw new Error('The local Gold fee file could not be read.');
-    return Object.assign(Object.create(null),parsed.fees);
+    const canonical=Object.create(null);
+    // Old builds may have put a valid fee under a display name. Resolve it
+    // without writing during reads, and never let learned values beat user edits.
+    for(const [name,entry] of Object.entries(parsed.fees)){
+      const id=goldItemId(name);
+      if(!id||!['user','fill'].includes(entry?.source)||!validFee(entry.feePerUnit))continue;
+      const before=canonical[id],newer=(Date.parse(entry.at)||0)-(Date.parse(before?.at)||0);
+      if(!before||entry.source==='user'&&before.source!=='user'||
+         entry.source===before.source&&(newer>0||newer===0&&name===id))canonical[id]=entry;
+    }
+    return canonical;
   }
   function store(fees){
     const payload=JSON.stringify({schema:1,fees});

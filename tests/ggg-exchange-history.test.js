@@ -73,3 +73,35 @@ test('Opus R2 P3-2: cold-start empty end-of-stream reply also honors 60s unpubli
   await assert.rejects(getHistory('Conquerors of Wraeclast'), /has not been published yet/);
   assert.equal(calls, 2);
 });
+
+test('a shared official 429 receipt blocks the companion rates and raw finished-hour lanes',async()=>{
+  const {finishedHour,createExchangeHistory}=require('../hub/ggg-exchange-history');
+  let at=Date.UTC(2026,11,27,18,6),hits=0;
+  const cooldownState={until:0};
+  const start=()=>createExchangeHistory({now:()=>at,cooldownState,fetchImpl:async()=>{
+    hits++;
+    return hits===1?new Response(null,{status:429,headers:{'Retry-After':'7200'}}):
+      new Response(JSON.stringify({markets:[{league:'Fixture League',volume_traded:{divine:5,exalted:1800}}]}));
+  }});
+  const archive=start(),pricing=start();
+  await assert.rejects(archive.fetchFinishedHourRaw(finishedHour(at)),{status:429});
+  at+=1000;
+  await assert.rejects(pricing.getCraftingRates('Fixture League'),{status:429,retryAfterMs:7199000});
+  await assert.rejects(archive.fetchFinishedHourRaw(finishedHour(at)),{status:429,retryAfterMs:7199000});
+  assert.equal(hits,1);
+  at+=7199000;
+  assert.equal((await archive.fetchFinishedHourRaw(finishedHour(at))).hour,finishedHour(at));
+  assert.equal(hits,2);
+});
+test('other uncut gem levels retain their exact in-game display names for loot paste',()=>{
+  const {extractExchangeHourSummary,finishedHour}=require('../hub/ggg-exchange-history');
+  const {resolveItem}=require('../hub/hideout-guru-engine');
+  const now=Date.UTC(2026,11,27,18,6),league='Fixture League';
+  const ids=['uncut-skill-gem-level-19','uncut-support-gem-level-4','uncut-spirit-gem-level-17'];
+  const raw=ids.map(id=>({league,volume_traded:{[id]:20,divine:80}}));
+  const d=extractExchangeHourSummary(raw,league,finishedHour(now));
+  for(const [i,label] of ['Uncut Skill Gem (Level 19)','Uncut Support Gem (Level 4)','Uncut Spirit Gem (Level 17)'].entries()){
+    assert.equal(resolveItem(d,label)?.id,ids[i]);
+    assert.equal(resolveItem(d,label)?.category,'UncutGems');
+  }
+});

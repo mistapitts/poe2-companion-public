@@ -50,7 +50,8 @@ test('wait bands are cautious 20-Divine sale estimates and not buyer fill promis
 test('the rolling 5% size limit, both budgets and careful risk never increase an advised lot',t=>{
   const fees=store(t);
   const normal=ask(digest(),fees,{qty:40}), careful=ask(digest(),fees,{qty:40,settings:{risk:'careful'}});
-  assert.ok(normal.options.every(o=>o.maxItemQty<40));
+  assert.ok(normal.options.every(o=>o.maxItemQty<=Math.floor(row.pairs[o.currency].units*.05)));
+  assert.ok(normal.options.some(o=>o.maxItemQty<40));
   assert.ok(normal.warnings.some(w=>w.code==='ORDER_CAP'));
   assert.ok(careful.options.every((o,i)=>o.maxItemQty<=normal.options[i].maxItemQty));
   assert.equal(ask(digest(),fees,{settings:{goldBudget:1}}).strong,false);
@@ -168,4 +169,45 @@ test('holding deadlines work without a price, while market exits require verifie
   assert.ok(!of(d).includes('GAP_CLOSED'));
   assert.ok(of(d,{...h,initialGapPct:10}).includes('GAP_CLOSED'));
   assert.ok(!of(d,{...h,initialGapPct:9.99}).includes('GAP_CLOSED'));
+});
+
+test('a rounded order steps down at the cap and a thin side pair cannot block liquid options',()=>{
+  const d=digest({divineRates:{exPerDiv:373,chaosPerDiv:25}},{
+    pairs:{divine:{price:2.2,units:1000,hourlyDivVol:750},
+      exalted:{price:738.54,units:2000,hourlyDivVol:660},chaos:{price:55,units:1,hourlyDivVol:2.2}},
+  });
+  const row=ask(d,null,{qty:17});
+  assert.equal(row.best?.currency,'divine');
+  assert.equal(row.best.ratio,'16 for 36 Divine');
+  assert.equal(row.best.sizeExceeded,true);
+  assert.equal(row.options.find(x=>x.currency==='chaos').eligible,false);
+  assert.equal(row.warnings.find(w=>w.code==='THIN_SIDE').hold,false);
+});
+test('after the distortion guard, actual executable unit amounts determine the best order',()=>{
+  const large=(price)=>({price,units:10000,hourlyDivVol:5000});
+  const gear=(chaos)=>digest({divineRates:{exPerDiv:350,chaosPerDiv:25}},
+    {pairs:{divine:large(3.79),chaos:large(chaos)}});
+  assert.equal(ask(gear(91),null).best.ratio,'5 for 19 Divine');
+  assert.equal(ask(gear(94),null,{side:'buy'}).best.ratio,'5 for 18 Divine');
+  const bad=digest({divineRates:{exPerDiv:400,chaosPerDiv:25}},
+    {pairs:{divine:large(.01),exalted:large(4)}});
+  const small=ask(bad,null,{qty:1});
+  assert.equal(small.options.find(x=>x.currency==='divine').roundingTooCoarse,true);
+  assert.equal(small.best.ratio,'1 for 4 Exalted');
+});
+test('localized fractions and mixed legacy/full clipboard headers sum without double splitting',()=>{
+  const qty=result=>result.listable[0]?.requestedQty??result.notWorthListing[0]?.qty;
+  const block=(stack)=>'Rarity: Currency\nOmen of Whittling\n--------\nStack Size: '+stack;
+  for(const stack of ['1.250/5.000','1 250/5 000',"1'250/5'000",'1\u202f250/5\u202f000'])
+    assert.equal(qty(adviseLootBatch({digest:digest(),now,rawText:block(stack)})),1250);
+  const rawText=block('3/20')+'\n'+block('4/20')+'\nItem Class: Currency\n'+block('2/20');
+  assert.equal(qty(adviseLootBatch({digest:digest(),now,rawText})),9);
+});
+test('holdings skip an unknown liquidity average and use the live league floor when it is known',()=>{
+  const holding={item:omen,holdUntil:at(now-1)};
+  const check=(d)=>evaluateHoldings({digest:d,holdings:[holding],now})[0].reasons.map(r=>r.code);
+  const late={marketStats:{lateLeagueShrinkActive:true}};
+  assert.deepEqual(check(digest(late,{totalHourlyDivVol12h:110,totalHourlyDivVol24h:null})),['EXPIRED']);
+  assert.deepEqual(check(digest({}, {totalHourlyDivVol12h:110,totalHourlyDivVol24h:115})),['EXPIRED']);
+  assert.deepEqual(check(digest(late,{totalHourlyDivVol12h:110,totalHourlyDivVol24h:115})),['THIN','EXPIRED']);
 });
