@@ -29,8 +29,11 @@ const EQUIPMENT_CATEGORIES = [
   ['armour.helmet', /\bhelmets?\b/i],
   ['armour.gloves', /\bgloves?\b/i],
   ['armour.boots', /\bboots?\b/i],
+  ['armour.towershield', /\btower shields?\b/i],
+  ['armour.crestshield', /\bcrest shields?\b/i],
+  ['armour.targe', /\btarges?\b/i],
   ['armour.buckler', /\bbucklers?\b/i],
-  ['armour.shield', /\b(?:shields?|targes?)\b/i],
+  ['armour.shield', /\bshields?\b/i],
   ['armour.focus', /\b(?:focus|foci)\b/i],
   ['armour.quiver', /\bquivers?\b/i],
   ['accessory.ring', /\brings?\b/i],
@@ -38,9 +41,23 @@ const EQUIPMENT_CATEGORIES = [
   ['accessory.belt', /\bbelts?\b/i],
 ];
 
-function equipmentCategory(itemClass) {
+function inferShieldCategoryFromBase(baseType) {
+  const base = String(baseType || '').trim();
+  if (!base) return null;
+  if (/\btower shields?\b/i.test(base)) return 'armour.towershield';
+  if (/\bcrest shields?\b/i.test(base)) return 'armour.crestshield';
+  if (/\btarges?\b/i.test(base)) return 'armour.targe';
+  if (/\bbucklers?\b/i.test(base)) return 'armour.buckler';
+  return null;
+}
+
+function equipmentCategory(itemClass, baseType = '') {
   const hit = EQUIPMENT_CATEGORIES.find(([, pattern]) => pattern.test(String(itemClass || '')));
-  return hit ? hit[0] : null;
+  if (!hit) return null;
+  if (hit[0] === 'armour.shield' && baseType) {
+    return inferShieldCategoryFromBase(baseType) || 'armour.shield';
+  }
+  return hit[0];
 }
 
 function parseNumberList(str) {
@@ -76,7 +93,7 @@ function normalizeModTemplate(rawLine) {
   // fixed rolls like "+7(7)", omitted ones "(...)" and the "— Unscalable Value" remark.
   const clean = stripInlineRollRanges(rawLine)
     .replace(/(\d)\([+-]?\d+(?:\.\d+)?\)|\(\.\.\.\)/g, '$1')
-    .replace(/\s*\((explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|scourge|unscalable|augmented)\)\s*/gi, ' ')
+    .replace(/\s*\((explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|cultivated|mutated|scourge|unscalable|augmented)\)\s*/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/\s+[—–-]\s+Unscalable Value$/i, '');
@@ -141,16 +158,17 @@ function parseAdvancedModifierHeader(line, craftGroup) {
   const fractured = words.includes('fractured') || /\(fractured\)/i.test(rest);
   const desecrated = words.includes('desecrated') || /\(desecrated\)/i.test(rest);
   const sanctified = words.includes('sanctified') || /\(sanctified\)/i.test(rest);
+  const cultivated = words.includes('cultivated') || words.includes('mutated') || /\((?:cultivated|mutated)\)/i.test(rest);
   const crafted = words.includes('crafted') || /\((?:master )?crafted\)/i.test(rest);
   const rune = words.includes('rune') || words.includes('bonded') || /\b(?:soul core|talisman)\b/.test(headerKind)
     || /\((?:rune|bonded|soul core|talisman)\)/i.test(rest);
-  const unknownHeader = !words.every(word => ['prefix', 'suffix', 'implicit', 'enchant', 'rune', 'bonded', 'fractured', 'desecrated', 'sanctified', 'crafted', 'master'].includes(word))
+  const unknownHeader = !words.every(word => ['prefix', 'suffix', 'implicit', 'enchant', 'rune', 'bonded', 'fractured', 'desecrated', 'sanctified', 'cultivated', 'mutated', 'crafted', 'master'].includes(word))
     || (words.includes('prefix') && words.includes('suffix'));
   return {
     craftGroup, rawHeader: line, affix: side, affixName: modName, modName,
     tier: Number.isSafeInteger(tier) ? tier : null,
     modIlvlHint: Number.isSafeInteger(modIlvlHint) && modIlvlHint > 0 ? modIlvlHint : null,
-    fractured, desecrated, sanctified, crafted, rune, unknownHeader,
+    fractured, desecrated, sanctified, cultivated, crafted, rune, unknownHeader,
     typeOverride: words.includes('implicit') ? 'implicit'
       : words.includes('enchant') ? 'enchant'
         : rune ? 'rune'
@@ -163,7 +181,8 @@ function parseAdvancedModifierHeader(line, craftGroup) {
 const PROPERTY_LINE_RE = /^(?:(?:Quality(?: \([^)]*\))?|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Ward|Runic Ward|Block Chance|Level|Str|Dex|Int|Sockets|Rune Sockets|Total Augment Sockets|Filled Rune Sockets|Occupied Rune Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Pack Size|Monster Level|Monster Rarity|Monster Effectiveness|Magic Monsters|Rare Monsters|Revives Available|Area Level|Number of Trials|Spirit|Reload Time|Charm Slots|Radius|Limited to|Requires|Note):|Requirements:?$|Recovers .{1,60} over .{1,60} Seconds?$|Lasts .+ Seconds?$|Consumes .+ Charges on use$|Currently has .+ Charges?$)/i;
 // Usage hints and Ritual shop lines. None of them is a modifier.
 const HINT_LINE_RE = /^(?:Right[- ]click|Shift[- ]click|Place (?:into|this item|in|one or more)\b|Insert into|Used automatically when\b|Can be used in\b|Can be socketed|Can only be|Travel to this\b|Use this item\b|Apply an?\b|Combine\b|Applies to|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
-const ORIGIN_TAG_RE = /\((?:explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified)\)/i;
+const ORIGIN_TAG_RE = /\((?:explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|cultivated|mutated)\)/i;
+const FORGEMARK_LINE_RE = /^(?:(?:Greater |Perfect |Upgrading )?Forgemark(?:\s*\([^)]+\))?|Bloodmarked by .+)$/i;
 
 // Stories are sentences or verse, often with a quoted speaker below them.
 function looksLikeStory(lines) {
@@ -314,6 +333,10 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     desecrated: false,
     fractured: false,
     crafted: false,
+    cultivated: false,
+    hasUnrevealedForgemark: false,
+    hasLockedForgemark: false,
+    forgemarkNames: [],
     unidentified: false,
     unidentifiedTier: null,
     unmodifiable: false,
@@ -378,6 +401,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     corrupted: 'corrupted', 'twice corrupted': 'corrupted', mirrored: 'mirrored', sanctified: 'sanctified',
     desecrated: 'desecrated', 'desecrated item': 'desecrated',
     fractured: 'fractured', 'fractured item': 'fractured', crafted: 'crafted',
+    cultivated: 'cultivated', 'cultivated item': 'cultivated', mutated: 'cultivated',
     unidentified: 'unidentified', unmodifiable: 'unmodifiable', 'foil unique': 'isFoil',
   };
   const consumeStatus = line => {
@@ -508,6 +532,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         if (detailedHeader.fractured) item.fractured = true;
         if (detailedHeader.desecrated) item.desecrated = true;
         if (detailedHeader.sanctified) item.sanctified = true;
+        if (detailedHeader.cultivated) item.cultivated = true;
         if (detailedHeader.crafted) item.crafted = true;
         if (detailedHeader.rune) hasRuneOrigin = true;
         if (detailedHeader.unknownHeader) unknownOriginHeaderSeen = true;
@@ -534,8 +559,10 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
       const unrevealedSide = line.match(/^Desecrated (Prefix|Suffix)$/i)?.[1].toLowerCase() || null;
       const desecrated = !!pendingMeta?.desecrated || !!unrevealedSide || /\(desecrated\)/i.test(line);
       const sanctified = !!pendingMeta?.sanctified || /\(sanctified\)/i.test(line);
+      const cultivated = !!pendingMeta?.cultivated || /\((?:cultivated|mutated)\)/i.test(line);
       const crafted = !!pendingMeta?.crafted || /\((?:master )?crafted\)/i.test(line);
       const rune = modType === 'rune' || !!pendingMeta?.rune || /\((?:rune|bonded|soul core|talisman)\)/i.test(line);
+      const isForgemark = FORGEMARK_LINE_RE.test(parsedMod.text);
       const mod = {
         type: modType,
         affix: pendingMeta?.affix || unrevealedSide,
@@ -555,17 +582,24 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         rawHeader: pendingMeta?.rawHeader || null,
         craftGroup: pendingMeta?.craftGroup ?? null,
         affixName: pendingMeta?.affixName || null,
-        fractured, desecrated, sanctified, crafted, rune,
+        fractured, desecrated, sanctified, cultivated, crafted, rune,
+        ...(isForgemark ? { forgemark: true, lockedForgemark: fractured } : {}),
         unknownHeader: !!pendingMeta?.unknownHeader,
         ...(craftDetails ? { rawText: line } : {}),
       };
       item.mods.push(mod);
+      if (isForgemark) {
+        if (!item.forgemarkNames.includes(parsedMod.text)) item.forgemarkNames.push(parsedMod.text);
+        if (fractured) item.hasLockedForgemark = true;
+        else item.hasUnrevealedForgemark = true;
+      }
       if (fractured) {
         item.fractured = true;
         item.fracturedMods.push(mod.text);
       }
       if (desecrated) item.desecrated = true;
       if (sanctified) item.sanctified = true;
+      if (cultivated) item.cultivated = true;
       if (crafted) item.crafted = true;
       if (rune) {
         item.runeModCount++;
@@ -780,6 +814,26 @@ const HIGH_VALUE_MOD_RULES = [
   { tag: 'Attributes', re: /\+\d+\s+to\s+(?:all\s+Attributes|Strength|Dexterity|Intelligence)/i },
 ];
 
+function affixLimits(itemOrLines, perSide) {
+  let lines;
+  let defaultPerSide = perSide;
+  if (itemOrLines && !Array.isArray(itemOrLines) && typeof itemOrLines === 'object') {
+    const isSmall = /jewel|tablet/i.test(`${itemOrLines.itemClass || ''} ${itemOrLines.baseType || ''}`);
+    if (defaultPerSide === undefined) defaultPerSide = isSmall ? 2 : 3;
+    lines = (Array.isArray(itemOrLines.mods) ? itemOrLines.mods : [])
+      .map((m) => (typeof m === 'string' ? m : (m?.text || m?.rawText || '')));
+  } else {
+    if (defaultPerSide === undefined) defaultPerSide = 3;
+    lines = Array.isArray(itemOrLines) ? itemOrLines : [];
+  }
+  const limits = { prefix: defaultPerSide, suffix: defaultPerSide };
+  for (const line of lines) {
+    const change = String(line || '').replace(/\u2212/g, '-').match(/^([+-]?\d+) (Prefix|Suffix) Modifiers? allowed$/i);
+    if (change) limits[change[2].toLowerCase()] += Number(change[1]);
+  }
+  return { maxPrefixes: Math.max(0, limits.prefix), maxSuffixes: Math.max(0, limits.suffix) };
+}
+
 /**
  * Evaluates PoE2 item stack count, high-value mods worth checking on Trade,
  * and open crafting slots (Exalt/Omen slam potential on Rares).
@@ -818,13 +872,7 @@ function evaluateItemCraftAndValue(parsedItem) {
     const explicitCount = countedAffixes.length;
     // A plain copy has no headers. It does not say which lines belong to one modifier, so its count is an estimate.
     const exact = explicitMods.every((m) => m.craftGroup !== null && m.craftGroup !== undefined);
-    // Lines like "+1 Prefix Modifier allowed" move the usual limits.
-    const slotLimit = (side) => mods.reduce((sum, m) => {
-      const change = String(m.text || '').match(/^([+-]\d+) (prefix|suffix) modifiers? allowed$/i);
-      return change && change[2].toLowerCase() === side ? sum + Number(change[1]) : sum;
-    }, isJewel ? 2 : 3);
-    const maxPrefixes = slotLimit('prefix');
-    const maxSuffixes = slotLimit('suffix');
+    const { maxPrefixes, maxSuffixes } = affixLimits(mods.map((m) => m.text), isJewel ? 2 : 3);
     const maxSlots = maxPrefixes + maxSuffixes;
     const openSlots = Math.max(0, maxSlots - explicitCount);
 
@@ -887,6 +935,8 @@ function evaluateItemCraftAndValue(parsedItem) {
 module.exports = {
   EQUIPMENT_CATEGORIES,
   equipmentCategory,
+  inferShieldCategoryFromBase,
+  affixLimits,
   parsePoe2Item,
   isLikelyPoeItem,
   looksLikeNonEnglishItem,

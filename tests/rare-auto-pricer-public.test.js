@@ -437,34 +437,35 @@ test('real Public Trade client uses one dense Instant Buyout probe and a ten-min
   assert.equal(searches.length, 3);
 });
 
-test('sparse sample permits only one onlineleague fallback and zero matches permit only one relaxed securable probe', async (t) => {
+test('strict 1+1 budget performs at most 1 search + 1 fetch per keypress (zero auto fallback) and Look wider is user-clicked', async (t) => {
   const item = parsePoe2Item(ringText());
   const sparse = tradeFixture(t);
   const sparsePrimary = Array.from({ length: 3 }, (_, i) => listingEntry(`sparse-${i}`, i));
-  const fallback = Array.from({ length: 6 }, (_, i) => listingEntry(`online-${i}`, i + 3, { instant: false }));
-  const sparseMock = mockTradeProbes(sparse, [{ total: 3, rows: sparsePrimary }, { total: 6, rows: fallback }]);
+  const widerRows = Array.from({ length: 6 }, (_, i) => listingEntry(`wider-${i}`, i + 3));
+  const sparseMock = mockTradeProbes(sparse, [{ total: 3, rows: sparsePrimary }, { total: 6, rows: widerRows }]);
   const sparseResult = await sparse.autoPriceItem(item, { league, currencyRates: verifiedRates });
-  assert.deepEqual(sparseMock.searches.map(({ query }) => query.status.option), ['securable', 'onlineleague']);
-  assert.equal(sparseResult.queryMeta.probesUsed, 2);
-  assert.equal(sparseResult.queryMeta.usedOnlineFallback, true);
-  assert.ok(sparseResult.comparables.length <= 5);
+  assert.deepEqual(sparseMock.searches.map(({ query }) => query.status.option), ['securable']);
+  assert.equal(sparseResult.queryMeta.probesUsed, 1);
+  assert.equal(sparseResult.queryMeta.usedOnlineFallback, false);
+  assert.equal(sparseMock.fetches.length, 1);
   assert.equal((await sparse.autoPriceItem(item, { league, currencyRates: verifiedRates })).queryMeta.fromCache, true);
+  assert.equal(sparseMock.searches.length, 1);
+
+  const widerResult = await sparse.lookWiderAutoPrice(item, { league, currencyRates: verifiedRates });
   assert.equal(sparseMock.searches.length, 2);
+  assert.ok(widerResult.widerComparison || widerResult.widerAction);
 
   const zero = tradeFixture(t);
-  const zeroMock = mockTradeProbes(zero, [{ total: 0, rows: [] }, { total: 3, rows: sparsePrimary }]);
+  const zeroMock = mockTradeProbes(zero, [{ total: 0, rows: [] }]);
   const zeroResult = await zero.autoPriceItem(item, { league, currencyRates: verifiedRates });
-  assert.deepEqual(zeroMock.searches.map(({ query }) => query.status.option), ['securable', 'securable']);
-  assert.equal(zeroResult.queryMeta.probesUsed, 2);
-  assert.equal(zeroResult.queryMeta.usedOnlineFallback, false);
-  assert.equal(zeroResult.queryMeta.usedRelaxedFallback, true);
-  assert.notEqual(zeroResult.confidence.level, 'green');
-  assert.notDeepEqual(zeroMock.searches[0].query, zeroMock.searches[1].query);
-  assert.equal((await zero.autoPriceItem(item, { league, currencyRates: verifiedRates })).queryMeta.fromCache, true);
-  assert.equal(zeroMock.searches.length, 2);
+  assert.deepEqual(zeroMock.searches.map(({ query }) => query.status.option), ['securable']);
+  assert.equal(zeroResult.queryMeta.probesUsed, 1);
+  assert.equal(zeroResult.available, false);
+  assert.equal(zeroResult.confidence.level, 'red');
+  assert.equal(zeroMock.searches.length, 1);
 });
 
-test('an automatic 429 never retries a trade POST, and a blocked second probe preserves the primary estimate without caching it', async (t) => {
+test('an automatic 429 never retries a trade POST and never chains a second automatic probe', async (t) => {
   const item = parsePoe2Item(ringText());
   const throttled = new Error('Synthetic Trade rate limit');
   throttled.status = 429;
@@ -475,7 +476,7 @@ test('an automatic 429 never retries a trade POST, and a blocked second probe pr
   assert.equal(firstMock.searches.length, 1);
   assert.equal(first.autoPriceCache.size, 0);
   const rejected = tradeFixture(t);
-  const badQuery = new Error('Synthetic weighted query rejected');
+  const badQuery = new Error('Synthetic query rejected');
   badQuery.status = 400;
   const rejectedMock = mockTradeProbes(rejected, [{ error: badQuery }]);
   await assert.rejects(rejected.autoPriceItem(item, { league, currencyRates: verifiedRates }), { status: 400 });
@@ -484,9 +485,9 @@ test('an automatic 429 never retries a trade POST, and a blocked second probe pr
   const sample = Array.from({ length: 3 }, (_, i) => listingEntry(`p-${i}`, i));
   const secondMock = mockTradeProbes(second, [{ total: 3, rows: sample }, { error: throttled }]);
   const result = await second.autoPriceItem(item, { league, currencyRates: verifiedRates });
-  assert.equal(secondMock.searches.length, 2);
-  assert.match(result.queryMeta.rateLimitNote, /rate limit/i);
-  assert.equal(second.autoPriceCache.size, 0);
+  assert.equal(secondMock.searches.length, 1);
+  assert.equal(result.queryMeta.probesUsed, 1);
+  assert.equal(second.autoPriceCache.size, 1);
 });
 
 test('simultaneous identical automatic scans coalesce to one Trade search and a real mocked short 429 never retries', async (t) => {
@@ -557,7 +558,7 @@ test('pure normalization projects quality and confirmed empty rune sockets with 
   }
 });
 
-test('pure query preserves rarity, item level, collapsed buyouts and only resolved trade stat IDs', () => {
+test('pure query preserves rarity, smart ilvl gate, collapsed buyouts, and+count+not structure and only resolved trade stat IDs', () => {
   const item = parsePoe2Item(ringText());
   const ids = ['explicit.stat_123', 'explicit.stat_456', 'explicit.stat_789'];
   item.mods = item.mods.map((mod, index) => ({ ...mod, tradeStatId: ids[index] }));
@@ -565,22 +566,26 @@ test('pure query preserves rarity, item level, collapsed buyouts and only resolv
   assert.equal(payload.query.status.option, 'securable');
   assert.equal(payload.query.filters.trade_filters.filters.collapse.option, 'true');
   assert.equal(payload.query.filters.type_filters.filters.rarity.option, 'rare');
-  assert.ok(payload.query.filters.type_filters.filters.ilvl.min > 0);
-  const liveGroup = payload.query.stats.find((group) => group.type === 'and');
-  assert.ok(liveGroup?.filters.length > 0);
-  assert.ok(liveGroup.filters.every((filter) => ids.includes(filter.id)));
-  assert.ok(liveGroup.filters.every((filter) => filter.value.min > 0));
+  // Finished rare without confirmed open craft slots omits ilvl (Fix #9)
+  assert.equal(payload.query.filters.type_filters.filters.ilvl, undefined);
+  const positiveFilters = payload.query.stats.filter((g) => g.type === 'and' || g.type === 'count').flatMap((g) => g.filters);
+  assert.ok(positiveFilters.length > 0);
+  assert.ok(positiveFilters.every((filter) => ids.includes(filter.id)));
+  assert.ok(positiveFilters.every((filter) => filter.value.min > 0));
+  const notGroup = payload.query.stats.find((group) => group.type === 'not');
+  assert.ok(notGroup && notGroup.filters.length === 14);
   assert.equal(core.buildFallbackAutoPriceQuery(payload, { totalFound: 5 }), null);
   assert.equal(core.buildFallbackAutoPriceQuery(payload, { totalFound: 3 }).query.status.option, 'onlineleague');
   const zero = core.buildFallbackAutoPriceQuery(payload, { totalFound: 0 });
   assert.equal(zero.query.status.option, 'securable');
-  assert.ok(zero.query.stats[0].filters[0].value.min < payload.query.stats[0].filters[0].value.min);
-  const weighted = core.buildAutoPriceQuery(item, { category: 'accessory.ring', currencyRates: verifiedRates, resolvedStatIds: new Map(), weightSupported: true });
-  const weight = weighted.query.stats.find((group) => group.type === 'weight');
-  assert.ok(weight?.filters.length > 0 && weight.filters.every((filter) => filter.value.weight > 0));
+  // Dead weightSupported branch removed in Chapter 4B
+  const noWeight = core.buildAutoPriceQuery(item, { category: 'accessory.ring', currencyRates: verifiedRates, resolvedStatIds: new Map(), weightSupported: true });
+  assert.equal(noWeight.query.stats.some((group) => group.type === 'weight'), false);
   for (const rarity of ['Normal', 'Magic']) {
     const base = parsePoe2Item(ringText(rarity, 82));
-    assert.equal(core.buildAutoPriceQuery(base, { category: 'accessory.ring' }).query.filters.type_filters.filters.rarity.option, rarity.toLowerCase());
+    const q = core.buildAutoPriceQuery(base, { category: 'accessory.ring' });
+    assert.equal(q.query.filters.type_filters.filters.rarity.option, rarity.toLowerCase());
+    assert.ok(q.query.filters.type_filters.filters.ilvl.min > 0);
   }
 });
 
@@ -600,8 +605,11 @@ test('Whittling requires proven distinct modifier levels and explicit grouping; 
   assert.ok(confirmed.some((alert) => alert.kind === 'open-slot'));
   assert.ok(!core.detectCraftingChassis(parsePoe2Item(raw(null))).some((alert) => alert.kind === 'whittling'));
   assert.ok(!core.detectCraftingChassis(parsePoe2Item(raw(70))).some((alert) => alert.kind === 'whittling'));
-  const clean = parsePoe2Item('Item Class: Rings\nRarity: Normal\nSapphire Ring\n--------\nItem Level: 82');
-  assert.ok(core.detectCraftingChassis(clean).some((alert) => alert.kind === 'clean-base'));
+  // Fix #16: Normal/Magic base alerts fire ONLY when ilvl >= classGate AND (Exceptional OR Magic with T1 mod)
+  const cleanExceptional = parsePoe2Item('Item Class: Rings\nRarity: Normal\nSapphire Ring\n--------\nQuality: +25%\n--------\nItem Level: 82');
+  assert.ok(core.detectCraftingChassis(cleanExceptional).some((alert) => alert.kind === 'clean-base'));
+  const ordinaryNormal = parsePoe2Item('Item Class: Rings\nRarity: Normal\nSapphire Ring\n--------\nItem Level: 82');
+  assert.equal(core.detectCraftingChassis(ordinaryNormal).some((alert) => alert.kind === 'clean-base'), false);
 });
 
 test('market estimate deduplicates sellers, removes outliers and flags unsupported currency without fake conversions', () => {
@@ -625,20 +633,23 @@ test('market estimate deduplicates sellers, removes outliers and flags unsupport
   assert.ok(result.comparables.every((row) => row.id !== 'outlier' && row.id !== 'unknown'));
 });
 
-test('fracture comparisons prove the exact origin and roll rather than awarding ordinary or different fractures', () => {
+test('fracture comparisons match by stat ID / shape + tier min-roll floor and reject ordinary or lower-tier fractures', () => {
   const target = parsePoe2Item(ringText()
     .replace('+80 to maximum Life', '{ Fractured Prefix Modifier "Fixture Life" (Tier: 1) (Required Item Level: 75) }\n+80 to maximum Life')
     .replace('+40% to Fire Resistance', '{ Suffix Modifier "Fixture Fire" (Tier: 1) }\n+40% to Fire Resistance')
     .replace('+35% to Lightning Resistance', '{ Suffix Modifier "Fixture Lightning" (Tier: 2) }\n+35% to Lightning Resistance'));
   const same = parsePoe2Item(ringText().replace('+80 to maximum Life', '+80 to maximum Life (fractured)'));
+  const higherRoll = parsePoe2Item(ringText().replace('+80 to maximum Life', '+82 to maximum Life (fractured)'));
+  const lowTier = parsePoe2Item(ringText().replace('+80 to maximum Life', '+20 to maximum Life (fractured)'));
   const ordinary = parsePoe2Item(ringText());
-  const different = parsePoe2Item(ringText().replace('+80 to maximum Life', '+82 to maximum Life (fractured)'));
   const nowMs = 1_800_000_000_000;
   const listing = (id, item) => ({ id, accountName: id, amount: 20, currency: 'exalted', indexed: new Date(nowMs - 1000).toISOString(), isInstantBuyout: true, item });
-  const result = core.debiasAndPriceComparables(target, [listing('same', same), listing('ordinary', ordinary), listing('different', different)], { currencyRates: verifiedRates, queryMeta: { probesUsed: 1 }, nowMs });
+  const result = core.debiasAndPriceComparables(target, [listing('same', same), listing('higher', higherRoll), listing('low', lowTier), listing('ordinary', ordinary)], { currencyRates: verifiedRates, queryMeta: { probesUsed: 1 }, nowMs });
   assert.equal(result.comparables.find((row) => row.id === 'same')?.fracturedMatch, true);
-  assert.ok(result.comparables.filter((row) => row.id !== 'same').every((row) => row.fracturedMatch === false));
-  const noMatch = core.debiasAndPriceComparables(target, [listing('ordinary', ordinary), listing('different', different)], { currencyRates: verifiedRates, queryMeta: { probesUsed: 1 }, nowMs });
+  assert.equal(result.comparables.find((row) => row.id === 'higher')?.fracturedMatch, true);
+  assert.equal(result.comparables.find((row) => row.id === 'low'), undefined);
+  assert.equal(result.comparables.find((row) => row.id === 'ordinary'), undefined);
+  const noMatch = core.debiasAndPriceComparables(target, [listing('ordinary', ordinary), listing('low', lowTier)], { currencyRates: verifiedRates, queryMeta: { probesUsed: 1 }, nowMs });
   assert.notEqual(noMatch.confidence.level, 'green');
   assert.ok(!noMatch.comparables.some((row) => row.fracturedMatch));
 });

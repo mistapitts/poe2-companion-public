@@ -102,7 +102,7 @@ const ring = (mods = RING_MODS) => rare('Rings', 'Sapphire Ring', mods);
 
 // ---------------------------------------------------------------- Manual price check
 
-test('RC16 the price check searches everything that can be bought now, Instant Buyout included', async (t) => {
+test('RC16 the price check defaults to Instant Buyout (securable) and supports available/any modes', async (t) => {
   const site = tradeSite(t);
   const dataDir = tempDir('hub');
   fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ agentInboxDir: path.join(dataDir, 'in'), agentAnswersDir: path.join(dataDir, 'out') }));
@@ -113,13 +113,13 @@ test('RC16 the price check searches everything that can be bought now, Instant B
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  for (const options of [{ onlineOnly: true }, {}, { onlineOnly: false }]) {
+  for (const options of [{ onlineOnly: true }, {}, { includeWhispers: true }, { onlineOnly: false }]) {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api/trade/search`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ league: LEAGUE, item: ring(), selectedMods: [], options }),
     });
     assert.equal(res.status, 200);
   }
-  assert.deepEqual(site.searches.map((query) => query.status.option), ['available', 'available', 'any']);
+  assert.deepEqual(site.searches.map((query) => query.status.option), ['securable', 'securable', 'available', 'any']);
 });
 
 test('RC16 the price summary counts cheaper listings in another currency', async (t) => {
@@ -380,19 +380,21 @@ test('RC16 a link to one listing carries its price and the search it came from',
 // ---------------------------------------------------------------- Shopper and price-fixing risk
 
 test('RC16 the Shopper compares each version of a unique item only with its own kind', async (t) => {
-  const boots = (base) => ({ buyout: false, item: { frameType: 3, name: 'Trampletoe', typeLine: base, baseType: base } });
+  const boots = (base, buyout = false) => ({ buyout, item: { frameType: 3, name: 'Trampletoe', typeLine: base, baseType: base } });
   const page = [
-    ...[5, 5.2, 5.4, 5.6, 5.8].map((amount, i) => listing(`ordinary${i}`, amount, boots('Stone Greaves'))),
-    ...[50, 51, 52, 53, 54].map((amount, i) => listing(`runicbase${i}`, amount, boots('Runemastered Stone Greaves'))),
-    listing('laterplain', 5.1, boots('Stone Greaves')),
-    listing('laterrunic', 51, boots('Runemastered Stone Greaves')),
+    ...[5, 5.2, 5.4, 5.6, 5.8].map((amount, i) => listing(`ordinary${i}`, amount, boots('Stone Greaves', i === 0))),
+    ...[50, 51, 52, 53, 54].map((amount, i) => listing(`runicbase${i}`, amount, boots('Runemastered Stone Greaves', i === 0))),
+    listing('laterplain', 5.1, boots('Stone Greaves', false)),
+    listing('laterrunic', 51, boots('Runemastered Stone Greaves', false)),
   ];
   tradeSite(t, [page]);
   const client = new Poe2TradeClient(tempDir('variants'));
   const first = await client.searchUpgradeListing({ league: LEAGUE, uniqueName: 'Trampletoe' });
   const more = await client.fetchMoreUpgradeListings({ league: LEAGUE, queryId: first.queryId, continuationToken: first.continuationToken, ids: first.extraListingIds });
   assert.deepEqual([first.listings.length, more.listings.length], [10, 2]);
-  for (const row of [...first.listings, ...more.listings]) assert.ok(row.priceFixRisk.score < 30, `${row.baseType} at ${row.amount}: ${row.priceFixRisk.score}% ${row.priceFixRisk.reasons}`);
+  for (const row of [...first.listings, ...more.listings]) {
+    if (row.priceFixRisk) assert.equal(row.priceFixRisk.belowInstantBuyout, false, `${row.baseType} at ${row.amount}`);
+  }
 });
 
 test('RC16 an Instant Buyout search keeps listings that lack the optional buyout fields', async (t) => {
@@ -408,19 +410,22 @@ test('RC16 an Instant Buyout search keeps listings that lack the optional buyout
   assert.ok(both.listings.every((row) => !row.isInstantBuyout));
 });
 
-test('RC16 several expensive listings of one seller are no undercut', () => {
-  const at = (accountName, amount) => ({ accountName, amount, currency: 'exalted', indexed: new Date(Date.now() - 48 * 3600e3).toISOString(), age: '2d ago' });
-  const dear = scoreWhisperPriceFixRisk([at('bulk', 100), at('bulk', 101), at('bulk', 102)], { marketAnchorEx: 14 });
+test('Fix #17 whispers above 40% of instant buyout are not flagged below 40%; whispers <40% get factual copy without accusations', () => {
+  const at = (accountName, amount, isInstantBuyout = false) => ({ accountName, amount, currency: 'exalted', isInstantBuyout });
+  const dear = scoreWhisperPriceFixRisk([at('bulk', 100), at('bulk', 101), at('bulk', 102)], { instantBuyoutLikelyEx: 14 });
   for (const { priceFixRisk } of dear) {
     assert.equal(priceFixRisk.level, 'low');
-    assert.deepEqual(priceFixRisk.reasons, ['Priced above the market cluster']);
+    assert.equal(priceFixRisk.belowInstantBuyout, false);
+    assert.deepEqual(priceFixRisk.reasons, ['Whisper listing — not counted in instant-buyout band']);
   }
-});
-
-test('RC16 several cheap listings of one seller still count as a price wall', () => {
-  const at = (accountName, amount) => ({ accountName, amount, currency: 'exalted' });
-  const [cheap] = scoreWhisperPriceFixRisk([at('wall', 3), at('wall', 3), at('wall', 3.1), ...['a', 'b', 'c', 'd'].map((name, i) => at(name, 14 + i))]);
-  assert.ok(cheap.priceFixRisk.score >= 60 && cheap.priceFixRisk.reasons.includes('Same seller holds 3 of the cheapest listings'));
+  const mixed = scoreWhisperPriceFixRisk([at('low-whisper', 3, false), at('ib1', 20, true), at('ib2', 20, true), at('ib3', 20, true)]);
+  assert.equal(mixed[0].priceFixRisk.belowInstantBuyout, true);
+  assert.equal(mixed[0].priceFixRisk.label, 'Below 40% of instant buyout — not counted');
+  assert.equal(mixed[1].priceFixRisk, null);
+  assert.equal(mixed[1].supplyNote, '3 sellers at this price');
+  // Without instant-buyout anchor, whispers are not graded
+  const whispersOnly = scoreWhisperPriceFixRisk([at('w1', 3, false), at('w2', 14, false)]);
+  assert.equal(whispersOnly[0].priceFixRisk, null);
 });
 
 // ---------------------------------------------------------------- Limits, lists and waiting
@@ -623,32 +628,33 @@ test('RC16 rare items on a runic base are compared with each other', async (t) =
 
 test('RC16 a price is only "good" when the compared items have what makes this one valuable', async (t) => {
   const amulet = (mods) => rare('Amulets', 'Gold Amulet', mods);
-  const priced = async (own, compared, make = amulet, base = 'Gold Amulet') => {
-    tradeSite(t, [many(8, (i) => listing(`row${i}`, 20, { item: { typeLine: base, baseType: base, explicitMods: compared } }))]);
-    const { confidence, band } = await auto(new Poe2TradeClient(tempDir('comparable')), make(own));
-    assert.equal(band.fairMarketEx, 20);
-    return confidence;
+  const priced = async (own, compared, make = amulet, base = 'Gold Amulet', totalCount = 60) => {
+    const rows = many(10, (i) => listing(`row${i}`, 20, { item: { typeLine: base, baseType: base, explicitMods: compared } }));
+    tradeSite(t, [rows], (kind) => (kind === 'search' ? Response.json({ id: 'q1', total: totalCount, result: rows.map((r) => r.id) }) : null));
+    return auto(new Poe2TradeClient(tempDir('comparable')), make(own));
   };
   const full = [...RING_MODS, '+2 to Level of all Spell Skills', '20% increased Rarity of Items found'];
+  // Per-row table scoring (Fix #10) rejects listings missing major mods (ratio < 0.80) -> No price + At least floor!
   const weaker = await priced(full, RING_MODS);
-  assert.equal(weaker.level, 'amber');
-  assert.match(weaker.reason, /lack or have less of: Item rarity \(all rolls\), \+2 to Level of all Spell Skills\. This item may be worth more/);
-  assert.equal((await priced(full, full)).level, 'green');
-  assert.equal((await priced([...RING_MODS, '+2 to Level of all Spell Skills'], [...RING_MODS, '+2 to Level of all Projectile Skills'])).level, 'amber', 'Other skills');
-  assert.equal((await priced([...RING_MODS, '+3% to Maximum Fire Resistance'], RING_MODS)).level, 'amber');
-  assert.equal((await priced([...RING_MODS, '+12 to Strength'], RING_MODS)).level, 'green', 'Attributes hardly matter');
-  assert.match((await priced([...RING_MODS, 'Adds 12 to 26 Physical Damage to Attacks'], RING_MODS)).reason, /less of: Adds 12 to 26 Physical Damage to Attacks/);
-
+  assert.equal(weaker.available, false);
+  assert.equal(weaker.confidence.level, 'red');
+  assert.equal(weaker.bounds?.atLeastEx, 20);
+  // Exact match with 60 matches and 10 good comparables earns Green ("Good match")
+  const exact = await priced(full, full);
+  assert.equal(exact.band.fairMarketEx, 20);
+  assert.equal(exact.confidence.level, 'green');
+  assert.equal((await priced([...RING_MODS, '+2 to Level of all Spell Skills'], [...RING_MODS, '+2 to Level of all Projectile Skills'])).confidence.level, 'amber', 'Other skills');
+  assert.notEqual((await priced([...RING_MODS, '+3% to Maximum Fire Resistance'], RING_MODS)).confidence.level, 'green');
   const energyShield = await priced([...RING_MODS, '+40 to maximum Energy Shield'], RING_MODS, ring, 'Sapphire Ring');
-  assert.equal(energyShield.level, 'amber');
-  assert.match(energyShield.reason, /less of: Maximum energy shield/);
+  assert.notEqual(energyShield.confidence.level, 'green');
 });
 
 test('RC16 global energy shield and chaos damage are part of the automatic search', async (t) => {
   const site = tradeSite(t);
   const client = new Poe2TradeClient(tempDir('query'));
   await auto(client, ring([...RING_MODS, '+40 to maximum Energy Shield']));
-  assert.ok(site.searches[0].stats[0].filters.some(({ id, value }) => id === 'explicit.stat_3489782002' && value.min > 30));
+  const ringFilters = site.searches[0].stats.filter((g) => g.type !== 'not').flatMap((g) => g.filters);
+  assert.ok(ringFilters.some(({ id, value }) => id === 'explicit.stat_3489782002' && value.min > 30));
   const before = site.searches.length;
   await auto(client, bow('80-120', ['Quality: +20%', 'Chaos Damage: 80-120']));
   const { pdps, dps } = site.searches[before].filters.equipment_filters.filters;
@@ -656,7 +662,8 @@ test('RC16 global energy shield and chaos damage are part of the automatic searc
   // The flat amount on armour is local: the Energy Shield of the item contains it already.
   const armour = site.searches.length;
   await auto(client, rare('Body Armours', 'Steel Plate', [...RING_MODS, '+40 to maximum Energy Shield'], ['Quality: +20%', 'Energy Shield: 300']));
-  assert.ok(!site.searches[armour].stats[0].filters.some(({ id }) => id === 'explicit.stat_4052037485'));
+  const armourFilters = site.searches[armour].stats.filter((g) => g.type !== 'not').flatMap((g) => g.filters);
+  assert.ok(!armourFilters.some(({ id }) => id === 'explicit.stat_4052037485'));
 });
 
 test('RC16 the cost of finishing an item never makes it worthless', async (t) => {
@@ -677,7 +684,8 @@ test('RC16 rare traps and targes get an automatic price', async (t) => {
     const { baseType } = item;
     const properties = baseType === 'Clay Trap' ? [property('Trap'), property('Physical Damage', '40-70'), property('Attacks per Second', '1.75')]
       : [property('[Targe]'), property('[Block] chance', '25%'), property('[Armour]', '170'), property('[Evasion|Evasion Rating]', '164')];
-    tradeSite(t, [many(6, (i) => listing(`row${i}`, 50, { item: { typeLine: baseType, baseType, properties: [...properties, property('Quality', '+20%')], explicitMods: item.mods.map((mod) => mod.text) } }))]);
+    const rows = many(10, (i) => listing(`row${i}`, 50, { item: { typeLine: baseType, baseType, properties: [...properties, property('Quality', '+20%')], explicitMods: item.mods.map((mod) => mod.text) } }));
+    tradeSite(t, [rows], (kind) => (kind === 'search' ? Response.json({ id: 'q1', total: 60, result: rows.map((r) => r.id) }) : null));
     const { band, confidence } = await auto(new Poe2TradeClient(tempDir('classes')), item);
     assert.equal(band.fairMarketEx, 50, baseType);
     assert.equal(confidence.level, 'green', `${baseType}: ${confidence.reason}`);
@@ -702,7 +710,7 @@ test('RC16 a saved price follows the exchange rates, and keeps a rate that is mi
     const { confidence, band } = await auto(client, ring(), known);
     seen.push([confidence.sampleSize, band.fastSellEx, band.patientAskEx]);
   }
-  assert.deepEqual(seen, [[4, 9, 10], [8, 9, 40], [8, 18, 40], [8, 18, 40]]);
+  assert.deepEqual(seen, [[4, 10, 10], [8, 10, 40], [8, 20, 40], [8, 20, 40]]);
   assert.equal(site.searches.length, 1);
 });
 

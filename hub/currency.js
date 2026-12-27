@@ -3,6 +3,21 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const { ensureDir, atomicWriteJson } = require('./config');
 const { equipmentCategory } = require('./item-parser');
+const { CHOICE_UNIQUES } = require('./rare-auto-pricer');
+
+const CHOICE_UNIQUE_NAMES = new Set(CHOICE_UNIQUES.map((n) => n.toLowerCase()));
+const DRAWBACK_UNIQUE_NAMES = new Set([
+  'abyssus',
+  'veil of the night',
+  'the vertex',
+  'brass dome',
+  "kaom's heart",
+  "ming's heart",
+  "ventor's gamble",
+  'andvarius',
+  "doryani's prototype",
+  'eye of malice',
+]);
 
 const { USER_AGENT, createExchangeHistory } = require('./ggg-exchange-history');
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -192,6 +207,40 @@ class CurrencyRatesClient {
     this.requestCount = 0;
     this.storedBy = new Map(); // cache file -> number of the request whose answer it holds
     this.unsaved = new Map(); // cache file -> record that could not be written to disk
+    this.uniqueCeilingCache = new Map(); // league -> Map<key, entry>
+  }
+
+  _updateUniqueCeilingIndex(league, categoryId, rates = []) {
+    if (!['UniqueWeapons', 'UniqueArmours', 'UniqueAccessories'].includes(categoryId)) return;
+    const key = String(league || 'Conquerors of Wraeclast').trim().toLowerCase();
+    const existing = this.uniqueCeilingCache.get(key) || new Map();
+    for (const row of Array.isArray(rates) ? rates : []) {
+      const name = String(row?.name || '').trim();
+      if (!name) continue;
+      const lowerName = name.toLowerCase();
+      const count = Number.isFinite(row.listingCount) ? row.listingCount : (Number.isFinite(row.volume) ? row.volume : null);
+      const priceEx = positiveNumber(row.exaltedValue);
+      if (!priceEx || (count !== null && count < 20)) continue;
+      if (CHOICE_UNIQUE_NAMES.has(lowerName) || DRAWBACK_UNIQUE_NAMES.has(lowerName)) continue;
+      existing.set(`${categoryId}|${lowerName}`, {
+        name,
+        baseType: String(row.baseType || '').trim(),
+        category: categoryId,
+        priceEx,
+        listingCount: count,
+        isChoiceUnique: false,
+        hasDrawback: false,
+        stats: row.stats || null,
+        item: row.item || null,
+      });
+    }
+    this.uniqueCeilingCache.set(key, existing);
+  }
+
+  getUniqueCeilingIndex(league = 'Conquerors of Wraeclast') {
+    const key = String(league || 'Conquerors of Wraeclast').trim().toLowerCase();
+    const map = this.uniqueCeilingCache.get(key);
+    return map ? [...map.values()] : [];
   }
 
   _readRecord(filePath) {
@@ -290,7 +339,10 @@ class CurrencyRatesClient {
       categorySlug:category.slug, view:category.view, browseUrl:'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league),
       rates:[], totalItems:0, divineExaltedRate:null, exaltedConversionVerified:false };
     const configured = await this._configuredCategory(category,league,base,options);
-    if(configured) return configured;
+    if(configured) {
+      if (!configured.unavailable) this._updateUniqueCeilingIndex(league, category.id, configured.rates);
+      return configured;
+    }
     if(category.view !== 'exchange') return { ...base, unavailable:true, source:'manual-trade-site',
       error:'This item is not listed on the Currency Exchange. Open the official trade site to check prices.' };
     try {
@@ -458,9 +510,9 @@ class CurrencyRatesClient {
       .trim()
       .toLowerCase();
     const normQueryBase = cleanBase ? normalizeBaseForNinja(cleanBase) : '';
-    const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
+    const specialVariantRe = /\b(?:runemastered|runeforged|cultivated|reliquary|foil|replica)\b/i;
     const foilVariantRe = /\b(?:reliquary|foil)\b/i;
-    const nonFoilSpecialRe = /\b(?:runemastered|runeforged|foulborn|replica)\b/i;
+    const nonFoilSpecialRe = /\b(?:runemastered|runeforged|cultivated|replica)\b/i;
     // The id starts with the item's name, which does not tell its version: "Wandering Reliquary" is an ordinary unique.
     const slugOf = (name) => String(name || '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-');
     const versionText = (it) => `${it?.baseType || ''} ${it?.variant || ''} ${String(it?.detailsId || '').replace(slugOf(it?.name), '')}`;
@@ -593,8 +645,35 @@ class CurrencyRatesClient {
           }
         }
         if (hit) {
+          const listingCount = Number.isFinite(hit.listingCount) ? hit.listingCount : (Number.isFinite(hit.volume) ? hit.volume : null);
+          const opts = variantOrOptions && typeof variantOrOptions === 'object' ? variantOrOptions : {};
+          let uniqueTraits = null;
+          if (isUniqueCategory) {
+            const lowerHitName = String(hit.name || cleanName).toLowerCase();
+            const isChoiceUnique = CHOICE_UNIQUE_NAMES.has(lowerHitName);
+            const isWideRollUnique = lowerHitName === 'the adorned';
+            const ignoredTraits = [];
+            if (isChoiceUnique) ignoredTraits.push('Cheapest version (choice Unique — exact roll/notable changes price)');
+            if (isWideRollUnique) ignoredTraits.push('Wide single-roll Unique — exact percentage matters');
+            if (opts.corrupted) ignoredTraits.push(opts.twiceCorrupted ? 'Twice Corrupted' : 'Corrupted');
+            if (opts.extraSocket) ignoredTraits.push('Extra socket');
+            if (opts.anointed) ignoredTraits.push('Anointed');
+            if (opts.cultivated) ignoredTraits.push('Cultivated');
+            if (opts.isFoil || wantsFoilBase) ignoredTraits.push('Foil');
+            if (opts.unidentified) ignoredTraits.push('Unidentified (gamble)');
+            uniqueTraits = {
+              isChoiceUnique,
+              isWideRollUnique,
+              isThinSample: listingCount !== null && listingCount < 20,
+              listingCount,
+              ignoredTraits,
+            };
+          }
           return {
             ...hit,
+            volume: listingCount,
+            listingCount,
+            ...(uniqueTraits ? { uniqueTraits } : {}),
             category: catData.category,
             categoryLabel: catData.categoryLabel,
             divineExaltedRate: catData.divineExaltedRate || null,

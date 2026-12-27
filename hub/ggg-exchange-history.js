@@ -143,13 +143,17 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
       if (saved.hour<=hour && (!unpublished || unpublished.hour<=hour)) unpublished={hour,retryAt:now()+UNPUBLISHED_RETRY_MS};
       return {snapshot:saved,cached:true};
     }
+    if (!unpublished || unpublished.hour<=hour) unpublished={hour,retryAt:now()+UNPUBLISHED_RETRY_MS};
     throw new Error('That finished exchange hour has not been published yet.');
   }
   const output=(snapshot,league,cached)=>({...aggregate(snapshot.markets,league),hour:snapshot.hour,cached,
     possiblyTruncated:snapshot.markets.length>=5000});
   return async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
-    if (freshFor(saved,hour) && unpublished?.hour===hour && now()<unpublished.retryAt) return output(saved,league,true);
+    if (unpublished?.hour===hour && now()<unpublished.retryAt) {
+      if (freshFor(saved,hour)) return output(saved,league,true);
+      throw new Error('That finished exchange hour has not been published yet.');
+    }
     if(!saved||saved.hour!==hour||forceRefresh){
       if(inFlight?.hour!==hour) {
         const request={hour};

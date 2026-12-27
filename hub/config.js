@@ -224,6 +224,7 @@ function getDefaultConfig() {
     modelCouncil: getDefaultModelCouncil(),
     poe2League: process.env.POE2_LEAGUE || 'Conquerors of Wraeclast',
     poe2PatchTag: 'poe2-1.0-conquerors',
+    tradeBrowserOnlyMode: false,
   };
 }
 
@@ -420,6 +421,9 @@ function applyConfigPatch(current, patch) {
   }
   if (patch.poe2League !== undefined && String(patch.poe2League).trim()) {
     next.poe2League = String(patch.poe2League).trim();
+  }
+  if (patch.tradeBrowserOnlyMode !== undefined) {
+    next.tradeBrowserOnlyMode = Boolean(patch.tradeBrowserOnlyMode);
   }
   if (patch.goalTriageMode === 'math' || patch.goalTriageMode === 'api') {
     next.goalTriageMode = patch.goalTriageMode;
@@ -702,6 +706,7 @@ function toPublicConfig(cfg) {
     aiFeatureOverrides: cfg.aiFeatureOverrides || {},
     modelCouncil: normalizeModelCouncil(cfg.modelCouncil, cfg),
     poe2League: cfg.poe2League,
+    tradeBrowserOnlyMode: Boolean(cfg.tradeBrowserOnlyMode),
   };
 }
 

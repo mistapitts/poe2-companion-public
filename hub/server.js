@@ -1396,8 +1396,16 @@ function createLocalHubServer({
       const ninjaNameOf = (item) => (item.name && item.rarity === 'Unique' ? item.name : (item.baseType || item.name));
       const lookUpPrice = (item, waitMs) => withinTime(async () => ({
         // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
-        hit: await currency.lookupItem(league, ninjaNameOf(item), item.itemClass, item.gemLevel, item.rarity, parsed.baseType || item.baseType, { isFoil: item.isFoil,
-          sinisterSockets: parsed.mods?.map(mod => mod.text.match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?/i)?.[1]).find(Boolean) }),
+        hit: await currency.lookupItem(league, ninjaNameOf(item), item.itemClass, item.gemLevel, item.rarity, parsed.baseType || item.baseType, {
+          isFoil: item.isFoil,
+          corrupted: item.corrupted,
+          twiceCorrupted: item.twiceCorrupted,
+          cultivated: item.cultivated,
+          unidentified: item.unidentified,
+          anointed: (item.mods || []).some((m) => m.type === 'enchant' && /^Allocates\s+/i.test(m.text)),
+          extraSocket: Number(item.runeSockets) > 2,
+          sinisterSockets: parsed.mods?.map((mod) => mod.text.match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?/i)?.[1]).find(Boolean),
+        }),
       }), waitMs);
       const earlyPrice = lookUpPrice(parsed, ITEM_DATA_WAIT_MS);
       const matched = await withinTime(() => trade.matchItemMods(parsed, { signal, maxWaitMs: ITEM_DATA_WAIT_MS }), ITEM_DATA_WAIT_MS);
@@ -1536,50 +1544,84 @@ function createLocalHubServer({
       const currencyRatesMap = await loadVerifiedRates(league, 2500);
       signal.throwIfAborted();
       const result = await trade.search({
-        league, parsedItem, selectedMods, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'), signal,
+        league,
+        parsedItem,
+        selectedMods,
+        options: { tradeBrowserOnlyMode: Boolean(cfg.tradeBrowserOnlyMode), ...options },
+        currencyRatesMap,
+        divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
+        signal,
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      if (!signal.aborted) res.status(502).json({ error: err.message || 'The Trade search failed.' });
+      if (!signal.aborted) res.status(502).json({ error: err.message || 'The Trade search failed.', ...(err?.tradeUrl ? { tradeUrl: err.tradeUrl } : {}) });
     }
   });
 
+  async function loadAutoPriceRatesSnapshot(selectedLeague, item) {
+    const { normalizeProspectiveItem } = require('./rare-auto-pricer');
+    const lookup = async (category) => {
+      const quote = await withinTime(() => currency.getCategory(selectedLeague, category, { requireConversionEvidence: true }), 2500);
+      return quote?.exaltedConversionVerified === true ? quote : null;
+    };
+    const needsRuneQuote = normalizeProspectiveItem(item).runesAdded > 0;
+    const hasAnoint = (item.mods || []).some((m) => m.type === 'enchant' && /^Allocates\s+/i.test(m.text));
+    const [currencyQuote, runeQuote, deliriumQuote, ritualQuote, forgemarkQuote] = await Promise.all([
+      lookup('Currency'),
+      needsRuneQuote ? lookup('Runes') : null,
+      hasAnoint ? lookup('Delirium') : null,
+      lookup('Ritual'),
+      lookup('Forgemarks'),
+    ]);
+    return {
+      fullSnapshot: true,
+      divineExaltedRate: currencyQuote?.divineExaltedRate ?? null,
+      exaltedConversionVerified: Boolean(currencyQuote),
+      rates: [
+        ...(currencyQuote?.rates || []),
+        ...(runeQuote?.rates || []),
+        ...(deliriumQuote?.rates || []),
+        ...(ritualQuote?.rates || []),
+        ...(forgemarkQuote?.rates || []),
+      ],
+    };
+  }
+
+  function validateAutoPriceInput(req, cfg) {
+    const raw = req.body?.rawText ?? req.body?.item?.raw;
+    const league = req.body?.league ?? cfg.poe2League ?? 'Conquerors of Wraeclast';
+    if (typeof raw !== 'string' || !raw.trim() || Buffer.byteLength(raw, 'utf8') > 32768 ||
+        raw.split(/\r\n|\r|\n/).length > 256 || typeof league !== 'string' ||
+        !league.trim() || league.length > 100 || /[\x00-\x1f\x7f]/.test(league)) {
+      return { error: 'A valid, bounded Path of Exile 2 item clipboard and league are required.' };
+    }
+    const { isAutoPriceEligible } = require('./rare-auto-pricer');
+    const item = parsePoe2Item(raw, { craftDetails: true });
+    if (!isAutoPriceEligible(item)) {
+      return { error: 'Automatic price checking is available for identified rare equipment, choice/changed uniques, and uncorrupted, unmirrored normal or magic equipment at item level 65+.' };
+    }
+    return { item, selectedLeague: league.trim() };
+  }
+
   app.post('/api/trade/auto-price', requireLocalTokenIfSet, async (req, res) => {
-    const { isAutoPriceEligible, normalizeProspectiveItem } = require('./rare-auto-pricer');
     const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
-      const raw = req.body?.rawText ?? req.body?.item?.raw;
-      const league = req.body?.league ?? cfg.poe2League ?? 'Conquerors of Wraeclast';
-      if (typeof raw !== 'string' || !raw.trim() || Buffer.byteLength(raw, 'utf8') > 32768 ||
-          raw.split(/\r\n|\r|\n/).length > 256 || typeof league !== 'string' ||
-          !league.trim() || league.length > 100 || /[\x00-\x1f\x7f]/.test(league)) {
-        return res.status(400).json({ ok: false, error: 'A valid, bounded Path of Exile 2 item clipboard and league are required.', rateLimit: trade.getAutoPriceRateLimit() });
+      const validated = validateAutoPriceInput(req, cfg);
+      if (validated.error) {
+        return res.status(400).json({ ok: false, error: validated.error, rateLimit: trade.getAutoPriceRateLimit() });
       }
-      // Re-parse clipboard text on the Hub. Renderer-controlled stat IDs,
-      // eligibility flags and computed item stats are never search authority.
-      const item = parsePoe2Item(raw, { craftDetails: true });
-      if (!isAutoPriceEligible(item)) {
-        return res.status(400).json({ ok: false, error: 'Automatic price checking is available for identified rare equipment and uncorrupted, unmirrored normal or magic equipment at item level 65+.', rateLimit: trade.getAutoPriceRateLimit() });
-      }
-      const selectedLeague = league.trim();
-      const lookup = async (category) => {
-        const quote = await withinTime(() => currency.getCategory(selectedLeague, category, { requireConversionEvidence: true }), 2500);
-        return quote?.exaltedConversionVerified === true ? quote : null;
-      };
-      const needsRuneQuote = normalizeProspectiveItem(item).runesAdded > 0;
-      const [currencyQuote, runeQuote] = await Promise.all([
-        lookup('Currency'),
-        needsRuneQuote ? lookup('Runes') : null,
-      ]);
-      const currencyRates = {
-        fullSnapshot: true,
-        divineExaltedRate: currencyQuote?.divineExaltedRate ?? null,
-        exaltedConversionVerified: Boolean(currencyQuote),
-        rates: [...(currencyQuote?.rates || []), ...(runeQuote?.rates || [])],
-      };
+      const { item, selectedLeague } = validated;
+      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
       signal.throwIfAborted();
-      const autoPrice = await trade.autoPriceItem(item, { league: selectedLeague, currencyRates, signal });
+      const autoPrice = await trade.autoPriceItem(item, {
+        league: selectedLeague,
+        currencyRates,
+        uniqueCeilingIndex,
+        tradeBrowserOnlyMode: Boolean(cfg.tradeBrowserOnlyMode),
+        signal,
+      });
       res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
     } catch (error) {
       if (signal.aborted) return;
@@ -1589,8 +1631,194 @@ function createLocalHubServer({
         rateLimit.retryAfterMs = Math.max(rateLimit.retryAfterMs, Number(error.retryAfterMs) || 0);
         if (rateLimit.retryAfterMs > 0) res.setHeader('Retry-After', String(Math.ceil(rateLimit.retryAfterMs / 1000)));
       }
-      res.status(status).json({ ok: false, error: error.message || 'Automatic PoE2 price lookup failed.', rateLimit });
+      res.status(status).json({ ok: false, error: error.message || 'Automatic PoE2 price lookup failed.', ...(error.tradeUrl ? { tradeUrl: error.tradeUrl } : {}), rateLimit });
     }
+  });
+
+  app.post('/api/trade/auto-price/wider', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
+    try {
+      const cfg = configStore.load();
+      const validated = validateAutoPriceInput(req, cfg);
+      if (validated.error) {
+        return res.status(400).json({ ok: false, error: validated.error, rateLimit: trade.getAutoPriceRateLimit() });
+      }
+      const { item, selectedLeague } = validated;
+      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
+      signal.throwIfAborted();
+      const autoPrice = await trade.lookWiderAutoPrice(item, {
+        league: selectedLeague,
+        currencyRates,
+        uniqueCeilingIndex,
+        signal,
+      });
+      res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
+    } catch (error) {
+      if (signal.aborted) return;
+      const rateLimit = trade.getAutoPriceRateLimit();
+      const status = error.status === 400 ? 400 : error.status === 429 ? 429 : 502;
+      if (status === 429) {
+        rateLimit.retryAfterMs = Math.max(rateLimit.retryAfterMs, Number(error.retryAfterMs) || 0);
+        if (rateLimit.retryAfterMs > 0) res.setHeader('Retry-After', String(Math.ceil(rateLimit.retryAfterMs / 1000)));
+      }
+      res.status(status).json({ ok: false, error: error.message || 'Look wider search failed.', ...(error.tradeUrl ? { tradeUrl: error.tradeUrl } : {}), rateLimit });
+    }
+  });
+
+  app.post('/api/trade/auto-price/anoint', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
+    try {
+      const cfg = configStore.load();
+      const validated = validateAutoPriceInput(req, cfg);
+      if (validated.error) {
+        return res.status(400).json({ ok: false, error: validated.error, rateLimit: trade.getAutoPriceRateLimit() });
+      }
+      const { item, selectedLeague } = validated;
+      const notable = typeof req.body?.notable === 'string' ? req.body.notable.trim().slice(0, 100) : '';
+      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
+      signal.throwIfAborted();
+      const result = await trade.checkAnointAutoPrice(item, {
+        league: selectedLeague,
+        currencyRates,
+        uniqueCeilingIndex,
+        notable,
+        signal,
+      });
+      res.json({ ok: true, item, anointCheck: result, rateLimit: trade.getAutoPriceRateLimit() });
+    } catch (error) {
+      if (signal.aborted) return;
+      const rateLimit = trade.getAutoPriceRateLimit();
+      const status = error.status === 400 ? 400 : error.status === 429 ? 429 : 502;
+      if (status === 429) {
+        rateLimit.retryAfterMs = Math.max(rateLimit.retryAfterMs, Number(error.retryAfterMs) || 0);
+        if (rateLimit.retryAfterMs > 0) res.setHeader('Retry-After', String(Math.ceil(rateLimit.retryAfterMs / 1000)));
+      }
+      res.status(status).json({ ok: false, error: error.message || 'Anoint price check failed.', ...(error.tradeUrl ? { tradeUrl: error.tradeUrl } : {}), rateLimit });
+    }
+  });
+
+  // Opt-in local Sale Log (ZERO seller names, ZERO PII, local disk only, 3d Month-1 / 7d later expiry)
+  const saleLogPath = path.join(dataDir, 'price_sale_log.json');
+  const MAX_SALE_LOG_ENTRIES = 500;
+  function loadSaleLog(nowMs = Date.now()) {
+    try {
+      if (!fs.existsSync(saleLogPath)) return [];
+      const raw = JSON.parse(fs.readFileSync(saleLogPath, 'utf8'));
+      const list = Array.isArray(raw?.entries) ? raw.entries : [];
+      return list.filter((e) => e && typeof e.id === 'string' && (!e.expiresAt || Date.parse(e.expiresAt) > nowMs));
+    } catch {
+      return [];
+    }
+  }
+  function gradeSaleOutcome(entry, nowMs = Date.now()) {
+    if (!entry || !(Number(entry.likelyPriceEx) > 0) || !(Number(entry.listedPriceEx) > 0)) return null;
+    // Grade strictly when listed within ±10% of Likely price
+    const ratio = Number(entry.listedPriceEx) / Number(entry.likelyPriceEx);
+    if (ratio < 0.9 || ratio > 1.1) return null;
+    const createdMs = Date.parse(entry.createdAt || '');
+    if (!Number.isFinite(createdMs)) return null;
+    if (entry.status === 'sold') {
+      const soldMs = Date.parse(entry.soldAt || '') || nowMs;
+      const hours = Math.max(0, (soldMs - createdMs) / 3_600_000);
+      if (hours < 1) return 'too_low';
+      if (hours <= 72) return 'about_right';
+      return 'too_high';
+    }
+    if (entry.status === 'unsold') {
+      const hours = Math.max(0, (nowMs - createdMs) / 3_600_000);
+      return hours > 72 ? 'too_high' : null;
+    }
+    return null;
+  }
+  function summarizeSaleLog(entries) {
+    const greenGraded = entries.filter((e) => e.confidenceLevel === 'green' && e.verdict);
+    const totalGreen = greenGraded.length;
+    const aboutRight = greenGraded.filter((e) => e.verdict === 'about_right').length;
+    const tooLow = greenGraded.filter((e) => e.verdict === 'too_low').length;
+    const tooHigh = greenGraded.filter((e) => e.verdict === 'too_high').length;
+    const summaryText = totalGreen < 50
+      ? 'Not yet tested against sales'
+      : `${aboutRight}/${totalGreen} green checks sold within 1h–3d (${tooLow} too low, ${tooHigh} too high)`;
+    return { totalEntries: entries.length, totalGreen, aboutRight, tooLow, tooHigh, summaryText };
+  }
+
+  app.get('/api/price/sale-log', requireLocalTokenIfSet, (_req, res) => {
+    const entries = loadSaleLog();
+    res.json({ ok: true, entries, summary: summarizeSaleLog(entries) });
+  });
+
+  app.post('/api/price/sale-log', requireLocalTokenIfSet, (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const likelyPriceEx = Number(body.likelyPriceEx);
+    const listedPriceEx = Number(body.listedPriceEx);
+    if (!Number.isFinite(likelyPriceEx) || likelyPriceEx <= 0 || !Number.isFinite(listedPriceEx) || listedPriceEx <= 0) {
+      return res.status(400).json({ ok: false, error: 'Positive likelyPriceEx and listedPriceEx are required.' });
+    }
+    const nowMs = Date.now();
+    const ttlDays = body.month1 === false ? 7 : 3;
+    const entry = {
+      id: `sl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      createdAt: new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + ttlDays * 24 * 3_600_000).toISOString(),
+      itemClass: String(body.itemClass || '').trim().slice(0, 80),
+      baseType: String(body.baseType || '').trim().slice(0, 120),
+      rarity: String(body.rarity || 'Rare').trim().slice(0, 30),
+      confidenceLevel: ['green', 'amber', 'red'].includes(String(body.confidenceLevel || '').toLowerCase())
+        ? String(body.confidenceLevel).toLowerCase() : 'amber',
+      likelyPriceEx: Number(likelyPriceEx.toFixed(2)),
+      listedPriceEx: Number(listedPriceEx.toFixed(2)),
+      currency: String(body.currency || 'exalted').trim().slice(0, 30),
+      status: 'listed',
+      soldAt: null,
+      hoursToSale: null,
+      verdict: null,
+    };
+    const entries = loadSaleLog(nowMs);
+    entries.unshift(entry);
+    const boundedEntries = entries.slice(0, MAX_SALE_LOG_ENTRIES);
+    atomicWriteJson(saleLogPath, { schemaVersion: 1, entries: boundedEntries });
+    res.json({ ok: true, entry, summary: summarizeSaleLog(boundedEntries) });
+  });
+
+  app.patch('/api/price/sale-log/:id', requireLocalTokenIfSet, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^sl_[a-z0-9]{8,32}$/i.test(id)) {
+      return res.status(400).json({ ok: false, error: 'Invalid sale log entry ID.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const status = String(body.status || '').toLowerCase();
+    if (!['listed', 'sold', 'unsold'].includes(status)) {
+      return res.status(400).json({ ok: false, error: 'Status must be listed, sold, or unsold.' });
+    }
+    const nowMs = Date.now();
+    const entries = loadSaleLog(nowMs);
+    const entry = entries.find((e) => e.id === id);
+    if (!entry) return res.status(404).json({ ok: false, error: 'Sale log entry not found.' });
+    entry.status = status;
+    entry.updatedAt = new Date(nowMs).toISOString();
+    const createdMs = Date.parse(entry.createdAt);
+    if (status === 'sold') {
+      const explicitHours = Number(body.hoursToSale);
+      const soldMs = Number.isFinite(explicitHours) && explicitHours >= 0
+        ? createdMs + explicitHours * 3_600_000
+        : (body.soldAt && Number.isFinite(Date.parse(body.soldAt)) ? Date.parse(body.soldAt) : nowMs);
+      entry.soldAt = new Date(soldMs).toISOString();
+      entry.hoursToSale = Number(Math.max(0, (soldMs - createdMs) / 3_600_000).toFixed(2));
+    } else {
+      entry.soldAt = null;
+      entry.hoursToSale = Number.isFinite(Number(body.hoursElapsed))
+        ? Number(Number(body.hoursElapsed).toFixed(2))
+        : Number(Math.max(0, (nowMs - createdMs) / 3_600_000).toFixed(2));
+    }
+    const evalNow = status === 'unsold' && Number.isFinite(entry.hoursToSale)
+      ? createdMs + entry.hoursToSale * 3_600_000
+      : nowMs;
+    entry.verdict = gradeSaleOutcome(entry, evalNow);
+    atomicWriteJson(saleLogPath, { schemaVersion: 1, entries });
+    res.json({ ok: true, entry, summary: summarizeSaleLog(entries) });
   });
 
   // Build Advisor: Decode PoB2 code / XML / pobb.in link + instant deterministic bottleneck analysis
