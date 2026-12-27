@@ -278,3 +278,19 @@ test('standalone scheduler obeys network permission, coalesces a foreground chec
   at+=H*1000;
   assert.equal(await loop(),false);assert.equal(runs,1);
 });
+test('short-history SPIKE keeps its 12h cooldown across subsequent flat hours and catches exact -25% drops',()=>{
+  const base=finishedHour(instant);
+  const a=new ExchangeArchive({now:()=>instant+10*H*1000});
+  const prices=[4,4,6,6,6,6,6,6,6,6];
+  for(let i=0;i<prices.length;i++){
+    assert.equal(a.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,1000*prices[i],league)]}),true);
+  }
+  const d4=a.buildDigest(league,{now:(base+3*H+3600+60)*1000});
+  assert.equal(d4.items.find(x=>x.id===item).spikeCooldownActive,true);
+  const d9=a.buildDigest(league,{now:(base+9*H+3600+60)*1000});
+  assert.equal(d9.items.find(x=>x.id===item).spikeCooldownActive,true);
+  const b=new ExchangeArchive({now:()=>instant+2*H*1000});
+  assert.equal(b.ingest({hour:base,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,692,league)]}),true);
+  assert.equal(b.ingest({hour:base+H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,519,league)]}),true);
+  assert.equal(b.buildDigest(league,{now:(base+H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
+});

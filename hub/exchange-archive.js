@@ -102,20 +102,28 @@ function seriesItem(item,history,latest,now){
   const by=hours=>change(quote.divPrice,past(latest-hours*HOUR));
   const moves=[];
   let spike=null;
+  const isSpike=pct=>pct!==null&&Math.abs(pct)>=25-1e-9;
   for(const at of history){
     const r=rows.get(at.hour);
     if(!r)continue;
     const move=change(r.divPrice,past(at.hour-HOUR));
     if(move!==null)moves.push(Math.abs(move));
-    const swing=change(r.divPrice,past(at.hour-24*HOUR));
+    const swing24=change(r.divPrice,past(at.hour-24*HOUR));
     const previous=change(past(at.hour-HOUR),past(at.hour-25*HOUR));
-    if(swing!==null&&Math.abs(swing)>=25&&(previous===null||Math.abs(previous)<25||Math.sign(previous)!==Math.sign(swing)))
-      spike={hour:at.hour,direction:swing>0?'up':'down'};
+    const swing6=swing24===null?change(r.divPrice,past(at.hour-6*HOUR)):null;
+    const swing1=swing24===null&&swing6===null?move:null;
+    const swing=swing24??(isSpike(swing6)?swing6:(isSpike(swing1)?swing1:null));
+    if(isSpike(swing)){
+      if(swing24!==null){
+        if(previous===null||!isSpike(previous)||Math.sign(previous)!==Math.sign(swing24))
+          spike={hour:at.hour,direction:swing24>0?'up':'down'};
+      }else if(!spike||at.hour>=spike.hour+13*HOUR||Math.sign(swing)!==(spike.direction==='up'?1:-1)){
+        spike={hour:at.hour,direction:swing>0?'up':'down'};
+      }
+    }
   }
-  const move24=by(24),move6=by(6),move1=by(1);
-  // If older samples were cut off or history is under 24h, hold on a sharp recent jump too.
-  const recentJump=move24!==null?move24:(move6!==null&&Math.abs(move6)>=25?move6:(move1!==null&&Math.abs(move1)>=25?move1:null));
-  if(!spike&&recentJump!==null&&Math.abs(recentJump)>=25)spike={hour:latest,direction:recentJump>0?'up':'down'};
+  const move24=by(24);
+  if(!spike&&isSpike(move24))spike={hour:latest,direction:move24>0?'up':'down'};
   const until=spike?spike.hour+13*HOUR:null; // 12 hours from publication boundary
   const {id,name,category}=item;
   const vol24=aggregateVolume(rows,history,latest,24);

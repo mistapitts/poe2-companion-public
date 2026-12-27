@@ -100,7 +100,7 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
   const options=[];
   for(const {currency,pair,against} of known){
     const limit=Math.min(pair.hourlyDivVol*.05*fraction,currencyBudget);
-    const cap=Math.max(0,Math.floor(Math.min(pair.units*.05,limit*against/pair.price)));
+    const cap=Math.max(0,Math.floor(Math.min(pair.units*.05,limit*against/pair.price)+1e-9));
     const requested=qty;
     let executableQty=Math.min(requested,cap);
     const today=side==='sell'&&settings.holdTime==='today';

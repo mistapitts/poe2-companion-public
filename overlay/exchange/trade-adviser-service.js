@@ -274,7 +274,8 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       if(!raw)return failed('Enter a short question about an exchange item.');
       const reply=await getChecked(input);
       const parsed=parseNaturalQuery(raw,reply?.digest?.items??[]);
-      return parsed?{ok:true,query:parsed}:failed('Try "sell 5 Omen of Whittling" or "check market".');
+      const meta={hour:reply?.digest?.hour??null,digestKey:reply?.digestKey??null,unavailable:!reply};
+      return parsed?{ok:true,...meta,query:parsed}:{...failed('Try "sell 5 Omen of Whittling" or "check market".'),...meta};
     },
     explainDeterministic(input={}){
       const hit=explanations.get(words(input.callId,80));
@@ -292,8 +293,12 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     logOrder,
     updateOrderStatus(input={}){
       manual(input);
-      return {ok:true,order:fillLog.updateOrderStatus(words(input.id,80),
-        fields(input,['status','filledQty','goldCharged','completedAt','notes','actualNetDivine','holdDivineBaseline']))};
+      const before=JSON.stringify(goldFees.listKnownFees());
+      const order=fillLog.updateOrderStatus(words(input.id,80),
+        fields(input,['status','filledQty','goldCharged','completedAt','notes','actualNetDivine','holdDivineBaseline']));
+      const goldFeeUpdated=JSON.stringify(goldFees.listKnownFees())!==before;
+      if(goldFeeUpdated){sourceRevision++;explanations.clear();}
+      return {ok:true,order,goldFeeUpdated};
     },
     listOrders:()=>({ok:true,orders:fillLog.listOrders()}),
     getStats:()=>({ok:true,stats:fillLog.getStats()}),

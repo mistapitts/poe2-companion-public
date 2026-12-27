@@ -437,3 +437,15 @@ test('same-hour digest update with new SPIKE hold clears stale advice and invali
   const blocked=service.logOrder({...sale,league:lg,callId:prior.callId,manualAction:true});
   assert.equal(blocked.ok,false);
 });
+test('failed natural question after digest change clears stale advice and detaches obsolete draft callId',async t=>{
+  const {service,set}=profile(t);
+  const ui=fixtureUi({...service,adviseTrade:input=>service.adviseTrade({...input,manualAction:true}),
+    logOrder:input=>service.logOrder({...input,manualAction:true})});
+  await ui.controller.onTabOpened();
+  await typed(ui);await ui.submit('Check sale');
+  assert.match(ui.screen.textContent,/Log this order/);
+  set({...show(),items:[{...item,spikeCooldownActive:true,spikeCooldownUntilIso:iso(now+3600000)}]});
+  await ui.field('Ask a quick question','what should I sell?');
+  await ui.submit('Ask');
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+});
