@@ -3,23 +3,23 @@ const fs=require('node:fs');
 const path=require('node:path');
 const https=require('node:https');
 const dns=require('node:dns/promises');
-const net=require('node:net');
+const nodeNet=require('node:net');
 const {randomUUID}=require('node:crypto');
 const {USER_AGENT,finishedHour,createExchangeHistory}=require('../../hub/ggg-exchange-history');
 const {ExchangeArchive,HOUR,SOURCE,NO_DATA,leagueKey,safeId,createHourGate,createHourPoller}=require('../../hub/exchange-archive');
 
 const LIMIT=4*1024*1024;
 const MAX_CACHE_AGE=24*HOUR;
-const reserved=new net.BlockList();
+const reserved=new nodeNet.BlockList();
 for(const [address,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],
   ['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.88.99.0',24],['192.168.0.0',16],['198.18.0.0',15],
   ['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]]) reserved.addSubnet(address,bits,'ipv4');
 for(const [address,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]])reserved.addSubnet(address,bits,'ipv6');
-const globalV6=new net.BlockList();
+const globalV6=new nodeNet.BlockList();
 globalV6.addSubnet('2000::',3,'ipv6');
 function publicAddress(address,family){
-  if(family===4)return net.isIPv4(address)&&!reserved.check(address,'ipv4');
-  return family===6&&net.isIPv6(address)&&!address.includes('%')&&globalV6.check(address,'ipv6')&&!reserved.check(address,'ipv6');
+  if(family===4)return nodeNet.isIPv4(address)&&!reserved.check(address,'ipv4');
+  return family===6&&nodeNet.isIPv6(address)&&!address.includes('%')&&globalV6.check(address,'ipv6')&&!reserved.check(address,'ipv6');
 }
 function customDigestUrl(value){
   if(typeof value!=='string'||value.length>420||/[\u0000-\u0020\\]/.test(value))return null;
@@ -27,7 +27,7 @@ function customDigestUrl(value){
   try{u=new URL(value);}catch{return null;}
   if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.port)return null;
   const hostname=u.hostname.toLowerCase();
-  if(net.isIP(hostname.replace(/^\[|\]$/g,''))||!hostname.includes('.')||hostname.endsWith('.')||
+  if(nodeNet.isIP(hostname.replace(/^\[|\]$/g,''))||!hostname.includes('.')||hostname.endsWith('.')||
       /\.(?:test|example|invalid|localhost|local|internal|home\.arpa|onion)$/.test(hostname))return null;
   return u;
 }
