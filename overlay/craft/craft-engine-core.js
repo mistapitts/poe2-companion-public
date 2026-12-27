@@ -13,12 +13,32 @@ const EPS=1e-10;
 class StateTable {
   constructor(max, slots) {
     this.max=max; this.width=slots+1; this.size=0;
-    const capacity=2**Math.ceil(Math.log2(Math.max(8,max*2)));
-    if (max*(this.width*4+48)+capacity*4+MARGIN >= MEMORY_LIMIT) fail('OVER_BUDGET','Try dropping or loosening one goal.');
-    this.data=new Int32Array(max*this.width);
-    this.hash=new Int32Array(capacity);
+    this.cap=Math.min(max, 2048);
+    const hashCap=2**Math.ceil(Math.log2(Math.max(8,this.cap*2)));
+    this.data=new Int32Array(this.cap*this.width);
+    this.hash=new Int32Array(hashCap);
+  }
+  grow() {
+    const nextCap=Math.min(this.max, this.cap*2);
+    if (nextCap<=this.cap) fail('OVER_BUDGET','This plan has too many possible items. Drop or loosen one goal.');
+    const nextHashCap=2**Math.ceil(Math.log2(Math.max(8,nextCap*2)));
+    if (nextCap*(this.width*4+48)+nextHashCap*4+MARGIN >= MEMORY_LIMIT) fail('OVER_BUDGET','Try dropping or loosening one goal.');
+    const nextData=new Int32Array(nextCap*this.width);
+    nextData.set(this.data);
+    const nextHash=new Int32Array(nextHashCap);
+    const mask=nextHashCap-1;
+    for (let i=0;i<this.size;i++) {
+      const off=i*this.width;
+      let digest=(this.data[off]+23)|0;
+      for (let n=1;n<this.width && this.data[off+n];n++) digest=Math.imul(digest^this.data[off+n], 0x01000193);
+      let bucket=digest&mask;
+      while (nextHash[bucket]!==0) bucket=(bucket+1)&mask;
+      nextHash[bucket]=i+1;
+    }
+    this.cap=nextCap; this.data=nextData; this.hash=nextHash;
   }
   idOf({ rarity,slots }, insert=false) {
+    if (insert && this.size>=this.cap) this.grow();
     let digest=(rarity+23)|0;
     for (const slot of slots) digest=Math.imul(digest^slot, 0x01000193);
     let bucket=digest&(this.hash.length-1);
@@ -117,7 +137,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
     else if(Number.isFinite(buy)){ rank[i]=1;policy[i]=BUY; }
   }
-  const EDGE_CAP=450000;
+  const EDGE_CAP=180000;
   const edgeCache=new Map();
   let cachedEdges=0;
   function getActionEdges(i,j,scoreFn) {
@@ -273,6 +293,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     policy.set(next);
   }
   if(!settled) fail('NO_CONVERGENCE','This craft could not be priced reliably. Try fewer goals.');
+  edgeCache.clear();
   const worth=i=>hasWhite&&rank[i]?Math.max(0,base+X-values[i]):null;
   return { ...problem,policy,a,b,values,X,hasWhite,worth,sums,stats:tick.stats?.() };
 }
