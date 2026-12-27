@@ -2689,6 +2689,7 @@ function applyInitialPauseBanner(openGen, fallbackInfo) {
 
 function closeModal(keepInteractive = false, dismissToGame = true) {
   if (state.activeTab === 'craft') window.POE2_CRAFT_HELPER?.onHidden?.();
+  if (state.activeTab === 'trade-adviser') window.POE2_TRADE_ADVISER?.onHidden?.();
   closePriceItemPreview();
   closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
@@ -2709,6 +2710,7 @@ function closeModal(keepInteractive = false, dismissToGame = true) {
 
 function switchTab(tab) {
   if (tab !== 'craft' && state.activeTab === 'craft') window.POE2_CRAFT_HELPER?.onHidden?.();
+  if (tab !== 'trade-adviser' && state.activeTab === 'trade-adviser') window.POE2_TRADE_ADVISER?.onHidden?.();
   if (tab !== 'price') closePriceItemPreview();
   if (tab !== 'build') buildAdvisor?.onHidden?.();
   if (tab !== 'ask') {
@@ -2728,6 +2730,7 @@ function switchTab(tab) {
   }
   if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'craft') window.POE2_CRAFT_HELPER?.onTabOpened();
+  if (tab === 'trade-adviser') void window.POE2_TRADE_ADVISER?.onTabOpened?.();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
   if (tab === 'guide') {
@@ -7173,6 +7176,7 @@ function applySlimModeConfig() {
   document.body.classList.toggle('slim-mode', enabled);
   for (const prefix of ['tut', 'set']) fillSlimMode(prefix);
   buildAdvisor?.onSlimModeChanged?.();
+  if (typeof window !== 'undefined') window.POE2_TRADE_ADVISER?.onSlimModeChanged?.(enabled);
 }
 
 function fillTradeBrowsers(savedId = 'system') {
@@ -7464,6 +7468,24 @@ async function init() {
     if (btn.dataset.discard === 'settings-form') fillSettingsForm();
     else fillAiSetup();
   }));
+  if (typeof window.createTradeAdviser === 'function' && window.poe2TradeAdviser) {
+    window.POE2_TRADE_ADVISER = window.createTradeAdviser({
+      document, api:window.poe2TradeAdviser,
+      getLeague: () => state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+      saveLocalExport: ({text,filename}) => {
+        if (typeof text !== 'string' || !/^exchange-fill-log\.(?:json|csv)$/.test(filename)) return false;
+        const file=new Blob([text],{type:filename.endsWith('.csv')?'text/csv;charset=utf-8':'application/json;charset=utf-8'});
+        const href=URL.createObjectURL(file);
+        const link=document.createElement('a');
+        link.href=href;
+        link.download=filename;
+        document.body.append(link);
+        try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(href),1000);}
+        return true;
+      },
+    });
+    window.POE2_TRADE_ADVISER.init();
+  }
   if (typeof window.createGuidedCraftHelper === 'function') {
     window.POE2_CRAFT_HELPER = window.createGuidedCraftHelper({ document, craftApi:window.poe2Craft,
       readClipboard: () => api.readClipboard(),

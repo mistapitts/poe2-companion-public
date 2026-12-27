@@ -1,0 +1,25 @@
+#tab-trade-adviser { color:#faf1dd; background:#181711; padding: .7rem 1rem; }
+#tab-trade-adviser .ta-box { background:#252119; border:1px solid #887654; border-radius:.45rem; padding:.75rem; margin:.55rem 0; }
+#tab-trade-adviser .ta-row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:flex-end; margin:.3rem 0; }
+#tab-trade-adviser .ta-form { display:flex; gap:.55rem; flex-wrap:wrap; align-items:flex-end; margin:.65rem 0; }
+#tab-trade-adviser .ta-field { display:flex; flex:1 1 11rem; flex-direction:column; gap:.25rem; min-width: 0; }
+#tab-trade-adviser .ta-field input, #tab-trade-adviser .ta-field select, #tab-trade-adviser .ta-field textarea {
+  min-height:2rem; padding:.35rem; color:#fff5e3; background:#171711; border:1px solid #a09171; border-radius:.24rem;
+}
+#tab-trade-adviser button {
+  min-width:2.75rem; min-height:2rem; padding:.35rem .7rem; color:#fff5e3; background:#413521; border:1px solid #a79463;
+  border-radius:.3rem; cursor:pointer;
+}
+#tab-trade-adviser button[aria-pressed="true"] { background:#ead196; color:#21190c; border-color:#fff0c4; }
+#tab-trade-adviser :is(button,input,select,textarea,summary):focus-visible { outline:2px solid #ffe3a1; outline-offset:2px; }
+#tab-trade-adviser .ta-warning { background:#492919; color:#ffe1b6; border:1px solid #b57e59; padding:.55rem .65rem; }
+#tab-trade-adviser ul.ta-warning { padding-left:1.6rem; }
+#tab-trade-adviser .ta-primary-result { color:#fff0c5; font-size:1.14rem; font-weight:700; }
+#tab-trade-adviser .ta-age, #tab-trade-adviser footer { color:#f0d5ae; }
+#tab-trade-adviser .ta-table-wrap, #tab-trade-adviser .ta-export { overflow:auto; max-width:100%; }
+#tab-trade-adviser .ta-export { max-height:20rem; white-space:pre-wrap; }
+#tab-trade-adviser :is(th,td) { padding:.4rem; text-align:left; border-bottom:1px solid #897958; }
+#tab-trade-adviser summary { min-height:1.8rem; cursor:pointer; }
+#tab-trade-adviser.ta-slim *, body.slim-mode #tab-trade-adviser * {
+  animation:none !important; transition:none !important; backdrop-filter:none !important; box-shadow:none !important;
+}

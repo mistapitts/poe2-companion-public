@@ -136,6 +136,7 @@
           <button class="tab-btn active" data-tab="ask">Ask AI</button>
           <button class="tab-btn" data-tab="build">⚔️ Build Advisor</button>
           <button class="tab-btn" data-tab="price">Price Check</button>
+          <button class="tab-btn" data-tab="trade-adviser">⚖️ Trade Adviser</button>
           <button class="tab-btn" data-tab="craft">⚒️ Craft Helper</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
@@ -788,6 +789,13 @@
       </section>
 
       <!-- TAB 3: CUSTOM REGEX FILTER CREATOR (+ SAVED WAYSTONE DANGER FILTERS) -->
+      <section id="tab-trade-adviser" class="tab-view hidden" aria-label="Trade Adviser">
+        <link rel="stylesheet" href="trade-adviser.css" />
+        <p id="trade-adviser-status" role="status" aria-live="polite"></p>
+        <div id="trade-adviser-screen"></div>
+        <footer>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</footer>
+      </section>
+
       <section id="tab-regex" class="tab-view hidden">
         <div class="danger-filter-bar">
           <label class="inline-field">
@@ -1458,6 +1466,7 @@
   <script src="../../hub/coach-habit-command.js"></script>
   <script src="character-sheet-refresh.js"></script>
   <script src="craft-helper.js"></script>
+  <script src="trade-adviser.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

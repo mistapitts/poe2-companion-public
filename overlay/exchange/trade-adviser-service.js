@@ -1,0 +1,287 @@
+'use strict';
+const fs=require('node:fs');
+const path=require('node:path');
+const {randomUUID}=require('node:crypto');
+const {createExchangeClient,customDigestUrl}=require('./exchange-client');
+const {createGoldFeeStore}=require('./gold-fees');
+const {createFillLog}=require('./fill-log');
+const {NO_DATA,leagueKey}=require('../../hub/exchange-archive');
+const {adviseTrade,adviseLootBatch,getOpportunities,evaluateHoldings,resolveItem,CHECK,GGG_NOTICE}=require('../../hub/hideout-guru-engine');
+const {parseNaturalQuery,buildDeterministicTemplate}=require('../../hub/hideout-guru-ai-guard');
+
+const LC='Conquerors of Wraeclast';
+const MODES=new Set(['standalone','custom']);
+const DEFAULT=Object.freeze({currencyBudgetDiv:null,goldBudget:null,holdTime:'can_wait',risk:'careful',
+  patchPausedUntilIso:null,customDigestUrl:null,sourceMode:'standalone'});
+const MUTATIONS=new Set(['savePrefs','setGoldFee','saveHolding','removeHolding','logOrder','updateOrderStatus','exportFillLog']);
+const IPC_NAMES=Object.freeze(['getDigest','adviseTrade','adviseLootBatch','getOpportunities','parseQuery','explainDeterministic',
+  'listGoldFees','setGoldFee','listHoldings','saveHolding','removeHolding','evaluateHoldings','logOrder','updateOrderStatus',
+  'listOrders','getStats','exportFillLog','getPrefs','savePrefs']);
+const FINISHING_MS=3600000;
+const IO_LIMIT=384*1024;
+const count=(v,max=1e9)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
+const finite=(v,max=1e9)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=max;
+const fields=(source,names)=>Object.fromEntries(names.filter(key=>Object.hasOwn(source,key)).map(key=>[key,source[key]]));
+const words=(s,max)=>typeof s==='string'&&s.length<=max?s.trim():'';
+const failed=(error=NO_DATA)=>({ok:false,error});
+function manual(input){if(input?.manualAction!==true)throw new TypeError('Use the button in Trade Adviser for that change.');}
+function parseIso(value){
+  if(typeof value!=='string'||value.length>35)return null;
+  const parsed=Date.parse(value);
+  return Number.isFinite(parsed)?new Date(parsed).toISOString():null;
+}
+function normalizedPrefs(p){
+  const stored=p&&typeof p==='object'&&!Array.isArray(p)?p:{};
+  const url=customDigestUrl(stored.customDigestUrl);
+  const mode=MODES.has(stored.sourceMode)?stored.sourceMode:DEFAULT.sourceMode;
+  return {...DEFAULT,currencyBudgetDiv:finite(stored.currencyBudgetDiv)?stored.currencyBudgetDiv:null,
+    goldBudget:count(stored.goldBudget,Number.MAX_SAFE_INTEGER)?stored.goldBudget:null,
+    holdTime:stored.holdTime==='today'?'today':'can_wait',risk:stored.risk==='balanced'?'balanced':'careful',
+    patchPausedUntilIso:parseIso(stored.patchPausedUntilIso),customDigestUrl:url?.href??null,
+    sourceMode:mode};
+}
+function loadLocal(file,empty){
+  try{
+    const st=fs.lstatSync(file);
+    if(!st.isFile()||st.size>IO_LIMIT)throw new Error('The local Trade Adviser file is unavailable.');
+    const parsed=JSON.parse(fs.readFileSync(file,'utf8'));
+    if(parsed.schema!==1)throw new Error('The local Trade Adviser file is unavailable.');
+    return parsed;
+  }catch(error){if(error.code==='ENOENT')return empty;throw error;}
+}
+function saveLocal(file,record){
+  const data=JSON.stringify({schema:1,...record});
+  if(Buffer.byteLength(data)>IO_LIMIT)throw new Error('The local Trade Adviser file is full.');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const temp=file+'.'+randomUUID()+'.tmp';
+  let made=false;
+  try{
+    const fd=fs.openSync(temp,'wx',0o600);made=true;
+    try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    fs.renameSync(temp,file);
+  }finally{if(made)try{fs.unlinkSync(temp);}catch{}}
+}
+function createTradeAdviserService({userData,networkAllowed=()=>true,createClient=createExchangeClient,now=Date.now}={}){
+  if(!path.isAbsolute(userData||'')||/^(?:\\\\|\/\/)/.test(userData))throw new TypeError('Choose a local Trade Adviser folder.');
+  const prefsFile=path.join(userData,'trade-adviser-prefs.json');
+  const holdingsFile=path.join(userData,'exchange-holdings.json');
+  const goldFees=createGoldFeeStore(path.join(userData,'exchange-gold-fees.json'),{now});
+  const fillLog=createFillLog({userData,goldFees,now});
+  const clients=new Map(),digests=new Map(),explanations=new Map();
+  let closed=false,sourceRevision=0;
+  const prefs=()=>normalizedPrefs(loadLocal(prefsFile,{}).prefs);
+  function getPrefs(){return {ok:true,prefs:prefs()};}
+  function closeClients(){
+    sourceRevision++;
+    for(const v of clients.values())v.client.close?.();
+    clients.clear();digests.clear();explanations.clear();
+  }
+  function savePrefs(input={}){
+    manual(input);
+    const current=prefs();
+    const own=fields(input,Object.keys(DEFAULT));
+    if(Object.hasOwn(own,'currencyBudgetDiv')&&own.currencyBudgetDiv!==null&&!finite(own.currencyBudgetDiv))
+      return failed('Enter a valid currency budget or leave it blank.');
+    if(Object.hasOwn(own,'goldBudget')&&own.goldBudget!==null&&!count(own.goldBudget,Number.MAX_SAFE_INTEGER))
+      return failed('Enter a whole Gold budget or leave it blank.');
+    if(Object.hasOwn(own,'holdTime')&&!['today','can_wait'].includes(own.holdTime)||
+       Object.hasOwn(own,'risk')&&!['careful','balanced'].includes(own.risk)||
+       Object.hasOwn(own,'sourceMode')&&!MODES.has(own.sourceMode))return failed('Choose one of the shown settings.');
+    if(Object.hasOwn(own,'customDigestUrl')&&own.customDigestUrl!==null&&!customDigestUrl(own.customDigestUrl))
+      return failed('Use a public HTTPS address without credentials or extra query fields.');
+    if(Object.hasOwn(own,'patchPausedUntilIso')&&own.patchPausedUntilIso!==null&&
+      (!parseIso(own.patchPausedUntilIso)||Date.parse(own.patchPausedUntilIso)>now()+24*FINISHING_MS+10000))
+      return failed('The pause can last up to 24 hours.');
+    const next=normalizedPrefs({...current,...own});
+    if(next.sourceMode==='custom'&&!next.customDigestUrl)return failed('Enter a public HTTPS price feed first.');
+    saveLocal(prefsFile,{prefs:next});
+    if(next.sourceMode!==current.sourceMode||next.customDigestUrl!==current.customDigestUrl)closeClients();
+    return {ok:true,prefs:next};
+  }
+  function create(mode,p){
+    const key=mode==='custom'?p.customDigestUrl:'official';
+    const old=clients.get(mode);
+    if(old?.key===key)return old.client;
+    if(old){
+      old.client.close?.();
+      sourceRevision++;digests.clear();explanations.clear();
+    }
+    const options={userData,now,mode,canDispatch:()=>!closed&&networkAllowed()===true};
+    if(mode==='custom')options.customUrl=p.customDigestUrl;
+    const client=createClient(options);
+    clients.set(mode,{key,client});
+    return client;
+  }
+  function withPause(d,p){
+    const local=parseIso(p.patchPausedUntilIso);
+    if(!local||Date.parse(local)<=now()||Date.parse(local)<=Date.parse(d.patchGuard?.pausedUntilIso??''))return d;
+    return {...d,patchGuard:{active:true,pausedUntilIso:local,reason:'Prices are still settling after a patch.'}};
+  }
+  async function getChecked(input={}){
+    if(closed||networkAllowed()!==true)return null;
+    const league=input.league===undefined?LC:words(input.league,80);
+    if(!leagueKey(league))return null;
+    const p=prefs(),mode=p.sourceMode;
+    const from=create(mode,p),revision=sourceRevision;
+    // Refresh only checks again; it cannot bypass the hourly reservation.
+    const receipt=await from.getDigest(league);
+    if(closed||networkAllowed()!==true||sourceRevision!==revision||!receipt?.ok||!receipt.digest)return null;
+    const d=withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p);
+    const k=leagueKey(league);
+    digests.delete(k);digests.set(k,d);if(digests.size>5)digests.delete(digests.keys().next().value);
+    return {digest:d,mode,cached:receipt.cached===true};
+  }
+  async function getDigest(input){
+    const out=await getChecked(input);
+    if(!out)return failed();
+    const d=out.digest;
+    return {ok:true,mode:out.mode,cached:out.cached,hour:d.hour,hourIso:d.hourIso,dataAgeHours:d.dataAgeHours,
+      league:d.league,marketStats:d.marketStats,leagueContext:d.leagueContext,
+      possiblyTruncated:d.possiblyTruncated,catalog:d.items.map(({id,name})=>({id,name}))};
+  }
+  function siteSettings(){
+    const {currencyBudgetDiv,goldBudget,holdTime,risk}=prefs();
+    return {currencyBudgetDiv,goldBudget,holdTime,risk};
+  }
+  function rememberCall(row,d){
+    if(!row.strong||!row.best)return row;
+    const time=now(),until=Math.min(time+FINISHING_MS,(d.hour+10800)*1000);
+    try{
+      if(until<=time)throw new Error('Expired');
+      const first=row.best;
+      const record=fillLog.recordCall({checkedHour:d.hour,item:row.item.id,side:row.side,qty:first.itemQty,
+        currency:first.currency,currencyAmount:first.currencyAmount,expiresAt:new Date(until).toISOString()});
+      explanations.set(record.id,{league:d.league,receipt:row,catalog:d.items,expiresAt:until,revision:sourceRevision});
+      if(explanations.size>36)explanations.delete(explanations.keys().next().value);
+      const stats=d.items.find(x=>x.id===row.item.id);
+      return {...row,callId:record.id,checkedHour:d.hour,expiresAt:record.expiresAt,
+        data:{possiblyTruncated:d.possiblyTruncated,move1hPct:stats?.move1hPct??null,move6hPct:stats?.move6hPct??null,
+          move24hPct:stats?.move24hPct??null,move7dPct:stats?.move7dPct??null}};
+    }catch{
+      return {...row,summary:'Trade advice is unavailable because its local record could not be saved.',best:null,strong:false,
+        warnings:[...row.warnings,{code:'LOCAL_RECORD',text:'The local advice record could not be saved.',hold:true}]};
+    }
+  }
+  async function advise(input={},batch=false){
+    manual(input);
+    if(batch?!words(input.rawText,24000):!['sell','buy'].includes(input.side)||!words(input.item,140)||!count(input.qty)||!input.qty)
+      return failed('Enter an item and a whole-number amount.');
+    const reply=await getChecked(input);
+    if(!reply)return failed();
+    const digest=reply.digest;
+    const defaults={digest,goldFees,settings:siteSettings(),now:now()};
+    if(!batch)return {...rememberCall(adviseTrade({...defaults,side:input.side,item:input.item,qty:input.qty}),digest),
+      checkedHour:digest.hour,sourceMode:reply.mode};
+    const rows=adviseLootBatch({...defaults,rawText:input.rawText});
+    const issued=rows.listable.map(row=>rememberCall(row,digest));
+    return {ok:true,...rows,listable:issued.filter(row=>row.strong),notWorthListing:[
+      ...rows.notWorthListing,...issued.filter(row=>!row.strong).map(row=>({item:row.item,qty:row.requestedQty,reason:row.summary})),
+    ]};
+  }
+  function learnEntry(input={}){
+    manual(input);
+    const id=words(input.item,140);
+    if(!id||!count(input.feePerUnit,100000000))return failed('Enter the whole Gold fee shown in game.');
+    return {ok:true,fee:goldFees.setFee(id,input.feePerUnit,'user')};
+  }
+  function holdingRows(){
+    const rows=loadLocal(holdingsFile,{rows:[]}).rows;
+    if(!Array.isArray(rows)||rows.length>300)throw new Error('The local holdings file is unavailable.');
+    return rows;
+  }
+  function saveHolding(input={}){
+    manual(input);
+    const league=words(input.league,80)||LC;
+    const digest=digests.get(leagueKey(league));
+    const item=resolveItem(digest,words(input.item,140));
+    if(!item)return failed('Load the market and choose an exchange item first.');
+    const holdUntil=input.holdUntil==null?null:parseIso(input.holdUntil);
+    if(input.holdUntil!=null&&!holdUntil)return failed('Enter a valid time or leave it blank.');
+    const rows=holdingRows();
+    const replacement={id:randomUUID(),item:item.id,name:item.name,league:digest.league,holdUntil,createdAt:new Date(now()).toISOString()};
+    const index=rows.findIndex(x=>x.item===item.id&&leagueKey(x.league)===leagueKey(league));
+    if(index>=0)rows[index]={...rows[index],holdUntil};
+    else if(rows.length<300)rows.push(replacement);
+    else return failed('Remove an older holding first.');
+    saveLocal(holdingsFile,{rows});return {ok:true,rows};
+  }
+  function removeHolding(input={}){
+    manual(input);
+    const id=words(input.id,80);
+    const rows=holdingRows();
+    if(!id||!rows.some(r=>r.id===id))return failed('That holding is no longer on the list.');
+    const left=rows.filter(r=>r.id!==id);
+    saveLocal(holdingsFile,{rows:left});return {ok:true,rows:left};
+  }
+  function logOrder(input={}){
+    manual(input);
+    const callId=words(input.callId,80);
+    const record=explanations.get(callId);
+    if(callId&&(!record||record.revision!==sourceRevision))return failed('Load that advice again or enter the order you actually placed.');
+    // The form may edit actual order values. These checked references are
+    // never accepted from an untrusted renderer payload.
+    const entry=fields(input,['side','item','qty','payCurrency','payAmount','receiveCurrency','receiveAmount','goldCharged','notes','holdDivineBaseline']);
+    const advised=record?.receipt?.best;
+    return {ok:true,order:fillLog.logOrder({...entry,advisedCurrency:advised?.currency,advisedRatio:advised?.ratio})};
+  }
+  return {
+    getDigest,
+    adviseTrade:input=>advise(input),
+    adviseLootBatch:input=>advise(input,true),
+    async getOpportunities(input){
+      const reply=await getChecked(input),digest=reply?.digest;
+      return {ok:true,...getOpportunities({digest}),unavailable:!digest,
+        hourIso:digest?.hourIso??null,exDrift7dPct:digest?.divineRates?.exDrift7dPct??null};
+    },
+    async parseQuery(input={}){
+      const raw=words(input.rawText,300);
+      if(!raw)return failed('Enter a short question about an exchange item.');
+      const reply=await getChecked(input);
+      const parsed=parseNaturalQuery(raw,reply?.digest?.items??[]);
+      return parsed?{ok:true,query:parsed}:failed('Try "sell 5 Omen of Whittling" or "check market".');
+    },
+    explainDeterministic(input={}){
+      const hit=explanations.get(words(input.callId,80));
+      return {ok:true,text:hit&&hit.expiresAt>now()?buildDeterministicTemplate(hit.receipt,hit.catalog):
+        'Check the current exchange prices before using this advice. '+CHECK+' '+GGG_NOTICE};
+    },
+    listGoldFees:()=>({ok:true,fees:goldFees.listKnownFees()}),setGoldFee:learnEntry,
+    listHoldings:()=>({ok:true,rows:holdingRows()}),saveHolding,removeHolding,
+    async evaluateHoldings(input={}){
+      const reply=await getChecked(input);
+      if(!reply)return {ok:true,unavailable:true,alerts:[]};
+      const league=leagueKey(reply.digest.league);
+      return {ok:true,alerts:evaluateHoldings({digest:reply.digest,holdings:holdingRows().filter(r=>leagueKey(r.league)===league),now:now()})};
+    },
+    logOrder,
+    updateOrderStatus(input={}){
+      manual(input);
+      return {ok:true,order:fillLog.updateOrderStatus(words(input.id,80),
+        fields(input,['status','filledQty','goldCharged','completedAt','notes','actualNetDivine','holdDivineBaseline']))};
+    },
+    listOrders:()=>({ok:true,orders:fillLog.listOrders()}),
+    getStats:()=>({ok:true,stats:fillLog.getStats()}),
+    exportFillLog(input={}){
+      manual(input);
+      if(!['json','csv'].includes(input.format))return failed('Choose JSON or CSV.');
+      return {ok:true,text:fillLog.exportData(input.format),filename:'exchange-fill-log.'+input.format};
+    },
+    getPrefs,savePrefs,close(){closed=true;closeClients();},
+  };
+}
+function registerTradeAdviserIpc({ipcMain,isTrusted,getService}){
+  for(const action of IPC_NAMES){
+    ipcMain.handle('trade-adviser:'+action,async(event,input={})=>{
+      if(!isTrusted(event))return failed('This Trade Adviser request did not come from the overlay.');
+      if(input===null||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length>24||
+        Object.values(input).some(v=>v!==null&&!['string','number','boolean','undefined'].includes(typeof v))||
+        Object.values(input).some(v=>typeof v==='string'&&v.length>24000))
+        return failed('This Trade Adviser request was not valid.');
+      if((MUTATIONS.has(action)||['adviseTrade','adviseLootBatch'].includes(action))&&input.manualAction!==true)
+        return failed('Use the button in Trade Adviser for that action.');
+      try{return await getService()[action](input);}
+      catch{return failed('Trade Adviser could not finish that request. Check the values and try again.');}
+    });
+  }
+}
+module.exports={createTradeAdviserService,registerTradeAdviserIpc,IPC_NAMES};

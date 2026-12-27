@@ -200,6 +200,7 @@ function hideOverlayCompletely() {
 let tray = null;
 let localServer = null;
 let craftMarketAccess = null;
+let tradeAdviserService = null;
 let craftOptimizer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
 const localApiToken = crypto.randomBytes(24).toString('hex');
@@ -2418,6 +2419,15 @@ function registerAcceptedRuntimeIpc() {
     !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents &&
     event.senderFrame && event.senderFrame === mainWindow.webContents.mainFrame &&
     event.senderFrame.url === require('node:url').pathToFileURL(path.join(__dirname,'renderer','index.html')).href);
+  const { createTradeAdviserService, registerTradeAdviserIpc } = require('./exchange/trade-adviser-service');
+  registerTradeAdviserIpc({
+    ipcMain,
+    isTrusted: trustedCraft,
+    getService: () => (tradeAdviserService ||= createTradeAdviserService({
+      userData: app.getPath('userData'),
+      networkAllowed: () => !shutdownInProgress && !!craftMarketAccess && !craftMarketAccess.blocked(),
+    })),
+  });
   craftOptimizer = new (require('./craft/craft-optimizer-host').CraftOptimizerHost)({
     userData: app.getPath('userData'),
     getSlim: () => loadClientConfig().slimMode === true,
@@ -3513,6 +3523,8 @@ app.whenReady().then(async () => {
 // Everything here runs before the first await, so whatever is already on its way finds the app closing.
 function beginShutdown() {
   shutdownInProgress = true;
+  tradeAdviserService?.close();
+  tradeAdviserService = null;
   if (focusPollTimer) {
     clearInterval(focusPollTimer);
     focusPollTimer = null;

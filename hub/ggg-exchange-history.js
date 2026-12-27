@@ -160,6 +160,7 @@ function marketItem(raw, crafting = false) {
 }
 function marketGraph(markets,league,crafting = false) {
   const sums=new Map(), items=new Map();
+  const resolve=typeof crafting==='function'?crafting:(raw=>marketItem(raw,crafting));
   for(const row of markets) {
     if(typeof row?.league!=='string' || key(row.league)!==key(league))continue;
     const traded=row.volume_traded;
@@ -167,7 +168,7 @@ function marketGraph(markets,league,crafting = false) {
     const legs=Object.entries(traded);
     if (legs.length!==2) continue;
     const [[x,na],[y,nb]]=legs;
-    const left=marketItem(x,crafting), right=marketItem(y,crafting);
+    const left=resolve(x), right=resolve(y);
     if (!left || !right || left.id===right.id || !finite(na) || !finite(nb) || na<=0 || nb<=0) continue;
     const {id:a}=left, {id:b}=right;
     items.set(a,items.get(a) || left); items.set(b,items.get(b) || right);
@@ -181,6 +182,40 @@ function marketGraph(markets,league,crafting = false) {
   }
   return { sums, items };
 }
+
+const ANCHOR_IDS = Object.freeze(['divine','chaos','exalted']);
+function exchangeAdviserItem(raw) {
+  const known=marketItem(raw)||marketItem(raw,true);
+  if (known) return known;
+  // Only feed slugs, never an unknown metadata path or an arbitrary label.
+  if(typeof raw!=='string'||!/^[a-z0-9]+(?:[-_][a-z0-9]+){1,15}$/i.test(raw)||raw.length>100)return null;
+  const id=canonicalShort(raw);
+  const name=id.split('-').map(word=>/^(of|the|and|to|in)$/.test(word)?word:word[0].toUpperCase()+word.slice(1)).join(' ');
+  return {id,name,category:'Other'};
+}
+function extractExchangeHourSummary(markets,league,hour) {
+  if(!Array.isArray(markets)||markets.length>10000||typeof league!=='string'||!Number.isSafeInteger(hour)||hour<0||hour%HOUR)
+    throw new Error('Invalid exchange-hour summary.');
+  const {sums,items}=marketGraph(markets,league,exchangeAdviserItem);
+  const rows=[];
+  for(const [id,row] of items) {
+    const pairs={};
+    for(const against of ANCHOR_IDS){
+      const [units,quoteUnits]=sums.get(id)?.get(against)||[];
+      if(finite(units)&&finite(quoteUnits)&&units>0&&quoteUnits>0&&finite(quoteUnits/units))
+        pairs[against]={units,quoteUnits};
+    }
+    if(Object.keys(pairs).length) rows.push({...row,pairs});
+  }
+  const pairs=[];
+  for(const [id,byQuote] of sums)for(const [against,[units,quoteUnits]] of byQuote){
+    if(id<against&&finite(units)&&finite(quoteUnits)&&units>0&&quoteUnits>0)
+      pairs.push({id,against,units,quoteUnits,price:quoteUnits/units});
+  }
+  return {league,hour,possiblyTruncated:markets.length>=5000,totalItemsChecked:rows.length,
+    items:rows.sort((a,b)=>a.id.localeCompare(b.id)),pairs};
+}
+
 function aggregate(markets,league) {
   const { sums, items } = marketGraph(markets,league);
   const price=(a,b)=>{
@@ -288,6 +323,27 @@ function estimateCraftingGold(items) {
   return { knownGold, complete: !unpriced.length, unpriced: [...new Set(unpriced)] };
 }
 
+
+async function readRawJson(response) {
+  const limit=12*1024*1024;
+  const bytes=response.headers?.get?.('content-length');
+  if(bytes!==null&&Number(bytes)>limit)throw new Error('Exchange hour was too large.');
+  if(!response.body?.getReader)throw new Error('Exchange response has no readable body.');
+  const reader=response.body.getReader();
+  const chunks=[];
+  let used=0;
+  try{
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)break;
+      used+=value.byteLength;
+      if(used>limit){void reader.cancel().catch(()=>{});throw new Error('Exchange hour was too large.');}
+      chunks.push(Buffer.from(value));
+    }
+  } finally {reader.releaseLock();}
+  return JSON.parse(Buffer.concat(chunks,used).toString('utf8'));
+}
+
 function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now,answerTimeoutMs=8000,downloadTimeoutMs=12000}={}) {
   async function deadline(work, ms, control) {
     let timer;
@@ -389,7 +445,54 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     return {league,source:'ggg',hour:rates.length ? Math.max(...rates.map(row=>row.hour)) : null,rates,
       possiblyTruncated:[...observations.values()].some(row=>row.possiblyTruncated),usingLastKnown:Boolean(issue || response?.cached && response.hour!==hour)};
   };
+
+  // Dedicated archive path: no fallback to a different hour is allowed.
+  // Sharing a successful hour here does not change the legacy quote cache.
+  let rawSaved=null,rawPending=null,rawCooldown=0,rawUnpublished=null;
+  exchangeHistory.fetchFinishedHourRaw = async function fetchFinishedHourRaw(hour=finishedHour(now()),{signal}={}) {
+    const url=exchangeUrl(hour,now());
+    if(rawSaved?.hour===hour)return rawSaved;
+    if(rawPending?.hour===hour)return rawPending.promise;
+    if(rawPending)throw new Error('Another finished hour is being read.');
+    if(now()<rawCooldown){
+      throw Object.assign(new Error('Exchange history is rate limited.'),{status:429,retryAfterMs:rawCooldown-now()});
+    }
+    if(rawUnpublished?.hour===hour&&now()<rawUnpublished.until){
+      throw Object.assign(new Error('That finished exchange hour has not been published yet.'),{status:404});
+    }
+    if(signal?.aborted)throw new Error('Exchange history was cancelled.');
+    const job={hour};
+    job.promise=(async()=>{
+      const control=new AbortController();
+      const abort=()=>control.abort();
+      signal?.addEventListener('abort',abort,{once:true});
+      try {
+        const response=await deadline(()=>fetchImpl(url,{headers:{'User-Agent':USER_AGENT,Accept:'application/json'},
+          credentials:'omit',redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
+        if(response.status===429){
+          const retryAfterMs=parseRetryAfterMs(response.headers?.get?.('retry-after'));
+          rawCooldown=Math.max(rawCooldown,now()+retryAfterMs);
+          throw Object.assign(new Error('Exchange history is rate limited.'),{status:429,retryAfterMs});
+        }
+        let body=null;
+        if(response.ok)body=await deadline(()=>readRawJson(response),downloadTimeoutMs,control);
+        if(response.status===404||(Array.isArray(body?.markets)&&!body.markets.length)){
+          rawUnpublished={hour,until:now()+UNPUBLISHED_RETRY_MS};
+          throw Object.assign(new Error('That finished exchange hour has not been published yet.'),{status:404});
+        }
+        if(!response.ok||!Array.isArray(body?.markets)||body.markets.length>10000||control.signal.aborted)
+          throw new Error('Exchange history is temporarily unavailable.');
+        rawSaved={hour,markets:body.markets,possiblyTruncated:body.markets.length>=5000};
+        rawUnpublished=null;
+        return rawSaved;
+      } finally {
+        signal?.removeEventListener('abort',abort);
+      }
+    })().finally(()=>{if(rawPending===job)rawPending=null;});
+    rawPending=job;
+    return job.promise;
+  };
   return exchangeHistory;
 }
 module.exports={ deliriumEmotionId, USER_AGENT, ROOT, finishedHour, exchangeUrl, aggregate, createExchangeHistory,
-  aggregateCrafting, estimateCraftingPrices, estimateCraftingGold, craftingPriceKey, craftingMaterialName };
+  extractExchangeHourSummary, exchangeAdviserItem, aggregateCrafting, estimateCraftingPrices, estimateCraftingGold, craftingPriceKey, craftingMaterialName };

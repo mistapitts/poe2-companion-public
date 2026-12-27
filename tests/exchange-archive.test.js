@@ -1,0 +1,160 @@
+'use strict';
+
+require('./helpers/isolated-env');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {createExchangeHistory,finishedHour,extractExchangeHourSummary,USER_AGENT}=require('../hub/ggg-exchange-history');
+const {ExchangeArchive,createHourPoller}=require('../hub/exchange-archive');
+const {createExchangeClient,publicAddress,customDigestUrl,loadCredentialFreeDigest}=require('../overlay/exchange/exchange-client');
+
+const league='Test League', other='Other League', H=3600;
+const instant=Date.UTC(2026,11,27,18,6);
+const item='omen-of-whittling';
+function pair(a,b,av,bv,lg=league){
+  return {league:lg,volume_traded:{[a]:av,[b]:bv},lowest_ratio:.001,highest_ratio:999999,lowest_stock:1,highest_stock:9e9};
+}
+const markets=(price=4,anchor=350)=>[
+  pair('divine','exalted',100,100*anchor),pair('divine','chaos',100,2500),
+  pair(item,'divine',1000,price*1000),pair(item,'chaos',1000,100000),
+];
+const raw=(hour,rows=markets())=>({hour,markets:rows});
+function temp(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'chapter8-fixture-'));
+  t.after(()=>fs.rmSync(dir,{force:true,recursive:true}));
+  return dir;
+}
+const json=payload=>new Response(JSON.stringify(payload),{status:200});
+test('each pair uses summed traded units, not price or stock extremes, and never merges leagues',()=>{
+  const h=finishedHour(instant);
+  const rows=[pair('Metadata/Items/Currency/OmenOnChaosLowestLevelMod','divine',2,6),
+    pair('divine',item,14,3),pair(item,'divine',999,1,other),
+    pair('simulacrum-splinter','divine',300,2),pair('divine','chaos',10,250)];
+  const s=extractExchangeHourSummary(rows,league,h);
+  assert.deepEqual(s.items.find(r=>r.id===item).pairs.divine,{units:5,quoteUnits:20});
+  assert.ok(s.pairs.some(row=>row.id==='divine'&&row.against===item&&row.price===.25));
+  assert.equal(s.items.find(r=>r.id==='simulacrum-splinter').name,'Simulacrum Splinter');
+});
+test('finished-hour reader refuses an unfinished hour and marks >=5,000 rows without forwarding auth',async()=>{
+  const h=finishedHour(instant);
+  let calls=0;
+  const client=createExchangeHistory({now:()=>instant,fetchImpl:async(url,options)=>{
+    calls++;
+    assert.equal(url,'https://web.poecdn.com/api/currency-exchange/poe2/'+h);
+    assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');assert.equal(options.credentials,'omit');
+    assert.equal(options.headers['User-Agent'],USER_AGENT);assert.ok(!USER_AGENT.includes('@'));
+    return json({markets:Array.from({length:5000},()=>pair(item,'divine',1,4))});
+  }});
+  await assert.rejects(client.fetchFinishedHourRaw(h+H),RangeError);
+  const result=await client.fetchFinishedHourRaw(h);
+  assert.equal(result.possiblyTruncated,true);
+  await client.fetchFinishedHourRaw(h);
+  assert.equal(calls,1);
+});
+test('404 and empty end-of-stream never save an hour; cooldown and Retry-After hold',async()=>{
+  let now=instant,calls=0;
+  const h=finishedHour(now);
+  const fetchImpl=async()=>{
+    calls++;
+    if(calls===1)return new Response(null,{status:404});
+    if(calls===2)return json({markets:[],next_change_id:h});
+    if(calls===3)return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+    return json({markets:markets()});
+  };
+  const client=createExchangeHistory({now:()=>now,fetchImpl});
+  await assert.rejects(client.fetchFinishedHourRaw(h),{status:404});
+  await assert.rejects(client.fetchFinishedHourRaw(h),{status:404});assert.equal(calls,1);
+  now+=60001;await assert.rejects(client.fetchFinishedHourRaw(h),{status:404});
+  now+=60001;await assert.rejects(client.fetchFinishedHourRaw(h),{status:429,retryAfterMs:120000});
+  now+=119999;await assert.rejects(client.fetchFinishedHourRaw(h),{status:429,retryAfterMs:1});
+  assert.equal(calls,3);
+  now+=2;assert.equal((await client.fetchFinishedHourRaw(h)).hour,h);
+});
+test('persistent archive dedupes an hour, keeps other leagues isolated, and rejects outliers in both directions',t=>{
+  const h=finishedHour(instant), dir=temp(t);
+  const archive=new ExchangeArchive({archiveDir:dir,now:()=>instant});
+  for(const off of [4,3,2])assert.equal(archive.ingest(raw(h-off*H)),true);
+  assert.equal(archive.ingest(raw(h-H,markets(21))),true);
+  assert.equal(archive.ingest(raw(h,[...markets(.75),pair(item,'divine',30,100,other)])),true);
+  assert.equal(archive.ingest(raw(h,markets(100))),false);
+  const reloaded=new ExchangeArchive({archiveDir:dir,now:()=>instant});
+  const d=reloaded.buildDigest(league);
+  assert.equal(d.hoursStored,5);assert.equal(d.hour,h);
+  const row=d.items.find(i=>i.id===item);
+  assert.equal(row.pairs.divine,undefined);assert.equal(row.pairs.chaos.hourlyDivVol,4000);
+  assert.equal(reloaded.buildDigest(other).items.find(i=>i.id===item).pairs.divine.price,100/30);
+  assert.equal(reloaded.ingest(raw(h+H)),false);
+  assert.equal(reloaded.buildDigest('Standard'),null);
+});
+test('digest anchors are historical, carry 7-day drift and patch context without bundling raw markets',()=>{
+  const h=finishedHour(instant), a=new ExchangeArchive({now:()=>instant});
+  a.ingest(raw(h-168*H,markets(3,280)));
+  a.ingest(raw(h,markets(4,350)));
+  const d=a.buildDigest(league,{patchPausedUntil:instant+120000,leagueStartedAt:instant-10*86400000});
+  assert.equal(d.hourIso,new Date((h+H)*1000).toISOString());
+  assert.equal(d.divineRates.exPerDiv7dAgo,280);
+  assert.ok(Math.abs(d.divineRates.exDrift7dPct+20)<1e-8);
+  assert.equal(d.patchGuard.active,true);
+  assert.equal(d.items.find(i=>i.id===item).move7dPct!==null,true);
+  assert.equal(d.markets,undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(d))<20*1024,'small fixture must not send raw rows');
+});
+test('server poll and standalone client both coalesce concurrent calls and do not retry an unavailable hour',async t=>{
+  const dir=temp(t);
+  let requested=0;
+  const fetchImpl=async()=>{requested++;return new Response(null,{status:404});};
+  const client=createExchangeClient({userData:dir,now:()=>instant,fetchImpl});
+  await Promise.all([client.getDigest(league),client.getDigest(other)]);
+  await client.getDigest(league);
+  assert.equal(requested,1);
+  const restarted=createExchangeClient({userData:dir,now:()=>instant,fetchImpl});
+  await restarted.getDigest(league);assert.equal(requested,1);
+  const archive=new ExchangeArchive({now:()=>instant});
+  let hits=0;
+  const poller=createHourPoller({archive,now:()=>instant,history:{fetchFinishedHourRaw:async(hour)=>{
+    hits++;return raw(hour);
+  }}});
+  await Promise.all([poller.poll(),poller.poll()]);
+  assert.equal(hits,1);assert.equal(archive.hasHour(finishedHour(instant)),true);
+  client.close();restarted.close();poller.stop();
+});
+test('optional feed validates public addresses and does not enter the official fetch path',async t=>{
+  assert.equal(customDigestUrl('https://market.example.test/digest'),null);
+  assert.equal(customDigestUrl('https://market.example.org/digest?token=unused'),null);
+  for(const address of ['10.1.1.1','127.0.0.1','100.64.1.1','192.168.1.1','169.254.1.1'])
+    assert.equal(publicAddress(address,4),false);
+  assert.equal(publicAddress('::ffff:192.168.1.1',6),false);
+  assert.equal(publicAddress('::1',6),false);
+  let connected=false;
+  await assert.rejects(loadCredentialFreeDigest('https://fixtures.example.org/digest',league,{
+    lookup:async()=>[{address:'10.1.2.3',family:4}],request:()=>{connected=true;},
+  }));
+  assert.equal(connected,false);
+  const a=new ExchangeArchive({now:()=>instant});a.ingest(raw(finishedHour(instant)));
+  const optional=createExchangeClient({mode:'custom',customUrl:'https://fixtures.example.org/digest',userData:temp(t),now:()=>instant,
+    fetchImpl:()=>{throw Error('unexpected upstream fallback');},
+    optionalRequest:async()=>({ok:true,digest:a.buildDigest(league)})});
+  const got=await optional.getDigest(league);assert.equal(got.ok,true);assert.equal(got.digest.operatorUnverified,true);
+  optional.close();
+});
+
+test('a blocked browser-only check does not reserve or send a Public exchange request',async t=>{
+  let dispatch=false,opened=0;
+  const client=createExchangeClient({userData:temp(t),now:()=>instant,canDispatch:()=>dispatch,fetchImpl:async()=>{
+    opened++;return json({markets:markets()});
+  }});
+  assert.equal((await client.getDigest(league)).ok,false);
+  assert.equal(opened,0);
+  dispatch=true;
+  assert.equal((await client.getDigest(league)).ok,true);
+  assert.equal(opened,1);
+  client.close();
+  assert.equal((await client.getDigest(league)).ok,false);
+  assert.equal(opened,1);
+});
+
+test('optional client refuses unsupported source modes without a remote request',t=>{
+  assert.throws(()=>createExchangeClient({userData:temp(t),mode:'unsupported'}),/Unknown exchange source/);
+});

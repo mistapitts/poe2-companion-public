@@ -124,3 +124,26 @@ contextBridge.exposeInMainWorld('poe2Craft', {
     return ()=>ipcRenderer.removeListener('craft:progress-v2',listener);
   },
 });
+
+// Typed Trade Adviser routes; no general IPC, credentials or game input.
+contextBridge.exposeInMainWorld('poe2TradeAdviser', {
+  getDigest: input => invoke('trade-adviser:getDigest', input),
+  adviseTrade: input => invoke('trade-adviser:adviseTrade', {...input,manualAction:true}),
+  adviseLootBatch: input => invoke('trade-adviser:adviseLootBatch', {...input,manualAction:true}),
+  getOpportunities: input => invoke('trade-adviser:getOpportunities', input),
+  parseQuery: input => invoke('trade-adviser:parseQuery', input),
+  explainDeterministic: callId => invoke('trade-adviser:explainDeterministic', {callId}),
+  listGoldFees: () => invoke('trade-adviser:listGoldFees'),
+  setGoldFee: (item,feePerUnit) => invoke('trade-adviser:setGoldFee', {item,feePerUnit,manualAction:true}),
+  listHoldings: () => invoke('trade-adviser:listHoldings'),
+  saveHolding: input => invoke('trade-adviser:saveHolding', {...input,manualAction:true}),
+  removeHolding: id => invoke('trade-adviser:removeHolding', {id,manualAction:true}),
+  evaluateHoldings: input => invoke('trade-adviser:evaluateHoldings', input),
+  logOrder: input => invoke('trade-adviser:logOrder', {...input,manualAction:true}),
+  updateOrderStatus: input => invoke('trade-adviser:updateOrderStatus', {...input,manualAction:true}),
+  listOrders: () => invoke('trade-adviser:listOrders'),
+  getStats: () => invoke('trade-adviser:getStats'),
+  exportFillLog: format => invoke('trade-adviser:exportFillLog', {format,manualAction:true}),
+  getPrefs: () => invoke('trade-adviser:getPrefs'),
+  savePrefs: input => invoke('trade-adviser:savePrefs', {...input,manualAction:true}),
+});
