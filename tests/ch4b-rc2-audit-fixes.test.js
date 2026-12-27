@@ -882,6 +882,58 @@ test('RC9 delayed response uses sentAt for external-hit subtraction and ignores 
   }
 });
 
+test('RC10 Shopper overflow cards beyond MAX_SHOPPER_LIVE_CARDS make zero Trade API requests including /data/items', async (t) => {
+  const tradeUrls = [];
+  const makeUnique = (slot, i) => ({
+    slot,
+    kind: 'Unique',
+    uniqueName: 'Astramentis',
+    title: `UniqueCard_${i}`,
+    estimatedCost: '5 ex',
+    targetStats: [],
+  });
+  const fakePlan = {
+    summary: '7-card plan with rare overflow',
+    recommendedOption: 'A',
+    shoppingOptions: {
+      A: { title: 'Option A', items: [makeUnique('Amulet', 0), makeUnique('Belt', 1), makeUnique('Gloves', 2)] },
+      B: { title: 'Option B', items: [makeUnique('Boots', 3), makeUnique('Helmet', 4), makeUnique('Ring 1', 5)] },
+      C: {
+        title: 'Option C',
+        items: [{
+          slot: 'Ring 2',
+          kind: 'Rare',
+          baseType: 'Sapphire Ring',
+          title: 'OverflowRareRing',
+          estimatedCost: '5 ex',
+          targetStats: [],
+        }],
+      },
+    },
+  };
+  const { call } = await hubFixture(t, async (url) => {
+    if (url.includes('openrouter.ai')) {
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(fakePlan) } }] });
+    }
+    if (url.includes('/api/trade2/')) {
+      tradeUrls.push(url);
+      if (url.includes('/data/items')) return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+      if (url.includes('/data/stats')) return reply({ result: [] });
+      if (url.includes('/search/')) return reply({ id: 'q' + tradeUrls.length, total: 0, result: [] });
+      return reply({ result: [] });
+    }
+    return null;
+  });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'openrouter', apiKey: 'fixture-key', poe2League: MOCK_LEAGUE })).status, 200);
+  const res = await call('/api/build/advise', { build: BUILD, budget: '200 ex', league: MOCK_LEAGUE });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const overflowCard = res.body.plan.shoppingOptions.C.items[0];
+  assert.equal(overflowCard.tradeSearchStatus, 'link_only');
+  assert.ok(typeof overflowCard.tradeUrl === 'string' && overflowCard.tradeUrl.includes('pathofexile.com/trade2'));
+  assert.equal(tradeUrls.filter((u) => u.includes('/data/items')).length, 0, 'overflow rare card must never call /data/items');
+  assert.equal(tradeUrls.filter((u) => u.includes('/search/')).length, 6, 'capped at 6 live searches');
+});
+
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
   const { openHero } = require('./helpers/renderer-page');
   const seenUrls = [];

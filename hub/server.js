@@ -2349,11 +2349,17 @@ function createLocalHubServer({
           }
 
           // Trade refuses a search with a base type it does not know.
+          // Check browser-only, 6-card cap, burst reserve, and active rate-limit BEFORE resolving
+          // Trade's items catalog so overflow / paused cards never issue any Trade HTTP request.
           const wantedBase = itemIsUnique ? '' : oneLine(item.baseType, 80);
-          const knownBase = wantedBase && !browserOnly ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
+          const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
+          const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2);
+          const livePausedForBudget = tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded;
+          const skipLiveCatalog = browserOnly || livePausedForBudget || rateLimited;
+          const knownBase = wantedBase && !skipLiveCatalog ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
           signal.throwIfAborted();
-          const baseType = browserOnly ? wantedBase : (knownBase?.matched ? knownBase.baseType : '');
-          const baseNote = wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
+          const baseType = skipLiveCatalog ? wantedBase : (knownBase?.matched ? knownBase.baseType : '');
+          const baseNote = !skipLiveCatalog && wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
 
           const prebuiltQuery = buildUpgradeTradeQuery({
             requiredLevel: build.level,
@@ -2402,9 +2408,7 @@ function createLocalHubServer({
               + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
             continue;
           }
-          const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
-          const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2);
-          if (tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded) {
+          if (livePausedForBudget) {
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
             if (baseNote) item.baseTypeWarning = baseNote;
