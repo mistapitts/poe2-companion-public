@@ -449,3 +449,23 @@ test('failed natural question after digest change clears stale advice and detach
   await ui.submit('Ask');
   assert.doesNotMatch(ui.screen.textContent,/Log this order/);
 });
+test('fallback digest preserves active prior SPIKE hold, marketStats changes digestKey, and corrupt gold-fee file never blocks order close',async t=>{
+  const {service,userData,set}=profile(t);
+  set({...show(),items:[{...item,spikeCooldownActive:true,spikeCooldownUntilIso:iso(now+3600000)}]});
+  const first=await service.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
+  assert.equal(first.strong,false);
+  set({...show(),items:[{...item,spikeCooldownActive:false,spikeCooldownUntilIso:null}]});
+  const second=await service.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
+  assert.equal(second.strong,false);
+  assert.ok(second.warnings.some(w=>w.code==='SPIKE'));
+  const g1=await service.getDigest({league:lg});
+  set({...show(),marketStats:{liquidItemCount:44,paperGapCount:9,lateLeagueShrinkActive:true}});
+  const g2=await service.getDigest({league:lg});
+  assert.notEqual(g1.digestKey,g2.digestKey);
+  const logged=service.logOrder({...sale,league:lg,manualAction:true});
+  assert.equal(logged.ok,true);
+  fs.writeFileSync(path.join(userData,'exchange-gold-fees.json'),'{bad json');
+  const closed=service.updateOrderStatus({id:logged.order.id,status:'cancelled',filledQty:0,manualAction:true});
+  assert.equal(closed.ok,true);
+  assert.equal(closed.order.status,'cancelled');
+});

@@ -110,16 +110,14 @@ function seriesItem(item,history,latest,now){
     if(move!==null)moves.push(Math.abs(move));
     const swing24=change(r.divPrice,past(at.hour-24*HOUR));
     const previous=change(past(at.hour-HOUR),past(at.hour-25*HOUR));
-    const swing6=swing24===null?change(r.divPrice,past(at.hour-6*HOUR)):null;
-    const swing1=swing24===null&&swing6===null?move:null;
-    const swing=swing24??(isSpike(swing6)?swing6:(isSpike(swing1)?swing1:null));
-    if(isSpike(swing)){
-      if(swing24!==null){
-        if(previous===null||!isSpike(previous)||Math.sign(previous)!==Math.sign(swing24))
-          spike={hour:at.hour,direction:swing24>0?'up':'down'};
-      }else if(!spike||at.hour>=spike.hour+13*HOUR||Math.sign(swing)!==(spike.direction==='up'?1:-1)){
-        spike={hour:at.hour,direction:swing>0?'up':'down'};
-      }
+    const swing6=change(r.divPrice,past(at.hour-6*HOUR));
+    const prev6=change(past(at.hour-HOUR),past(at.hour-7*HOUR));
+    const fresh24=isSpike(swing24)&&(previous===null||!isSpike(previous)||Math.sign(previous)!==Math.sign(swing24));
+    const fresh6=swing24===null&&isSpike(swing6)&&(prev6===null||!isSpike(prev6)||Math.sign(prev6)!==Math.sign(swing6));
+    const fresh1=isSpike(move);
+    if(fresh1||fresh6||fresh24){
+      const ref=fresh1?move:(fresh6?swing6:swing24);
+      spike={hour:at.hour,direction:ref>0?'up':'down'};
     }
   }
   const move24=by(24);

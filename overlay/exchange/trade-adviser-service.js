@@ -68,11 +68,33 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
   const goldFees=createGoldFeeStore(path.join(userData,'exchange-gold-fees.json'),{now});
   const fillLog=createFillLog({userData,goldFees,now});
   const clients=new Map(),digests=new Map(),digestKeys=new Map(),explanations=new Map();
+  function safeFeeList(){try{return goldFees.listKnownFees();}catch{return [];}}
   function digestFingerprint(mode,d){
     return createHash('sha256').update(JSON.stringify({
       mode,hour:d.hour,possiblyTruncated:d.possiblyTruncated===true,
-      patchGuard:d.patchGuard??null,leagueContext:d.leagueContext??null,items:d.items,
+      marketStats:d.marketStats??null,patchGuard:d.patchGuard??null,
+      leagueContext:d.leagueContext??null,items:d.items,fees:safeFeeList(),
     })).digest('hex').slice(0,16);
+  }
+  function preserveActiveHolds(d,prior){
+    if(!prior)return d;
+    const t=now();
+    const priorPatch=Date.parse(prior.patchGuard?.pausedUntilIso??'');
+    const nextPatch=Date.parse(d.patchGuard?.pausedUntilIso??'');
+    const patchGuard=Number.isFinite(priorPatch)&&priorPatch>t&&(!Number.isFinite(nextPatch)||priorPatch>nextPatch)
+      ?prior.patchGuard:d.patchGuard;
+    const priorById=new Map((prior.items||[]).map(x=>[x.id,x]));
+    const items=(d.items||[]).map(item=>{
+      const prev=priorById.get(item.id);
+      const prevUntil=Date.parse(prev?.spikeCooldownUntilIso??'');
+      const nextUntil=Date.parse(item?.spikeCooldownUntilIso??'');
+      if(Number.isFinite(prevUntil)&&prevUntil>t&&(!Number.isFinite(nextUntil)||prevUntil>nextUntil)){
+        return {...item,spikeCooldownActive:true,spikeCooldownUntilIso:prev.spikeCooldownUntilIso,
+          spikeDirection:prev.spikeDirection??item.spikeDirection??null};
+      }
+      return item;
+    });
+    return {...d,patchGuard,items};
   }
   let closed=false,sourceRevision=0;
   const prefs=()=>normalizedPrefs(loadLocal(prefsFile,{}).prefs);
@@ -141,10 +163,11 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     const receipt=await from.getDigest(league);
     if(closed||networkAllowed()!==true||sourceRevision!==revision||!receipt?.ok||!receipt.digest)return null;
     if(leagueKey(receipt.digest.league)!==leagueKey(league))return null;
-    const d=withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p);
     const k=leagueKey(league);
     const prior=digests.get(k);
-    if(prior&&d.hour<prior.hour)return null;
+    const d=preserveActiveHolds(withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p),prior);
+    const staleReply=(now()/1000-(d.hour+3600))>7200;
+    if(prior&&d.hour<prior.hour&&staleReply)return null;
     const nextKey=digestFingerprint(mode,d);
     if(prior&&(d.hour!==prior.hour||digestKeys.get(k)!==nextKey))invalidateLeague(k);
     digests.delete(k);digests.set(k,d);digestKeys.set(k,nextKey);
@@ -293,10 +316,10 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     logOrder,
     updateOrderStatus(input={}){
       manual(input);
-      const before=JSON.stringify(goldFees.listKnownFees());
+      const before=JSON.stringify(safeFeeList());
       const order=fillLog.updateOrderStatus(words(input.id,80),
         fields(input,['status','filledQty','goldCharged','completedAt','notes','actualNetDivine','holdDivineBaseline']));
-      const goldFeeUpdated=JSON.stringify(goldFees.listKnownFees())!==before;
+      const goldFeeUpdated=JSON.stringify(safeFeeList())!==before;
       if(goldFeeUpdated){sourceRevision++;explanations.clear();}
       return {ok:true,order,goldFeeUpdated};
     },

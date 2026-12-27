@@ -138,7 +138,7 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
     const sizeExceeded=requested>executableQty;
     const volumeThin=pair.hourlyDivVol<shared.liquidityFloor;
     const eligible=within&&!roundingTooCoarse&&costWithin&&!volumeThin&&warnings.every(w=>!w.hold);
-    const valuePerMillionGold=within&&gold.known&&gold.gold>0?exactDivineValue/gold.gold*1e6:null;
+    const valuePerMillionGold=within&&gold.known&&gold.gold>0?(exactCurrencyAmount/against)/gold.gold*1e6:null;
     options.push({currency,name:CURRENCY_NAMES[currency],historicalUnitsPerItem:pair.price,hourlyDivVol:pair.hourlyDivVol,
       requestedQty:requested,itemQty:executableQty,currencyAmount:within&&!roundingTooCoarse?amount:null,
       divineValue:within&&!roundingTooCoarse?dive:null,exactDivineValue,exactDivineUnit,exactCurrencyAmount,roundingTooCoarse,

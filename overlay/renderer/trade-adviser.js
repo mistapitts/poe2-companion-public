@@ -233,7 +233,7 @@
       const reply=await request('adviseTrade',{league:league(),side,item:text(state.form.item).trim(),qty},{error:false});
       if(!reply)return;
       syncDigest(Number.isSafeInteger(reply.checkedHour)?reply.checkedHour:null,
-        typeof reply.digestKey==='string'?reply.digestKey:null,false);
+        typeof reply.digestKey==='string'?reply.digestKey:null,!reply.ok&&!reply.item);
       state.advice=reply;
       if(!reply.ok&&!reply.strong)tell(text(reply.error)||text(reply.summary)||'No recent exchange data right now.');
       render();
@@ -314,7 +314,7 @@
       const checks=list(result.warnings).map(w=>dom('li',w.text));
       const goldTarget=result.side==='sell'?best?.currency:result.item?.id;
       const fee=result.side==='sell'?best?.gold:result.itemGoldFee??best?.gold;
-      const editable=fee?.known&&fee.source==='user';
+      const editable=fee?.known&&(fee.source==='user'||fee.source==='fill');
       const missing=strong&&!best.gold?.known||result.side==='buy'&&result.goldFeeMissing===true;
       const goldInput={gold:editable?String(fee.feePerUnit):''};
       const goldEditor=(missing||editable)&&goldTarget?form([field('Gold per unit received','gold',goldInput,{type:'number',required:true})],
