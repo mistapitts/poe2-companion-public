@@ -365,3 +365,132 @@ test('Shopper badge and grouping use the factual comparison and ignore historica
   const { primaryEntries } = context.partition([old, factual]);
   assert.deepEqual(Array.from(primaryEntries, row => row.collapsedPriceFix), [false, true]);
 });
+
+test('RC3 sliding-window 2/3 headroom holds across window boundaries and blocked requests consume zero burst tokens', async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  let hits = 0;
+  let releasePending;
+  const pendingGate = new Promise((r) => { releasePending = r; });
+  t.mock.method(globalThis, 'fetch', async () => {
+    hits += 1;
+    if (hits >= 4) await pendingGate;
+    return Response.json({ id: 'q' + hits, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '6:60:60',
+        'x-rate-limit-ip-state': `${Math.min(hits, 3)}:60:0`,
+      },
+    });
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 30_000;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 12_000;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  // Advance past the first window's 60s mark; requests at +30s and +42s are STILL inside the trailing 60s window!
+  now += 18_001;
+  const tokensBefore = client.getBurstState().tokens;
+  const burst = [1, 2, 3, 4].map(() => client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  releasePending();
+  const settled = await Promise.all(burst);
+  assert.equal(settled.filter((v) => v === 'ok').length, 2, 'at most 2 more fit inside trailing 60s effectiveMax=4');
+  assert.equal(settled.filter((v) => v === 429).length, 2);
+  assert.equal(hits, 5);
+  assert.equal(client.getBurstState().tokens, tokensBefore - 2, 'locally blocked requests never burn burst tokens');
+});
+
+test('RC3 wrong-fracture listings never determine thin-market At least / At most bounds', () => {
+  const target = parsePoe2Item([
+    'Item Class: Rings', 'Rarity: Rare', 'Fixture Ring', 'Sapphire Ring', '--------',
+    'Item Level: 82', '--------', '+80 to maximum Life (fractured)', '+35% to Fire Resistance',
+  ].join('\n'));
+  const wrongFracture = parsePoe2Item([
+    'Item Class: Rings', 'Rarity: Rare', 'Wrong Frac', 'Sapphire Ring', '--------',
+    'Item Level: 82', '--------', '+40% to Fire Resistance (fractured)', '+75 to maximum Life',
+  ].join('\n'));
+  const now = Date.now();
+  const out = pricer.debiasAndPriceComparables(target, [{
+    id: 'wrong-1', account: 'seller1', amount: 5, currency: 'exalted', isInstantBuyout: true,
+    indexed: new Date(now - 96 * 3600_000).toISOString(), item: wrongFracture,
+  }], { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100 }, nowMs: now });
+  assert.equal(out.available, false);
+  assert.equal(out.bounds?.atLeastEx ?? null, null);
+  assert.equal(out.bounds?.atMostEx ?? null, null);
+});
+
+test('RC3 Solo Coach Ollama accepts scheme-less loopback URLs while still rejecting non-loopback LAN hosts', async (t) => {
+  let hitUrl = '';
+  const dataDir = folder();
+  const { call } = await hubFixture(t, async (url) => {
+    hitUrl = String(url);
+    return reply({ message: { content: 'Loopback OK' }, choices: [{ message: { content: 'Loopback OK' } }] });
+  }, { dataDir });
+  assert.equal((await call('/api/settings', {
+    aiMode: 'api',
+    ollamaBaseUrl: '127.0.0.1:11434',
+    modelCouncil: {
+      configured: true, slotCount: 1, arbiterSlotIndex: 0,
+      slots: [{ provider: 'ollama', model: 'qwen3:8b', effort: 'medium' }],
+    },
+  })).status, 200);
+  // Write scheme-less loopback directly to saved config file to mimic legacy saved settings
+  const cfgName = fs.readdirSync(dataDir).find((f) => f.endsWith('.json'));
+  assert.ok(cfgName, 'saved config json exists');
+  const cfgPath = path.join(dataDir, cfgName);
+  const saved = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  saved.ollamaBaseUrl = '127.0.0.1:11434';
+  fs.writeFileSync(cfgPath, JSON.stringify(saved));
+  const okRes = await call('/api/build/chat', { question: 'Quick check', build: BUILD });
+  assert.equal(okRes.status, 200, JSON.stringify(okRes.body));
+  assert.match(hitUrl, /^http:\/\/127\.0\.0\.1:11434\//);
+
+  saved.ollamaBaseUrl = 'http://192.168.1.50:11434/v1';
+  fs.writeFileSync(cfgPath, JSON.stringify(saved));
+  const lanRes = await call('/api/build/chat', { question: 'Quick check', build: BUILD });
+  assert.equal(lanRes.status, 400);
+});
+
+test('RC3 Shopper caps automatic live card enrichment per plan and preserves Price Check burst reserve', async (t) => {
+  const calls = [];
+  const tradeClientStub = {
+    statsIndex: new Map(),
+    getBurstState: () => ({ tokens: 22, capacity: 22, refillPerMin: 2 }),
+    searchUpgradeListing: async ({ uniqueName }) => {
+      calls.push(uniqueName);
+      return { queryId: 'q_' + calls.length, total: 1, listings: [{ id: 'l_' + calls.length, amount: 5, currency: 'exalted', isInstantBuyout: true }], extraListingIds: [], tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Standard/q_' + calls.length };
+    },
+  };
+  const slots = ['Helmet', 'Body Armour', 'Gloves'];
+  const makeItems = (prefix) => slots.map((slot, i) => ({
+    slot, kind: 'Unique', uniqueName: `${prefix}_${i}`, title: `${prefix}_${i}`, estimatedCost: '5 ex',
+  }));
+  const fakePlan = {
+    summary: 'Multi-option plan',
+    recommendedOption: 'B',
+    shoppingOptions: {
+      A: { title: 'Opt A', totalEstimatedCost: '15 ex', items: makeItems('ItemA') },
+      B: { title: 'Opt B', totalEstimatedCost: '15 ex', items: makeItems('ItemB') },
+      C: { title: 'Opt C', totalEstimatedCost: '15 ex', items: makeItems('ItemC') },
+    },
+  };
+  const { call } = await hubFixture(t, async () => reply({
+    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(fakePlan) } }],
+  }), { tradeClient: tradeClientStub });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'openrouter', apiKey: 'fixture-key', poe2League: MOCK_LEAGUE })).status, 200);
+  const res = await call('/api/build/advise', {
+    build: BUILD,
+    budget: '50 ex',
+    league: MOCK_LEAGUE,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(calls.length, 6, 'capped at MAX_SHOPPER_LIVE_CARDS=6 across options');
+  assert.deepEqual(calls.slice(0, 3), ['ItemB_0', 'ItemB_1', 'ItemB_2'], 'recommended option enriched first');
+  const overflow = res.body.plan.shoppingOptions.C.items;
+  assert.ok(overflow.every((it) => it.tradeSearchStatus === 'link_only' && typeof it.tradeUrl === 'string' && it.tradeUrl.includes('pathofexile.com/trade2')));
+});

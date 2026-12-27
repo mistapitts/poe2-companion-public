@@ -2382,7 +2382,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     if (fast > fair) fast = fair;
     if (patient < fair) patient = fair;
   } else {
-    bounds = computeThinMarketBounds(item, [...uniqueGood, ...rejectedRows], conversion);
+    bounds = computeThinMarketBounds(item, [...uniqueGood, ...rejectedRows.filter((r) => r.reason !== 'fracture-mismatch')], conversion);
   }
 
   // Fix #14: Unique Ceiling Guard

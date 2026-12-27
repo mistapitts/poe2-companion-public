@@ -537,6 +537,7 @@ class Poe2TradeClient {
     this.pacingUntil = 0; // Proactive pacing timestamp derived from GGG X-Rate-Limit-* headers
     this.policyWindows = new Map();
     this.inFlightByKind = new Map();
+    this.recentDispatchesByKind = new Map();
     this.policyPacing = new Map(); // The same per rate-limit policy, for replies that name theirs
     this.policyNames = { ...RATE_POLICIES };
     this.burstCapacity = Math.max(1, Number(burstCapacity) || 22);
@@ -689,25 +690,44 @@ class Poe2TradeClient {
     }
   }
 
-  _reserveRateLimitSlot(kind) {
-    const now = Date.now();
+  _evaluatePublishedHeadroom(kind, now = Date.now()) {
     const policy = this.policyNames[kind] || kind;
     const windows = this.policyWindows.get(policy);
     let activeRequests = 0;
     for (const [requestKind, count] of this.inFlightByKind) {
       if ((this.policyNames[requestKind] || requestKind) === policy) activeRequests += count;
     }
+    const recentPolicyDispatches = [];
+    for (const [requestKind, stamps] of this.recentDispatchesByKind) {
+      if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
+      for (const ts of stamps) recentPolicyDispatches.push(ts);
+    }
+    recentPolicyDispatches.sort((a, b) => a - b);
     let blockedUntil = 0;
     for (const [key, previous] of windows || []) {
-      const window = previous.expiresAt > now ? previous
-        : { ...previous, count: 0, expiresAt: now + previous.durationMs };
-      if (window !== previous) windows.set(key, window);
-      if (window.count + activeRequests >= window.effectiveMax) {
-        blockedUntil = Math.max(blockedUntil, window.expiresAt);
+      const serverActive = previous.expiresAt > now ? previous.count : 0;
+      const inWindow = recentPolicyDispatches.filter((ts) => now - ts < previous.durationMs);
+      const effectiveUsed = Math.max(serverActive + activeRequests, inWindow.length);
+      if (effectiveUsed >= previous.effectiveMax) {
+        let unlockAt = previous.expiresAt > now ? previous.expiresAt : 0;
+        if (inWindow.length >= previous.effectiveMax) {
+          const oldestBlockingIdx = inWindow.length - previous.effectiveMax;
+          unlockAt = Math.max(unlockAt, inWindow[oldestBlockingIdx] + previous.durationMs);
+        }
+        blockedUntil = Math.max(blockedUntil, unlockAt || (now + previous.durationMs));
       }
     }
+    return blockedUntil;
+  }
+
+  _reserveRateLimitSlot(kind) {
+    const now = Date.now();
+    const blockedUntil = this._evaluatePublishedHeadroom(kind, now);
     if (blockedUntil) throw this._rateLimitError(kind, blockedUntil);
     this.inFlightByKind.set(kind, (this.inFlightByKind.get(kind) || 0) + 1);
+    const history = (this.recentDispatchesByKind.get(kind) || []).filter((ts) => now - ts < 3_600_000);
+    history.push(now);
+    this.recentDispatchesByKind.set(kind, history);
     return (reported) => {
       // No usable header for this window: conservatively count the dispatched request.
       // This also covers a policy learned from a different request while this one was in flight.
@@ -746,13 +766,22 @@ class Poe2TradeClient {
     const kind = requestKind(url);
     // Fix #7: Strictly maxAttempts = 1 — ZERO automatic 429 retries across ALL Trade requests!
     await this._waitForRateLimit(signal, kind);
+    const preBlocked = this._evaluatePublishedHeadroom(kind);
+    if (preBlocked) throw this._rateLimitError(kind, preBlocked);
+    const needsBurst = kind === 'search' || kind === 'fetch';
     await this._consumeBurstToken(kind, signal);
-    throwIfAborted(signal);
-    // Recheck after pacing, and reserve in the same turn as fetch starts.
-    this._checkBrowserOnly();
-    const now = Date.now();
-    if (now < this.cooldownUntil || now < this._pacingFor(kind)) throw this._rateLimitError(kind);
-    const release = this._reserveRateLimitSlot(kind);
+    let release;
+    try {
+      throwIfAborted(signal);
+      // Recheck after pacing, and reserve in the same turn as fetch starts.
+      this._checkBrowserOnly();
+      const now = Date.now();
+      if (now < this.cooldownUntil || now < this._pacingFor(kind)) throw this._rateLimitError(kind);
+      release = this._reserveRateLimitSlot(kind);
+    } catch (err) {
+      if (needsBurst) this.burstTokens = Math.min(this.burstCapacity, this.burstTokens + 1);
+      throw err;
+    }
     let reported;
     try {
       if (onAttempt) onAttempt();

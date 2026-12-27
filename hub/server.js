@@ -2295,9 +2295,12 @@ function createLocalHubServer({
           anointmentPrices.set(String(row.name).trim().toLowerCase(), price);
         }
       }
+      const MAX_SHOPPER_LIVE_CARDS = 6;
+      const MIN_PRICE_CHECK_BURST_RESERVE = 4;
+      const orderedOptionKeys = ['A', 'B', 'C', 'D'].sort((a, b) => (a === plan.recommendedOption ? -1 : b === plan.recommendedOption ? 1 : 0));
       let tradeCalls = 0;
       let rateLimited = false;
-      for (const key of ['A', 'B', 'C', 'D']) {
+      for (const key of orderedOptionKeys) {
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
         if (selfFound) {
@@ -2394,6 +2397,14 @@ function createLocalHubServer({
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
             item.tradeSearchNote = 'Browser-only Trade is enabled. Open Trade to see listings.'
+              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
+            continue;
+          }
+          const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
+          if (tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < MIN_PRICE_CHECK_BURST_RESERVE) {
+            item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
+            item.tradeSearchStatus = 'link_only';
+            item.tradeSearchNote = 'Live Trade preview paused to protect your Trade rate-limit budget — click Open Trade Listing ↗ to view directly.'
               + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
             continue;
           }
@@ -3615,7 +3626,9 @@ function createLocalHubServer({
         let baseUrl = '';
         if (slot.provider === 'ollama') {
           try {
-            baseUrl = normalizeOllamaUrl(config.ollamaBaseUrl || config.ollamaUrl || config.localAiUrl);
+            const rawLocal = String(config.ollamaBaseUrl || config.ollamaUrl || config.localAiUrl || '').trim();
+            const withScheme = rawLocal && !/^[a-z][a-z0-9+.-]*:\/\//i.test(rawLocal) ? 'http://' + rawLocal : rawLocal;
+            baseUrl = normalizeOllamaUrl(withScheme);
             const endpoint = new URL(baseUrl);
             if (!['http:', 'https:'].includes(endpoint.protocol) ||
               !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
