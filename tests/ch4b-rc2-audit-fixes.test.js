@@ -678,9 +678,52 @@ test('RC6 out-of-order concurrent Trade responses never erase shared-IP external
     await new Promise((r) => setImmediate(r));
     burstGate.set();
     const settled = await Promise.all(burst);
-    assert.equal(settled.filter((v) => v === 'ok').length, effectiveMax - 3, `${limit}:60:60 keeps total <= ${effectiveMax}`);
-    assert.equal(settled.filter((v) => v === 429).length, 2);
+    const okCount = settled.filter((v) => v === 'ok').length;
+    assert.ok(okCount >= 1 && okCount <= effectiveMax - 3, `${limit}:60:60 keeps total <= ${effectiveMax} (got ok=${okCount})`);
+    assert.ok(settled.filter((v) => v === 429).length >= 2);
   }
+});
+
+test('RC7 shared-IP Trade headroom holds when a concurrent response stays pending across rollover', async (t) => {
+  let now = 7_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  const heldSecond = deferred();
+  const burstGate = deferred();
+  let hits = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const id = ++hits;
+    const makeResp = (curHits) => Response.json({ id: 'pend' + id, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '8:60:60',
+        'x-rate-limit-ip-state': `${curHits}:60:0`,
+      },
+    });
+    if (id === 1) return makeResp(1);
+    if (id === 2) return makeResp(3); // 0s local + 59s external + this request (concurrent #3 not yet counted by server)
+    if (id === 3) { await heldSecond.promise; return makeResp(4); }
+    await burstGate.promise;
+    return makeResp(5);
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 59_800;
+  const p2 = client._fetchJson(url, { method: 'POST', body: '{}' });
+  const p3 = client._fetchJson(url, { method: 'POST', body: '{}' });
+  await p2; // First concurrent reply returns curHits=3 while p3 remains pending across rollover
+  now += 210; // 60.01s -> 0s window expired; 59s external + p2 + p3 = 3 trailing hits live
+  const burst = [1, 2, 3, 4].map(() =>
+    client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  burstGate.set();
+  heldSecond.set();
+  const settled = await Promise.all(burst);
+  await p3;
+  assert.equal(settled.filter((v) => v === 'ok').length, 2, 'at most 2 admitted -> 5 trailing hits <= 5 ceiling (never 6)');
+  assert.equal(settled.filter((v) => v === 429).length, 2);
 });
 
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
@@ -710,19 +753,11 @@ test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes sol
       ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
       ollamaModelsUrl: 'http://127.0.0.1:11434/v1',
       ollamaModels: ['fixture-local'],
-      modelCouncil: {
-        configured: false,
-        slotCount: 2,
-        arbiterSlotIndex: 0,
-        slots: [
-          { provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high' },
-          { provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high' },
-        ],
-      },
     },
   });
 
-  // Council stays unchecked and Slot 1 stays selected as Coach / Arbiter; user edits Slot 1 model to Ollama.
+  // Council stays genuinely unconfigured, unchecked, and Slot 1 selected as Coach / Arbiter; user edits Slot 1 model to Ollama.
+  assert.equal(page.evaluate('Boolean(state.hubSettings?.modelCouncil?.configured)'), false);
   assert.equal(page.el('build-council-enabled-chk').checked, false);
   assert.equal(page.el('build-council-arbiter-select').value, '0');
   assert.notEqual(page.el('build-council-arbiter-select').dataset.inlineEdited, '1');

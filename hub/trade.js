@@ -537,6 +537,7 @@ class Poe2TradeClient {
     this.pacingUntil = 0; // Proactive pacing timestamp derived from GGG X-Rate-Limit-* headers
     this.policyWindows = new Map();
     this.inFlightByKind = new Map();
+    this.inFlightDispatchesByKind = new Map();
     this.recentDispatchesByKind = new Map();
     this.catalogBlockedUntil = new Map();
     this.policyPacing = new Map(); // The same per rate-limit policy, for replies that name theirs
@@ -608,7 +609,7 @@ class Poe2TradeClient {
     this.policyPacing.set(policy, Math.max(this.policyPacing.get(policy) || 0, until));
   }
 
-  _updateRateLimitsFromHeaders(headers, kind) {
+  _updateRateLimitsFromHeaders(headers, kind, currentToken = null) {
     if (!headers || typeof headers.get !== 'function') return;
     const ruleNames = new Set([
       'ip',
@@ -647,13 +648,21 @@ class Poe2TradeClient {
             if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
             for (const ts of stamps) if (now - ts < durationMs) localInWindow += 1;
           }
+          let otherInFlightInWindow = 0;
+          for (const [requestKind, tokens] of this.inFlightDispatchesByKind) {
+            if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
+            for (const tok of tokens) {
+              if (tok !== currentToken && now - tok.ts < durationMs) otherInFlightInWindow += 1;
+            }
+          }
+          const settledLocal = Math.max(0, localInWindow - otherInFlightInWindow);
           const prevExternal = Array.isArray(previous?.externalAt)
             ? previous.externalAt.filter((ts) => now - ts < durationMs).sort((a, b) => a - b)
             : [];
-          const observedExternal = Math.max(0, curHits - localInWindow);
-          // Stamp every currently observed external hit at `now` (handling rotating external hits
-          // whose arrival time is unknown) while keeping any additional unexpired prior entries so
-          // out-of-order or in-flight-diluted replies never erase known shared-IP traffic.
+          const observedExternal = Math.max(0, curHits - settledLocal);
+          // Exclude other still-in-flight local dispatches that GGG may not have counted yet,
+          // stamp every currently observed external hit at `now` (handling rotating external hits),
+          // and keep any additional unexpired prior entries so out-of-order replies never erase them.
           const externalAt = [
             ...prevExternal.slice(observedExternal),
             ...Array.from({ length: observedExternal }, () => now),
@@ -746,20 +755,32 @@ class Poe2TradeClient {
     const blockedUntil = this._evaluatePublishedHeadroom(kind, now);
     if (blockedUntil) throw this._rateLimitError(kind, blockedUntil);
     this.inFlightByKind.set(kind, (this.inFlightByKind.get(kind) || 0) + 1);
+    const dispatchToken = { ts: now };
+    const inFlightTokens = this.inFlightDispatchesByKind.get(kind) || [];
+    inFlightTokens.push(dispatchToken);
+    this.inFlightDispatchesByKind.set(kind, inFlightTokens);
     const history = (this.recentDispatchesByKind.get(kind) || []).filter((ts) => now - ts < 3_600_000);
     history.push(now);
     this.recentDispatchesByKind.set(kind, history);
-    return (reported) => {
+    const release = (reported) => {
       // No usable header for this window: conservatively count the dispatched request.
       // This also covers a policy learned from a different request while this one was in flight.
       const currentPolicy = this.policyNames[kind] || kind;
       for (const [key, window] of this.policyWindows.get(currentPolicy) || []) {
         if (window.expiresAt > Date.now() && !reported?.has(key)) window.count += 1;
       }
+      const tokens = this.inFlightDispatchesByKind.get(kind);
+      if (tokens) {
+        const idx = tokens.indexOf(dispatchToken);
+        if (idx >= 0) tokens.splice(idx, 1);
+        if (!tokens.length) this.inFlightDispatchesByKind.delete(kind);
+      }
       const count = (this.inFlightByKind.get(kind) || 1) - 1;
       if (count) this.inFlightByKind.set(kind, count);
       else this.inFlightByKind.delete(kind);
     };
+    release.dispatchToken = dispatchToken;
+    return release;
   }
 
   async _fetchJson(url, options = {}, limits = {}) {
@@ -817,7 +838,7 @@ class Poe2TradeClient {
           ...(options.headers || {}),
         },
       });
-      reported = this._updateRateLimitsFromHeaders(res.headers, kind);
+      reported = this._updateRateLimitsFromHeaders(res.headers, kind, release.dispatchToken);
       const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after'));
       if (res.status === 429) {
         this.cooldownUntil = Math.max(this.cooldownUntil, this._pacingFor(kind), Date.now() + Math.max(1500, retryMs || 3000));
