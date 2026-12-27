@@ -19,8 +19,19 @@ function readCraftClipboardOnce(readClipboard) {
   const MATERIALS = ['Orb of Transmutation','Greater Orb of Transmutation','Perfect Orb of Transmutation',
     'Orb of Augmentation','Greater Orb of Augmentation','Perfect Orb of Augmentation','Regal Orb','Greater Regal Orb',
     'Perfect Regal Orb','Exalted Orb','Greater Exalted Orb','Perfect Exalted Orb','Orb of Alchemy','Chaos Orb',
-    'Greater Chaos Orb','Perfect Chaos Orb','Orb of Annulment','Fracturing Orb','Incurable Hide','Sanguine Iron',
-    'Omen of Whittling','Omen of Greater Exaltation','Divine Orb','Vaal Orb',"Hinekora's Lock",'Mirror of Kalandra'];
+    'Greater Chaos Orb','Perfect Chaos Orb','Orb of Annulment','Fracturing Orb','Crimson Iron','Sanguine Iron',
+    'Sovereign Iron','Scarlet Hide','Incurable Hide','Undying Hide','Vermilion Gold','Auric Gold','Eternal Gold',
+    'Preserved Jawbone','Preserved Rib','Preserved Collarbone','Preserved Cranium',
+    'Greater Essence of the Body','Greater Essence of Insulation','Greater Essence of Thawing','Greater Essence of Grounding',
+    'Greater Essence of Haste','Essence of the Breach','Essence of Horror','Essence of Insanity',
+    'Flesh Catalyst','Neural Catalyst','Carapace Catalyst',"Xoph's Catalyst","Tul's Catalyst","Esh's Catalyst",
+    "Chayula's Catalyst","Uul-Netol's Catalyst",'Reaver Catalyst','Sibilant Catalyst','Skittering Catalyst','Adaptive Catalyst',
+    'Bloodvial of Komaki','Bloodvial of Eldra','Bloodvial of Rithva','Bloodvial of Sevira',
+    'Omen of Whittling','Omen of Greater Exaltation','Omen of Sinistral Exaltation','Omen of Dextral Exaltation',
+    'Omen of Catalysing Exaltation','Omen of Sinistral Necromancy','Omen of Dextral Necromancy','Omen of Abyssal Echoes',
+    'Omen of the Sovereign','Omen of the Liege','Omen of the Blackblooded','Omen of Light',
+    'Omen of Sinistral Annulment','Omen of Dextral Annulment','Omen of Sinistral Erasure','Omen of Dextral Erasure',
+    'Divine Orb','Vaal Orb',"Hinekora's Lock",'Mirror of Kalandra'];
   const special = new Set(["Hinekora's Lock",'Mirror of Kalandra']);
   const WORDS = Object.freeze({
     NO_ITEM:'No item found. Hover it in game, press Ctrl+C, then paste here.',
@@ -70,7 +81,7 @@ function readCraftClipboardOnce(readClipboard) {
       [...options].sort((a,b)=>Math.abs(a[0]/a[1]-p)-Math.abs(b[0]/b[1]-p))[0];
     return 'Roughly '+pair[0]+' in '+pair[1];
   }
-  const goalId=g=>g.side+'|'+g.families.join('|');
+  const goalId=g=>g.side+'|'+(Array.isArray(g.modIds)&&g.modIds.length?'id:'+g.modIds.join('|'):g.families.join('|'));
   const identity=i=>[i.baseId,i.itemLevel,i.ownerKey||''].join('|');
   let gen=0;
   function createGuidedCraftHelper({document,craftApi,readClipboard,copyClipboard,storage,getLeague,getCraftPriceSnapshot}){
@@ -116,8 +127,9 @@ function readCraftClipboardOnce(readClipboard) {
       if(!state.base||!state.level||!state.goals.length)return;
       put(STORE,{v:2,baseId:state.base.id,itemClass:state.itemClass,pool:state.base.pool,level:state.level,
         label:state.base.name.slice(0,80),basePrice:state.basePrice,finPrice:state.finPrice,budget:state.budget,spent:state.spent,
-        goals:state.goals.map(g=>({side:g.side,families:g.families,minLevel:g.minLevel,count:1,label:g.label})),
-        bans:[...state.bans].slice(0,120)});
+        goals:state.goals.map(g=>({side:g.side,families:g.families,...(g.modIds?{modIds:g.modIds}:{}),minLevel:g.minLevel,count:1,label:g.label})),
+        prices:state.prices,presets:state.presets,
+        bans:[...state.bans].slice(0,400)});
     }
     const title=(label)=>el('h3',label,{tabindex:'-1',class:'craft-v2-title'});
     function header(label,back){
@@ -196,6 +208,7 @@ function readCraftClipboardOnce(readClipboard) {
         hour>=Math.floor(now/3600)*3600||now-hour>48*3600||!doc.quotes||Array.isArray(doc.quotes))return null;
       const quotes=Object.fromEntries(Object.entries(doc.quotes).slice(0,300).filter(([k,v])=>k.length<=110&&number(v?.buy)&&v.buy>=0)
         .map(([name,v])=>[name,{buy:v.buy,units:number(v.units)?v.units:null,high:number(v.high)?v.high:null,
+          ...(Number.isSafeInteger(v.hour)?{hour:v.hour}:{}),
           stale:v.stale===true,thin:v.thin===true}]));
       return {hour,league:doc.league,source:doc.source,quotes,patchChanged:doc.patchChanged===true,
         gold:number(doc.gold)?doc.gold:null,baseLevels:doc.baseLevels&&typeof doc.baseLevels==='object'?doc.baseLevels:null};
@@ -228,7 +241,7 @@ function readCraftClipboardOnce(readClipboard) {
         render(false);
         return;
       }
-      const g={side:f.side,families:[f.id],minLevel:row.level,label:f.label,count:1,display:row.text};
+      const g={side:f.side,families:[f.id],...(Array.isArray(f.modIds)&&f.modIds.length?{modIds:f.modIds}:{}),minLevel:row.level,label:f.label,count:1,display:row.text};
       const existing=state.goals.findIndex(x=>goalId(x)===goalId(g));
       const side=state.goals.filter(x=>x.side===g.side).length;
       const lim=list(state.item?.limits||state.base?.limits)[g.side==='suffix'?1:0]??3;
@@ -292,7 +305,9 @@ function readCraftClipboardOnce(readClipboard) {
       if(!out?.ok){
         notify(WORDS[out?.code]||WORDS.INPUT);
         if(out?.code==='UNKNOWN_STAT')state.editor=true;
-        if(state.step&&(out?.code==='LOCKED_ITEM'||out?.code==='SHORT_TEXT'||out?.code==='UNKNOWN_STAT')){state.step=null;state.plans=[];}
+        if(state.step||state.pending||state.busy){
+          state.pending=null;state.busy=false;state.step=null;state.plans=[];state.stepAwaiting=false;
+        }
         render(false);return;
       }
       const previous=state.item||(state.base&&state.step?{baseId:state.base.id,itemLevel:state.level,
@@ -336,12 +351,15 @@ function readCraftClipboardOnce(readClipboard) {
         state.base?.id===item.baseId&&state.level===item.itemLevel;
       const hasPlan=Boolean(state.step||state.stepAwaiting);
       const consumed=state.step?.click?.cost;
+      const hadReset=Boolean(state.step?.stop||/^Start over/i.test(state.step?.click?.use||''));
       if(!same){
         await cancel();
         if(!state.active||epoch!==state.pasteRev)return;
         state.base={id:item.baseId,pool:item.pool,name:item.name,itemClass:item.itemClass,
           itemLevel:item.itemLevel,limits:item.limits};
         state.itemClass=item.itemClass;state.level=item.itemLevel;state.spent=0;state.bestAsked=false;state.goals=[];
+      } else if(hadReset&&item.rarity==='Normal'&&!item.observed.length&&number(state.basePrice)) {
+        state.spent+=state.basePrice;
       }
       state.item=item;state.raw=raw;
       if(item.observed.some(x=>x.locked)&&!diff.message)notify(WORDS.LOCKED_STAT);
@@ -363,10 +381,13 @@ function readCraftClipboardOnce(readClipboard) {
     }
     function payload(){
       const manual={...state.prices};
-      const freshMarket=state.market?.league===sourceKey()&&Date.now()/1000-state.market.hour<=48*3600?state.market:null;
+      const nowSec=Date.now()/1000;
+      const freshMarket=state.market?.league===sourceKey()&&nowSec-state.market.hour<=48*3600?state.market:null;
       if(state.market&&!freshMarket)state.market=null;
       const market=freshMarket;
-      const prices={...(market?.quotes||{}),...manual};
+      const freshQuotes=market?Object.fromEntries(Object.entries(market.quotes||{}).filter(([,q])=>
+        !Number.isSafeInteger(q?.hour)||nowSec-q.hour<=48*3600)):{};
+      const prices={...freshQuotes,...manual};
       const bans=new Set(state.bans);
       for(const name of new Set([...MATERIALS,...Object.keys(prices)])){
         if((state.presets.noOmens&&/^Omen /i.test(name))||
@@ -437,7 +458,9 @@ function readCraftClipboardOnce(readClipboard) {
           await chooseBase(base,Number.isInteger(saved.level)?saved.level:base.itemLevel);
           state.itemClass=base.itemClass;
           state.goals=list(saved.goals).filter(g=>['prefix','suffix'].includes(g.side)&&Array.isArray(g.families)).slice(0,6);
-          state.bans=new Set(list(saved.bans).filter(s=>typeof s==='string').slice(0,120));
+          state.bans=new Set(list(saved.bans).filter(s=>typeof s==='string').slice(0,400));
+          state.prices=saved.prices&&typeof saved.prices==='object'&&!Array.isArray(saved.prices)?{...saved.prices}:{};
+          state.presets=saved.presets&&typeof saved.presets==='object'&&!Array.isArray(saved.presets)?{...saved.presets}:{};
           state.budget=checkedPrice(saved.budget);state.basePrice=checkedPrice(saved.basePrice);state.finPrice=checkedPrice(saved.finPrice);
           state.spent=checkedPrice(saved.spent)??0;
           render();
@@ -483,12 +506,18 @@ function readCraftClipboardOnce(readClipboard) {
     }
     async function rolePreset(kind){
       if(!state.base)return;
-      const choices=kind==='damage'?['damage','attack speed','critical']:kind==='defence'?
-        ['energy shield','armour','evasion']:['life','movement speed','resistance'];
+      const specs=kind==='damage'
+        ?[['damage',/^(?:LocalPhysicalDamagePercent|IncreasedWeaponElementalDamagePercent|SpellDamage|PhysicalDamage|FireDamagePercentage)$/],
+          ['attack speed',/AttackSpeed/],['critical',/CriticalStrike/]]
+        :kind==='defence'
+        ?[['energy shield',/EnergyShield/],['armour',/PhysicalDamageReductionRating|Armour/],['evasion',/Evasion/]]
+        :[['maximum life',/^IncreasedLife$/],['movement speed',/^MovementVelocity$/],['fire resistance',/^(?:Fire|Cold|Lightning)Resistance$/]];
       const added=[];
-      for(const query of choices){
+      for(const [query,prefer] of specs){
         const result=await catalog({mode:'goals',baseId:state.base.id,query});
-        const f=list(result.rows)[0],r=list(f?.rows).filter(t=>t.level<=state.level).at(-1);
+        const ordinary=list(result.rows).filter(x=>(!x.source||x.source==='roll')&&!/enemy|low life|on kill|per enemy/i.test(x.label||''));
+        const f=ordinary.find(x=>prefer.test(x.id))||ordinary[0];
+        const r=list(f?.rows).filter(t=>t.level<=state.level).at(-1);
         if(!f||!r||added.some(g=>g.side===f.side&&g.families.includes(f.id)))continue;
         const max=list(state.item?.limits||state.base.limits)[f.side==='suffix'?1:0]??3;
         if(added.filter(g=>g.side===f.side).length>=max)continue;
@@ -501,10 +530,11 @@ function readCraftClipboardOnce(readClipboard) {
       const selected=state.goals.map(g=>el('li',g.label+' - '+(g.display||'Your chosen range'),{},[button("Don't need",()=>removeGoal(g))]));
       const obs=list(state.item?.observed);
       const observed=obs.map(x=>{
-        const picked=state.goals.find(g=>g.side===x.side&&g.families.includes(x.group));
+        const isSpecial=Boolean(x.from&&x.from!=='roll'&&x.id);
+        const picked=state.goals.find(g=>g.side===x.side&&(isSpecial?g.modIds?.includes(x.id):!g.modIds&&g.families.includes(x.group)));
         return el('li',x.label+(x.locked?' - Locked for good':''),{},[
           x.group&&number(x.level)?picked?button("Don't need",()=>removeGoal(picked)):
-            button('Keep',()=>selectBand({id:x.group,side:x.side,label:x.label},{level:x.level,text:x.label})):null,
+            button('Keep',()=>selectBand({id:x.group,side:x.side,label:x.label,...(isSpecial?{modIds:[x.id]}:{})},{level:x.level,text:x.label})):null,
         ]);
       });
       const next=()=>{

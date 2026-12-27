@@ -21,12 +21,12 @@ function catalystCount(level) {
   return Math.ceil(y+(Y-y)*(level-x)/(X-x));
 }
 
-function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
+function actionsFor(model, req, { coarse=false, fastStarter=false, prune=Infinity } = {}) {
   const banned = new Set((Array.isArray(req.bans) ? req.bans : []).map(key));
   const quotes = new Map(Object.entries(req.prices || {}).map(([name,q]) => [key(name),q]));
   const actions = [];
   function add(kind, name, { side=-1, omens=[], floor=0, items=[], check=[], ...extra } = {}) {
-    const materials = name ? [{ name, count:1 },...omens.map(name=>({name,count:1})),...items] : items;
+    const materials = [...(name ? [{ name, count:1 }] : []), ...omens.map(name=>({name,count:1})), ...items];
     if (!supportedGrade(name || '',model.itemLevel,floor) || materials.some(x=>banned.has(key(x.name))) ||
         banned.has(key(kind))) return;
     let thin=false, cost=0;
@@ -50,10 +50,11 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
       add(kind,name,{floor});
       if (kind === 'exalt') for (const side of [-1,0,1]) for (const count of [1,2]) {
         if (side<0 && count===1) continue;
+        if (fastStarter && side>=0) continue;
         const addOmens = [...(count===2?[omen('Greater Exaltation')]:[]),...(side>=0?[omen(sid(side)+' Exaltation')]:[])];
         add(kind,name,{floor,side,count,omens:addOmens,check:count===2?['U17']:[]});
       }
-      if (kind === 'exalt' && jewellery.test(model.base?.cls || '')) {
+      if (!fastStarter && kind === 'exalt' && jewellery.test(model.base?.cls || '')) {
         // Only generate Catalysing Exaltation for tags that boost at least one goal modifier.
         for (const spec of model.catalystRules) {
           if (!spec?.tag || !spec.material || !Number.isFinite(spec.multiplierAt20) || spec.multiplierAt20 <= 1 || spec.multiplierAt20 > 10) continue;
@@ -63,7 +64,7 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
             items:[{name:spec.material,count:catalystCount(model.itemLevel)}],check:['U1']});
         }
       }
-      if (kind==='chaos') for (const side of [-1,0,1]) for (const whittle of [false,true]) {
+      if (!fastStarter && kind==='chaos') for (const side of [-1,0,1]) for (const whittle of [false,true]) {
         if (side<0 && !whittle) continue;
         add(kind,name,{floor,side,whittle,omens:[...(whittle?[omen('Whittling')]:[]),...(side>=0?[omen(sid(side)+' Erasure')]:[])],
           check:whittle?['U16']:[]});
@@ -72,28 +73,41 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
   }
   add('alchemy',TITLES.alchemy,{check:['U10','U11']});
   add('annul',TITLES.annul);
-  for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
-  add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
+  if (!fastStarter) {
+    for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
+    add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
+  }
   for (const spec of model.materialRules) {
     if (model.compact && spec.row.goal < 0) continue;
     const simple = ['lesser','normal','greater'].includes(spec.grade);
     add(simple?'essence-add':'essence-swap',spec.material,{ guarantee:spec.row.index,fractured:spec.fractured,check:['U9','U29'] });
-    if (!simple) for (const side of [0,1]) add('essence-swap',spec.material,{
+    if (!simple && !fastStarter) for (const side of [0,1]) add('essence-swap',spec.material,{
       guarantee:spec.row.index,side,fractured:spec.fractured,omens:[omen(sid(side)+' Crystallisation')],check:['U29']});
   }
   const cls = model.base?.cls || '';
   const bone = /quivers/i.test(cls)||weapons.test(cls) ? 'Jawbone' : armour.test(cls) ? 'Rib' :
     jewellery.test(cls)||/belts/i.test(cls) ? 'Collarbone' : /jewels/i.test(cls)?'Cranium':null;
-  if (bone && model.revealRows.some(x=>x.length)) {
-    const grades = bone==='Cranium'?['Preserved']:['Gnawed','Preserved','Ancient'];
-    for (const grade of grades) {
-      if ((grade==='Gnawed' && model.itemLevel>64) || (grade==='Ancient' && model.itemLevel<40)) continue;
+  if (!fastStarter && bone && model.revealRows.some(x=>x.length)) {
+    // Under U5 (assume: false), all eligible bone grades share identical reveal transitions; keep only the cheapest grade.
+    const grades = (bone==='Cranium'?['Preserved']:['Gnawed','Preserved','Ancient'])
+      .filter(g => !((g==='Gnawed' && model.itemLevel>64) || (g==='Ancient' && model.itemLevel<40)));
+    const pricedGrades = grades.map(g => {
+      const name = g + ' ' + bone;
+      if (banned.has(key(name))) return null;
+      const raw = quotes.get(key(name));
+      const q = typeof raw === 'number' ? { buy:raw } : raw;
+      const price = q?.buy ?? q?.buyPrice ?? q?.exalted ?? q?.price;
+      return (Number.isFinite(price) && price >= 0 && price <= 1e9 && q?.unavailable !== true) ? { grade: g, name, price } : null;
+    }).filter(Boolean).sort((a,b)=>a.price-b.price);
+    const chosen = pricedGrades[0];
+    if (chosen) {
+      const grade = chosen.grade;
       for (const side of [-1,0,1]) {
         const omens=side>=0?[omen(sid(side)+' Necromancy')]:[];
-        add('bone',grade+' '+bone,{side,omens,check:['U7',...(grade==='Ancient'?['U5']:[])]});
+        add('bone',chosen.name,{side,omens,check:['U7',...(grade==='Ancient'?['U5']:[])]});
         if (jewellery.test(cls)||weapons.test(cls)) for (const [lord,label] of [['ulaman','the Sovereign'],['amanamu','the Liege'],['kurgal','the Blackblooded']]) {
           for (const target of (side<0?[0,1]:[side])) if (model.revealRows[target].some(v=>v.kind===lord&&v.row.goal>=0)) {
-            add('bone',grade+' '+bone,{side:target,omens:[omen(sid(target)+' Necromancy'),omen(label)],lord,check:['U3']});
+            add('bone',chosen.name,{side:target,omens:[omen(sid(target)+' Necromancy'),omen(label)],lord,check:['U3']});
           }
         }
       }
@@ -129,17 +143,20 @@ const LORD_BITS = { ulaman:1<<24, amanamu:1<<25, kurgal:1<<26 };
 const VIAL_MASK = 7 << 27;
 
 function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } = {}) {
-  const { rarity,slots } = state;
-  const caps = rarity === 1 ? [1,1] : model.limits;
+  const extraFlag = state.rarity & 8;
+  const rarity = state.rarity & 7;
+  const { slots } = state;
+  const activeLimits = (model.hasExtraLimits && !extraFlag) ? model.baseLimits : model.limits;
+  const caps = rarity === 1 ? [1,1] : activeLimits;
   const rowFor = slot=>model.rows[slot & ID];
   const room = (mods,side,limits)=>mods.filter(code=>rowFor(code).side===side).length < limits[side];
   const blocked = (mods,family)=>mods.some(code=>!(code & MARK) && rowFor(code).family===family);
   const removable = (side=-1)=>slots.map((slot,i)=>[slot,i])
     .filter(([slot])=>!(slot&LOCK) && (side<0||rowFor(slot).side===side));
   const without = (mods,i)=>mods.filter((_,j)=>i!==j);
-  const send = (r,mods,p)=>{ if (p>0) { tick(); emit({rarity:r,slots:model.canonical(mods)},p); } };
+  const send = (r,mods,p)=>{ if (p>0) { tick(); emit({rarity:r|extraFlag,slots:model.canonical(mods)},p); } };
   const canAdd = (mods,r,side,count=1,customLimit=null) => {
-    const limit = customLimit || (r===1?[1,1]:model.limits);
+    const limit = customLimit || (r===1?[1,1]:activeLimits);
     const roomSide = s=>limit[s]-mods.filter(code=>rowFor(code).side===s).length;
     return side<0?roomSide(0)+roomSide(1)>=count:roomSide(side)>=count;
   };
@@ -157,7 +174,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     if (!useExact && model.compact) {
       const bucketList = model.compactFloors?.get(a.floor);
       if (!bucketList || !bucketList.length) return null;
-      const limit = customLimit || (r === 1 ? [1, 1] : model.limits);
+      const limit = customLimit || (r === 1 ? [1, 1] : activeLimits);
       let pre = 0, suf = 0, junk0 = 0, junk1 = 0;
       for (let i = 0; i < mods.length; i += 1) {
         const code = mods[i];
@@ -262,11 +279,9 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   else if (active==='regal' && rarity===1) rolls(2,slots,-1,1,1);
   else if (active==='exalt' && rarity===2 && canAdd(slots,2,a.side,a.count||1)) rolls(2,slots,a.side,a.count||1,1);
   else if (active==='alchemy' && rarity<2 && !hasLock && !hasMark && !desecrated.length) {
-    // Alchemy on a white base uses the base's own affix limits (not a pasted item's rune-expanded limits).
-    const freshLimits = rarity===0 ? (model.baseLimits || model.limits) : model.limits;
-    const cacheKey = '_alchemyDist_' + freshLimits[0] + '_' + freshLimits[1];
+    const cacheKey = '_alchemyDist_' + activeLimits[0] + '_' + activeLimits[1];
     if (!Object.hasOwn(model,cacheKey)) {
-      const layer=layers(2,[],-1,4,1,false,freshLimits);
+      const layer=layers(2,[],-1,4,1,false,activeLimits);
       model[cacheKey]=layer?[...layer.values()].map(x=>[x.mods,x.p]):null;
     }
     if (!model[cacheKey]) impossible=true;
@@ -286,9 +301,9 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     const target=model.rows[a.guarantee];
     if (!target || blocked(slots,target.family) || slots.some(s=>s&CRAFT) ||
         (a.fractured&&(hasLock||hasMark))) return false;
-    if (active==='essence-add'&&rarity===1&&room(slots,target.side,model.limits)) fixedAdd(slots,2,1);
+    if (active==='essence-add'&&rarity===1&&room(slots,target.side,activeLimits)) fixedAdd(slots,2,1);
     if (active==='essence-swap'&&rarity===2) {
-      const targetFull=!room(slots,target.side,model.limits);
+      const targetFull=!room(slots,target.side,activeLimits);
       if (targetFull&&a.side>=0&&a.side!==target.side) return false;
       const candidates=removable(targetFull?target.side:a.side);
       for (const [,i] of candidates) fixedAdd(without(slots,i),2,1/candidates.length);
@@ -346,7 +361,7 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     if (!eligible.length) return false;
     const grouped=new Map();
     for (const x of eligible) {
-      const next={rarity,slots:model.canonical([...rest,x.row.index|DESECRATE])};
+      const next={rarity:rarity|extraFlag,slots:model.canonical([...rest,x.row.index|DESECRATE])};
       const k=next.slots.join(',');
       const prev=grouped.get(k);
       if (prev) prev.w+=x.row.weight;

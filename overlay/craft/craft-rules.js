@@ -58,10 +58,16 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     const minLevel = number(g.minLevel ?? 0, 0, 100, 'the goal tier');
     const count = number(g.count ?? 1, 1, 5, 'the number of goal slots');
     if (!Number.isInteger(count)) fail('INPUT', 'Choose a whole number of goal slots.');
-    return { side: SIDES.indexOf(g.side), families: [...new Set(g.families)], minLevel, count };
+    const modIds = Array.isArray(g.modIds) && g.modIds.length
+      ? [...new Set(g.modIds.filter(idKey).slice(0, 12))]
+      : null;
+    return { side: SIDES.indexOf(g.side), families: [...new Set(g.families)], ...(modIds ? { modIds } : {}), minLevel, count };
   });
   for (const [i,g] of goals.entries()) {
-    if (goals.slice(0,i).some(h => h.side === g.side && h.families.some(f => g.families.includes(f)))) {
+    if (goals.slice(0,i).some(h => h.side === g.side && (
+      g.modIds && h.modIds ? g.modIds.some(id => h.modIds.includes(id))
+      : !g.modIds && !h.modIds && h.families.some(f => g.families.includes(f))
+    ))) {
       fail('INPUT', 'Combine overlapping goals so one modifier cannot count twice.');
     }
   }
@@ -79,8 +85,11 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     if (!Number.isFinite(w.weight) || w.weight <= 0 || w.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
     const row = { ...data, ...extra, index: rows.length, id, side: SIDES.indexOf(data.side), weight: w.weight };
     const isOrdinary = !row.from || row.from === 'roll';
-    row.goal = goals.findIndex((g, gi) => g.side === row.side && g.families.includes(row.family) && row.level >= g.minLevel &&
-      (!ordinaryGoal[gi] || isOrdinary));
+    row.goal = goals.findIndex((g, gi) => {
+      if (g.side !== row.side || row.level < g.minLevel) return false;
+      if (g.modIds) return g.modIds.includes(id);
+      return g.families.includes(row.family) && (!ordinaryGoal[gi] || isOrdinary);
+    });
     if (!row.virtual) basis.add(w.basis);
     rows.push(row); byId.set(id, row.index);
     return row;
@@ -155,7 +164,9 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const specialRows = [...materialRules.map(x => x.row), ...revealRows.flat().map(x => x.row), ...bloodforgedRules.flatMap(x => x.rows)];
   for (const g of goals) {
     const possible = new Set(rows.slice(1).filter(r => !r.virtual && r.side === g.side && r.level <= itemLevel && r.level >= g.minLevel &&
-      (bases.has(r.id) || specialRows.includes(r)) && g.families.includes(r.family)).map(r => r.family));
+      (bases.has(r.id) || specialRows.includes(r)) &&
+      (g.modIds ? g.modIds.includes(r.id) : g.families.includes(r.family) && (!ordinaryGoal[goals.indexOf(g)] || !r.from || r.from === 'roll'))
+    ).map(r => g.modIds ? r.id : r.family));
     if (possible.size < g.count) fail('UNREACHABLE', 'One of the goals cannot roll at this item level in this verified pool.');
   }
   const floors = new Map([0,35,40,44,50,70].map(f => [f, floorRows(regular, itemLevel, f)]));
@@ -178,10 +189,10 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   if (compact) for (const row of rows.slice(1)) {
     if (row.virtual) continue;
     const preserveFamily=keepFamilies.has(row.family);
-    // Guaranteed modifiers keep their precise level for blocked-family and floor validation.
-    if (activeMaterialRules.some(m=>m.row===row)) continue;
-    if (row.from !== 'roll' && preserveFamily) continue;
-    const goalGroup = goals.findIndex(g => g.side === row.side && g.families.includes(row.family));
+    // Keep exact non-goal or sub-minGoalLevel guaranteed Essence rows; goal-level Essences share the goal bucket cleanly.
+    if (activeMaterialRules.some(m=>m.row===row) && (row.goal < 0 || row.level < minGoalLevel)) continue;
+    if (row.from !== 'roll' && row.goal >= 0) continue;
+    const goalGroup = goals.findIndex(g => g.side === row.side && !g.modIds && g.families.includes(row.family));
     const useFlexGroup = goalGroup >= 0 && goals[goalGroup].families.length > 1 && !exactFamilyKeep.has(row.family);
     const familyKey = useFlexGroup ? `_goal_group_${goalGroup}` : (preserveFamily ? row.family : '*');
     const signature = [row.side,familyKey,row.goal,row.level<minGoalLevel?'lower':'other'].join(':');
@@ -218,10 +229,11 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
     }
   }
   const canonical = list => list.map(slot=>(slot&~ID)|(collapse.get(slot&ID)||(slot&ID))).sort((a,b)=>a-b);
-  return { pack, base, pool:request.pool, goals, limits, baseLimits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
+  const hasExtraLimits = limits[0] > baseLimits[0] || limits[1] > baseLimits[1];
+  return { pack, base, pool:request.pool, goals, limits, baseLimits, hasExtraLimits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
     bloodforgedRules, compact,collapse,canonical,junkFamilyCount,keepFamilies,catalystRules,
     hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
-    ruleVersion: LEDGER.ruleVersion + '/planner-2-r3' };
+    ruleVersion: LEDGER.ruleVersion + '/planner-2-r4' };
 }
 
 function hitMask(model, slots) {
@@ -248,7 +260,10 @@ function rootState(model, item) {
     const side = SIDES.indexOf(m?.side);
     let i = model.byId.get(m?.id);
     const flagMark = ({normal:MARK,greater:MARK|MG,perfect:MARK|MP,upgrading:MARK|UP,blood:MARK|BLOOD})[m?.mark];
-    if (m?.unrevealed && side >= 0) return model.hidden[side];
+    if (m?.unrevealed && side >= 0) {
+      const lordBit = ({ ulaman: 1 << 24, amanamu: 1 << 25, kurgal: 1 << 26 })[m?.lord] || 0;
+      return model.hidden[side] | lordBit;
+    }
     if (flagMark && side >= 0) i ||= model.hidden[side] & ID;
     const row = model.rows[i];
     if (!row || row.side !== side || (row.virtual && !flagMark) || (m.mark && !flagMark) ||
@@ -262,7 +277,7 @@ function rootState(model, item) {
   if ((rarity===0 && slots.length) || (rarity===1 && slots.length>2) ||
       SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>model.limits[i]) ||
       (rarity===1 && SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>1))) fail('INPUT','The copied item has conflicting modifier slots.');
-  return { rarity, slots };
+  return { rarity: rarity | (model.hasExtraLimits ? 8 : 0), slots };
 }
 
 module.exports = { FLOOR_DATA, LEDGER, rule, key, own, number, fail, floorRows, buildModel, hitMask, countBits,

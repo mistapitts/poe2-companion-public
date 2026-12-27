@@ -70,7 +70,7 @@ test('P1-1: Public main IPC maps official finished-hour estimate fields into typ
   const got=await main.call('rates-v2',{manualAction:true,league:'Fixture League'});
   assert.equal(got.ok,true,JSON.stringify(got));
   assert.deepEqual(JSON.parse(JSON.stringify(got.quotes['Chaos Orb'])),
-    {buy:4,sell:3,high:5,units:18,stale:false,thin:true,trend:'rising'});
+    {buy:4,sell:3,high:5,units:18,stale:false,thin:true,trend:'rising',hour});
   assert.equal(got.quotes['No checked price'],undefined);
 });
 
@@ -142,11 +142,12 @@ test('P1-5: real production pools generate verified Essence, Bone/Reveal, Cataly
     prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Sinistral Necromancy':1,'Omen of Dextral Necromancy':1,'Omen of the Sovereign':1},manualAction:true};
   assert.ok(actionsFor(buildModel(lordReq),lordReq).some(a=>a.kind==='bone'&&a.lord==='ulaman'&&a.omens.includes('Omen of the Sovereign')));
   const unrevealedText=raw('Ruby Ring','Rare',['{ Prefix Modifier "Veiled" }\nDesecrated Prefix']);
-  const revSol=solveCraft({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Abyssal Echoes':.01}),
+  const revSol=solveCraft({...make('Ruby Ring','IncreasedLife',1,{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Abyssal Echoes':.01}),
     item:pastedItem(unrevealedText,req.baseId,req.pool,pack)},{coarse:true});
   const revCard=stepCard(revSol);
   assert.equal(revCard.click.use,'Reveal the hidden modifier');
   assert.ok(revCard.click.omens.includes('Omen of Abyssal Echoes'));
+  assert.equal(revCard.click.cost,.01);
   const bfId=pack.bloodforgedResults[req.pool]['Bloodvial of Rithva'][0];
   const bfMod=pack.mods[bfId];
   const bfReq={baseId:req.baseId,pool:req.pool,itemLevel:82,goals:[{side:'suffix',families:[bfMod.family],minLevel:65}],basePrice:1,
@@ -194,6 +195,71 @@ test('R2 P1-1..4 regressions: full catalog Ruby Ring + Boots, Jewel Alchemy, des
     item:pastedItem(magicText,ringId,ring.pool,pack)},{coarse:true});
   assert.equal(stepCard(essSol).click.use,'Greater Essence of the Body');
   assert.equal(pastedItem(raw('Ruby Ring','Rare',['{ Suffix Modifier "of Blood" (Tier: 1) }\nEnemies in your Storms have -20% to all Elemental Resistances']),ringId,ring.pool,pack).mods[0].id,'ConquerorsMarakethRingEnemyStormElementalResistance1');
+});
+
+test('R3 P1-1..5 regressions: 2-goal Ring + 3-goal Boots + 2-goal Jewel full worker, banned Echoes, Ulaman F3 step, Keep hybrid, and dead-end UNREACHABLE', {timeout:125000}, async t=>{
+  const fullPrices={
+    'Orb of Transmutation':.2,'Greater Orb of Transmutation':.5,'Perfect Orb of Transmutation':20,
+    'Orb of Augmentation':.2,'Greater Orb of Augmentation':.5,'Perfect Orb of Augmentation':60,
+    'Regal Orb':.7,'Greater Regal Orb':2,'Perfect Regal Orb':23,'Orb of Alchemy':1.2,
+    'Exalted Orb':1,'Greater Exalted Orb':6.5,'Perfect Exalted Orb':780,
+    'Chaos Orb':10,'Greater Chaos Orb':31,'Perfect Chaos Orb':850,'Orb of Annulment':110,
+    'Fracturing Orb':760,'Omen of Greater Exaltation':4.7,'Omen of Sinistral Exaltation':11,'Omen of Dextral Exaltation':9.3,
+    'Omen of Sinistral Annulment':1470,'Omen of Dextral Annulment':1330,'Omen of Sinistral Erasure':1370,'Omen of Dextral Erasure':1320,
+    'Omen of Whittling':1130,'Omen of Light':3890,'Omen of Abyssal Echoes':540,'Omen of Catalysing Exaltation':24,
+    'Preserved Rib':8,'Preserved Collarbone':80,'Incurable Hide':120,'Auric Gold':650,
+    'Greater Essence of the Body':.4,'Greater Essence of Insulation':2.4,'Flesh Catalyst':13,'Neural Catalyst':5,
+  };
+  const [ringId,ring]=lookup('Ruby Ring');
+  const [bootsId,boots]=lookup('Cinched Boots');
+  const [jewelId,jewel]=Object.entries(pack.bases).find(([,b])=>b.name==='Ruby'&&b.cls==='Jewels');
+  const runDone=async req=>{
+    let settle; const done=new Promise(r=>{settle=r;});
+    const host=new CraftOptimizerHost({onProgress:p=>{if(p.stage==='result')settle(p);}});
+    t.after(()=>host.cancel()); host.setSafeZone(true);
+    const init=await host.plan(req);
+    const res=init.ok?await done:init;
+    return {host,init,res};
+  };
+  const r2=await runDone({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:5,prices:fullPrices,manualAction:true,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46},{side:'suffix',families:['FireResistance'],minLevel:48}]});
+  assert.equal(r2.res.ok,true,'2-goal Ruby Ring failed: '+JSON.stringify(r2.res));
+  assert.equal(r2.res.partial,false);
+  const b3=await runDone({baseId:bootsId,pool:boots.pool,itemLevel:82,basePrice:2,prices:fullPrices,manualAction:true,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46},{side:'prefix',families:['MovementVelocity'],minLevel:46},{side:'suffix',families:['FireResistance'],minLevel:48}]});
+  assert.equal(b3.res.ok,true,'3-goal Cinched Boots failed: '+JSON.stringify(b3.res));
+  assert.equal(b3.res.partial,false);
+  const jPre=pack.pools[jewel.pool].map(id=>pack.mods[id]).find(m=>m.side==='prefix');
+  const jSuf=pack.pools[jewel.pool].map(id=>pack.mods[id]).find(m=>m.side==='suffix');
+  const j2=await runDone({baseId:jewelId,pool:jewel.pool,itemLevel:82,basePrice:1,prices:fullPrices,manualAction:true,
+    goals:[{side:'prefix',families:[jPre.family],minLevel:1},{side:'suffix',families:[jSuf.family],minLevel:1}]});
+  assert.equal(j2.res.ok,true,'2-goal Ruby Jewel failed: '+JSON.stringify(j2.res));
+  const veiledRaw=raw('Ruby Ring','Rare',['{ Prefix Modifier "Veiled" }\nDesecrated Prefix']);
+  const ech=await runDone({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:5,rawText:veiledRaw,bans:['Omen of Abyssal Echoes'],
+    prices:{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Abyssal Echoes':1000},manualAction:true,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:54}]});
+  assert.equal(ech.res.ok,true);assert.equal(ech.res.step.click.omens.includes('Omen of Abyssal Echoes'),false);
+  const magicRaw=raw('Ruby Ring','Magic',[strata('LifeRegeneration1','1.5 Life Regeneration per second')]);
+  const ess=await runDone({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:1,rawText:magicRaw,
+    prices:{'Regal Orb':.5,'Greater Essence of the Body':3},manualAction:true,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46}]});
+  assert.equal(ess.res.ok,true);assert.equal(ess.res.step.click.use,'Greater Essence of the Body');assert.equal(ess.res.step.click.cost,3);
+  const rareRaw=raw('Ruby Ring','Rare',[strata('FireResist6','+33% to Fire Resistance')]);
+  const dead=await runDone({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:1,rawText:rareRaw,
+    prices:{'Exalted Orb':1},manualAction:true,goals:[{side:'prefix',families:['IncreasedLife'],minLevel:46}]});
+  assert.equal(dead.res.ok,false);assert.equal(dead.res.code,'UNREACHABLE');
+  const ulaman=pack.revealResults[ring.pool].find(x=>x.kind==='ulaman'&&pack.mods[x.id].side==='suffix');
+  const ul=await runDone({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:1,rawText:rareRaw,
+    prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Preserved Collarbone':1,'Omen of Dextral Necromancy':1,'Omen of the Sovereign':1},
+    manualAction:true,goals:[{side:'suffix',families:[pack.mods[ulaman.id].family],modIds:[ulaman.id],minLevel:65}]});
+  assert.equal(ul.res.ok,true);assert.ok(ul.res.step.click.omens.includes('Omen of the Sovereign'));
+  const st=await ul.host.step({rawText:raw('Ruby Ring','Rare',[strata('FireResist6','+33% to Fire Resistance'),'{ Suffix Modifier "Veiled" }\nDesecrated Suffix'])});
+  assert.equal(st.ok,true);assert.equal(st.step.click.use,'Reveal the hidden modifier');
+  const hybridId=pack.revealResults[ring.pool].map(x=>x.id).find(id=>pack.mods[id].family==='Strength'&&pack.mods[id].from==='desecrated');
+  const keepSol=solveCraft({baseId:ringId,pool:ring.pool,itemLevel:82,basePrice:1,prices:{'Orb of Transmutation':.2,'Exalted Orb':1},
+    goals:[{side:'suffix',families:['Strength'],modIds:[hybridId],minLevel:65}],
+    item:{baseId:ringId,itemLevel:82,rarity:'Rare',limits:[3,3],mods:[{id:hybridId,side:'suffix',desecrated:true}]}},{coarse:true});
+  assert.equal(stepCard(keepSol).click.use,'Finished');
 });
 
 test('P1-6: production visible regen, leech, reduced and no-number lines match, and the goal shows 13.1',async()=>{

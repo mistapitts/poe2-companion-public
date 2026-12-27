@@ -1417,7 +1417,10 @@ function workOutHotkeys(cfg, wasdDetected = movesWithWasd) {
     f2BoundInGame: [...fixed, itemAsk, screenAsk, bothAsk].some((key) => canonicalHotkey(key) === 'F2'),
   });
   const savedCraft = normalizePriceCheckHotkey(cfg.hotkeys.craftCapture, 'F3');
-  const craftTaken = new Set([priceCheck, ...fixed].map((k) => canonicalHotkey(k)).filter(Boolean));
+  const customAskKeys = ['itemAsk', 'screenAsk', 'bothAsk']
+    .filter((k) => cfg.askHotkeysCustomized?.[k] && cfg.hotkeys[k])
+    .map((k) => cfg.hotkeys[k]);
+  const craftTaken = new Set([priceCheck, ...customAskKeys, ...fixed].map((k) => canonicalHotkey(k)).filter(Boolean));
   const craftCapture = (!craftTaken.has(canonicalHotkey(savedCraft)))
     ? savedCraft
     : (['F3', 'F4', 'F6', 'F7', 'F8', 'F10', 'F11'].find((k) => !craftTaken.has(canonicalHotkey(k))) || savedCraft);
@@ -2446,7 +2449,8 @@ function registerAcceptedRuntimeIpc() {
       const base=pack.bases[input.baseId];
       const query=typeof input.query==='string'?input.query.trim().toLowerCase().slice(0,80):'';
       const families=new Map();
-      const goalIds=new Set(pack.pools[base.pool]||[]);
+      const ordinarySet=new Set(pack.pools[base.pool]||[]);
+      const goalIds=new Set(ordinarySet);
       for (const entry of (pack.revealResults?.[base.pool]||[])) if (entry?.id) goalIds.add(entry.id);
       for (const listIds of Object.values(pack.bloodforgedResults?.[base.pool]||{})) for (const id of listIds||[]) goalIds.add(id);
       for (const id of goalIds) {
@@ -2456,8 +2460,10 @@ function registerAcceptedRuntimeIpc() {
         const shown=require('./craft/craft-input').displayedBounds(row.lines[0])[0]?.[0];
         const clean = line => line.replace(/\[([^\]]+)\]/g,'$1').trim().slice(0,160);
         const label=clean(row.lines[0]).replace(/\([-+\d.]+-[-+\d.]+\)|[-+]?\d+(?:\.\d+)?/g,'').replace(/[+%]/g,'').trim() || row.name;
-        const signature=row.side+'|'+row.family;
-        const group=families.get(signature)||{ id:row.family,side:row.side,label,rows:[] };
+        const isOrdinary = ordinarySet.has(id);
+        const signature = isOrdinary ? (row.side+'|'+row.family) : (row.side+'|'+(row.from||'special')+'|'+id);
+        const group=families.get(signature)||{ id:row.family,side:row.side,label,
+          ...(isOrdinary?{source:'roll'}:{source:row.from||'special',modIds:[id]}),rows:[] };
         group.rows.push({ id, level, value:Number.isFinite(shown)?shown:(Array.isArray(roll)&&roll.length?Math.min(...roll):null), text:clean(row.lines[0]) });
         families.set(signature,group);
       }
@@ -2494,7 +2500,7 @@ function registerAcceptedRuntimeIpc() {
         const labels=[...groups.values()].map(v=>v.join(' / ').slice(0,200));
         const observed=item.mods.map((row,index)=>{
           const data=row.id&&Object.hasOwn(pack.mods,row.id)?pack.mods[row.id]:null;
-          return { id:row.id||'', side:row.side, locked:row.fractured===true, hidden:row.unrevealed===true, mark:row.mark||null,
+          return { id:row.id||'', side:row.side, from:data?.from||'roll', locked:row.fractured===true, hidden:row.unrevealed===true, mark:row.mark||null,
             group:data?.family||null, level:data?.level||null, label:labels[index]||data?.lines?.[0]||'Hidden stat' };
         });
         return {ok:true,item:{baseId,pool:base.pool,name:base.name,itemClass:base.cls,itemLevel:parsed.itemLevel,
@@ -2525,6 +2531,7 @@ function registerAcceptedRuntimeIpc() {
           sell:Number.isFinite(r.sellEstimateEx)&&r.sellEstimateEx>=0?r.sellEstimateEx:null,
           high:Number.isFinite(r.high)?r.high:null,
           units:Number.isFinite(r.units)?r.units:null,
+          ...(Number.isSafeInteger(r.hour)?{hour:r.hour}:{}),
           stale:r.stale===true,
           thin:r.thin===true,
           trend:typeof r.trend==='string'?r.trend:null,

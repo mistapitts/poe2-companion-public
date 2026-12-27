@@ -16,7 +16,7 @@ function errorReceipt(error) {
 function startWorker(port,meta) {
   const signal=new Int32Array(meta.signal);
   const weights=createCraftWeights({userData:meta.userData});
-  let active=null, request=null, fastPrevious=null, recentCounts=null;
+  let active=null, request=null, fastPrevious=null, recentCounts=null, pendingLord=null;
   const emit=(id,event,body)=>port.postMessage({id,event,...body});
   function checkpoint(refining){
     const t=performance.now();
@@ -44,14 +44,20 @@ function startWorker(port,meta) {
     }));
     const effective={...request,prices:effectivePrices};
     let fast;
+    pendingLord=null;
+    const hasHiddenOrMark=Boolean(effective.item?.mods?.some(m=>m.unrevealed||m.mark));
+    const hasExclusiveGoal=Boolean(effective.goals?.some(g=>Array.isArray(g.modIds)&&g.modIds.length));
+    const hasBasicOrb=Object.keys(effectivePrices).some(k=>/^(?:Greater |Perfect )?(?:Orb of Transmutation|Exalted Orb|Regal Orb|Orb of Alchemy)$/i.test(k));
     try {
-      fast=solveCraft(effective,{...settings(false),coarse:true,
+      fast=solveCraft(effective,{...settings(false),coarse:true,fastStarter:!hasHiddenOrMark&&!hasExclusiveGoal&&hasBasicOrb,
         warmPolicy:warm?.request.priceHour!==request.priceHour&&warm?.request.planShape===request.planShape&&warm.coarse
           ? warm.policy : undefined});
       fast.coarse=true;
       fastPrevious={policy:fast.policy,coarse:true,request:fast.request};
       active=fast;
-      emit(id,'first',{ok:true,refining:true,message:'Still working out the best price', step:stepCard(fast)});
+      const firstCard=stepCard(fast);
+      pendingLord=firstCard.click?.lord?{side:firstCard.click.side,lord:firstCard.click.lord}:null;
+      emit(id,'first',{ok:true,refining:true,message:'Still working out the best price', step:firstCard});
     }catch(error){
       if (!['OVER_BUDGET','UNREACHABLE','NO_CONVERGENCE'].includes(error.code))throw error;
       emit(id,'progress',{ok:false,refining:true,code:error.code,message:'Still working out the best price'});
@@ -59,9 +65,11 @@ function startWorker(port,meta) {
     checkpoint(true);
     let refined;
     try {
-      refined=solveCraft(effective,{...settings(true),coarseX:fast?.X});
+      refined=solveCraft(effective,{...settings(true),coarseX:fast?.hasWhite?fast.X:undefined});
       active=refined;
-      emit(id,'refined',{ok:true,refining:true,step:stepCard(refined),stats:refined.stats});
+      const refCard=stepCard(refined);
+      pendingLord=refCard.click?.lord?{side:refCard.click.side,lord:refCard.click.lord}:null;
+      emit(id,'refined',{ok:true,refining:true,step:refCard,stats:refined.stats});
     }catch(error){
       if(!fast) throw error;
       if(error.code==='CANCELLED')throw error;
@@ -90,6 +98,7 @@ function startWorker(port,meta) {
       }
       recentCounts=saved.materialCounts;
       const card=stepCard(active);
+      pendingLord=card.click?.lord?{side:card.click.side,lord:card.click.lord}:null;
       emit(id,'result',{ok:true,refining:false,step:card,risk:card.budgetWarning?null:saved,marketNotes:notes,
         stats:options.tick.stats(),partial:false});
     }catch(error){
@@ -102,9 +111,17 @@ function startWorker(port,meta) {
     try {
       switch(msg.type){
         case 'plan': plan(msg.id,msg.request); break;
-        case 'step':
+        case 'step': {
           if(!active)fail('REPLAN_REQUIRED','Make a new plan before checking the next roll.');
-          emit(msg.id,'reply',{ok:true,step:stepCard(active,msg.item)}); break;
+          let stepItem=msg.item;
+          if(pendingLord&&stepItem?.mods?.some(m=>m.unrevealed&&!m.lord)) {
+            const wantSide=pendingLord.side===0?'prefix':'suffix';
+            stepItem={...stepItem,mods:stepItem.mods.map(m=>m.unrevealed&&!m.lord&&(pendingLord.side<0||m.side===wantSide)?{...m,lord:pendingLord.lord}:m)};
+          }
+          const nextCard=stepCard(active,stepItem);
+          pendingLord=nextCard.click?.lord?{side:nextCard.click.side,lord:nextCard.click.lord}:null;
+          emit(msg.id,'reply',{ok:true,step:nextCard}); break;
+        }
         case 'variant': {
           if(!active||!request)fail('REPLAN_REQUIRED','Make a new plan before comparing alternatives.');
           checkpoint(true);
@@ -115,7 +132,7 @@ function startWorker(port,meta) {
           emit(msg.id,'reply',{ok:true,result});break;
         }
         case 'cancel':
-          active=null;request=null;port.close();break;
+          active=null;request=null;pendingLord=null;port.close();break;
         default: break;
       }
     } catch(error) {

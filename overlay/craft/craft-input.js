@@ -103,6 +103,7 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
   if(!Array.isArray(input.goals)||input.goals.length<1||input.goals.length>6)fail('INPUT','Choose one to six goals.');
   const goals=input.goals.map(g=>({
     side:text(g?.side,8),families:Array.isArray(g?.families)&&g.families.length<=12 ? g.families.map(f=>text(f,240)):[],
+    ...(Array.isArray(g?.modIds)&&g.modIds.length?{modIds:g.modIds.slice(0,12).map(f=>text(f,240)).filter(Boolean)}:{}),
     label:text(g?.label,85)||undefined,minLevel:g?.minLevel??0,count:g?.count??1,
   }));
   const outPrices=[];
@@ -112,9 +113,11 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
     if(Number.isFinite(q)&&q>=0&&q<=1e9){outPrices.push([name,q]);continue;}
     const v=q?.buy??q?.buyPrice??q?.exalted??q?.price;
     if(typeof v!=='number'||v<0||!Number.isFinite(v)||v>1e9||q.unavailable===true)continue;
+    if(Number.isSafeInteger(q.hour)&&Math.floor(Date.now()/1000)-q.hour>48*3600)continue;
     outPrices.push([name,{ buy:v,thin:q.thin===true,
       units:Number.isFinite(q.units)&&q.units>=0?q.units:null,
       high:Number.isFinite(q.high??q.highEnd)&&(q.high??q.highEnd)>=0?q.high??q.highEnd:null,
+      ...(Number.isSafeInteger(q.hour)?{hour:q.hour}:{}),
       stale:q.stale===true }]);
   }
   const item=input.rawText!=null?pastedItem(input.rawText,baseId,pool,pack):null;

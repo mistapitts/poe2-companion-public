@@ -66,12 +66,14 @@ class StateTable {
   }
 }
 
-function makeBudget({ slim=false, check=()=>{}, maxWork=slim?7e6:28e6, maxMs=slim?20000:115000, rss }={}) {
+function makeBudget({ slim=false, check=()=>{}, maxWork=slim?18e6:90e6, maxMs=slim?20000:115000, rss }={}) {
+  const startRss = process.memoryUsage().rss;
   const measureMem = typeof rss === 'function'
     ? rss
     : () => {
         const u = process.memoryUsage();
-        return u.heapUsed + u.external;
+        const deltaRss = Math.max(0, u.rss - startRss);
+        return Math.max(u.heapUsed + u.external, deltaRss + 40 * 1024 * 1024);
       };
   const start=performance.now();
   let work=0,peak=0, paused=0;
@@ -125,8 +127,7 @@ function createProblem(request, options={}) {
   return { request,model,root,base,buy,cap,clicked,states,white,start,actions,tick,done,resetCost,visit,wanted,terminal };
 }
 
-// Recompute neighbours on demand with a bounded compact edge cache (~7 MB max)
-// and flat CSR typed-array Gauss-Seidel policy evaluation.
+// Compact flat-CSR edge cache (<= 11 MB max) and flat typed-array Gauss-Seidel policy evaluation.
 function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={}) {
   const { states,white,start,buy,base,actions,tick,done,resetCost,visit,clicked }=problem;
   const n=states.size,m=actions.length,order=new Int32Array(n),policy=new Int32Array(n),rank=new Int32Array(n);
@@ -139,14 +140,17 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
     else if(Number.isFinite(buy)){ rank[i]=1;policy[i]=BUY; }
   }
-  const EDGE_CAP=80000;
-  const edgeCache=new Map();
-  let cachedEdges=0;
-  function getActionEdges(i,j,scoreFn) {
+  const SLOT_CAP=Math.min(180000, Math.max(512, n*m));
+  const EDGE_CAP=Math.min(700000, Math.max(4096, SLOT_CAP*6));
+  const cTo=new Int32Array(EDGE_CAP), cProb=new Float64Array(EDGE_CAP);
+  const cOff=new Int32Array(SLOT_CAP), cLen=new Int32Array(SLOT_CAP), cInv=new Float64Array(SLOT_CAP);
+  const cMap=new Map();
+  let cSlots=0, cEdges=0;
+  function getActionSlot(i,j,scoreFn) {
     const act=actions[j];
     const cacheable=act.kind!=='reveal';
     const key=cacheable?(i*m+j):-1;
-    if(cacheable&&edgeCache.has(key)) return edgeCache.get(key);
+    if(cacheable&&cMap.has(key)) return cMap.get(key);
     const s=states.get(i), dest=new Map();
     let stay=0, invalid=false;
     const legal=visit(s,act,(next,p)=>{
@@ -155,37 +159,50 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       if(k===i) stay+=p;
       else dest.set(k,(dest.get(k)||0)+p);
     },scoreFn);
-    let entry=null;
-    if(legal&&!invalid&&stay<1-EPS) {
-      const sz=dest.size, to=new Int32Array(sz), prob=new Float64Array(sz);
-      let idx=0;
-      for(const [k,p] of dest){ to[idx]=k; prob[idx]=p; idx++; }
-      entry={ cost:act.cost+clicked, invStay:1/(1-stay), to, prob };
+    if(!legal||invalid||stay>=1-EPS) {
+      if(cacheable&&cSlots<SLOT_CAP){
+        const sl=cSlots++; cLen[sl]=-1; cMap.set(key,sl); return sl;
+      }
+      return -1;
     }
-    if(cacheable&&cachedEdges+(entry?entry.to.length:0)<=EDGE_CAP&&edgeCache.size<25000) {
-      edgeCache.set(key,entry);
-      if(entry) cachedEdges+=entry.to.length;
+    const sz=dest.size, invStay=1/(1-stay);
+    if(cacheable&&cSlots<SLOT_CAP&&cEdges+sz<=EDGE_CAP) {
+      const sl=cSlots++; cOff[sl]=cEdges; cLen[sl]=sz; cInv[sl]=invStay;
+      for(const [k,p] of dest){ cTo[cEdges]=k; cProb[cEdges]=p; cEdges++; }
+      cMap.set(key,sl);
+      return sl;
     }
-    return entry;
+    return { cost:act.cost+clicked, invStay, dest };
   }
-  function sums(i,j, read) {
-    const score = next => {
-      const k=states.idOf(next);
-      return k>=0?values[k]:Infinity;
-    };
-    const e=getActionEdges(i,j,score);
-    if(!e) return null;
+  function sums(i,j, read, safeMask=null) {
+    const act=actions[j];
+    const score = next => { const k=states.idOf(next); return k>=0?values[k]:Infinity; };
+    const sl=getActionSlot(i,j,score);
+    if(sl===-1) return null;
     let A=0,B=0;
-    const { to, prob, cost, invStay }=e;
-    for(let idx=0;idx<to.length;idx++) {
-      const [x,y]=read(to[idx]);
-      A+=prob[idx]*x; B+=prob[idx]*y;
+    if(typeof sl==='number') {
+      const len=cLen[sl];
+      if(len<0) return null;
+      const off=cOff[sl], end=off+len;
+      for(let idx=off;idx<end;idx++) {
+        const k=cTo[idx];
+        if(safeMask&&!safeMask[k]) return null;
+        const [x,y]=read(k);
+        A+=cProb[idx]*x; B+=cProb[idx]*y;
+      }
+      if(!Number.isFinite(A)) return null;
+      const inv=cInv[sl];
+      return [(act.cost+clicked+A)*inv,B*inv];
+    }
+    for(const [k,p] of sl.dest) {
+      if(safeMask&&!safeMask[k]) return null;
+      const [x,y]=read(k);
+      A+=p*x; B+=p*y;
     }
     if(!Number.isFinite(A)) return null;
-    return [(cost+A)*invStay,B*invStay];
+    return [(sl.cost+A)*sl.invStay,B*sl.invStay];
   }
-  // Mark states with a positive-probability path to a finish. A policy that
-  // always leaves such a path cannot have a closed non-finishing class.
+  // Pass 1: mark states with a positive-probability path to a finish (used when white-base reset exists).
   for(let pass=1;pass<=32;pass++) {
     let changed=false;
     for(const i of order) {
@@ -193,12 +210,15 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       if(rank[i])continue;
       let found=false;
       for(let j=0;j<m;j++) {
-        const e=getActionEdges(i,j);
-        if(!e)continue;
+        const sl=getActionSlot(i,j);
+        if(sl===-1)continue;
         let exits=false;
-        for(let idx=0;idx<e.to.length;idx++) {
-          const k=e.to[idx];
-          if(rank[k]&&rank[k]<=pass){exits=true;break;}
+        if(typeof sl==='number') {
+          if(cLen[sl]<0)continue;
+          const off=cOff[sl], end=off+cLen[sl];
+          for(let idx=off;idx<end;idx++){ const k=cTo[idx]; if(rank[k]&&rank[k]<=pass){exits=true;break;} }
+        } else {
+          for(const k of sl.dest.keys()){ if(rank[k]&&rank[k]<=pass){exits=true;break;} }
         }
         if(exits){rank[i]=pass+1;policy[i]=j;changed=found=true;break;}
       }
@@ -209,43 +229,86 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(!changed)break;
   }
   const hasWhite=rank[white]>0;
-  if(!rank[start]) fail('UNREACHABLE','No verified way to finish all goals with the allowed materials.');
+  let safeMask=null;
+  if(!hasWhite) {
+    // Without a white-base reset, only states with a 100%-probability proper path (zero dead-end outcomes) are valid.
+    rank.fill(0); policy.fill(UNSET);
+    for(let i=0;i<n;i++) {
+      const s=states.get(i);
+      if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
+      else if(Number.isFinite(buy)){ rank[i]=1; policy[i]=BUY; }
+    }
+    for(let pass=1;pass<=32;pass++) {
+      let changed=false;
+      for(const i of order) {
+        tick();
+        if(rank[i])continue;
+        for(let j=0;j<m;j++) {
+          const sl=getActionSlot(i,j);
+          if(sl===-1)continue;
+          let allSafe=true, hasEdge=false;
+          if(typeof sl==='number') {
+            if(cLen[sl]<=0)continue;
+            const off=cOff[sl], end=off+cLen[sl];
+            for(let idx=off;idx<end;idx++){ hasEdge=true; if(!rank[cTo[idx]]){allSafe=false;break;} }
+          } else {
+            for(const k of sl.dest.keys()){ hasEdge=true; if(!rank[k]){allSafe=false;break;} }
+          }
+          if(hasEdge&&allSafe){rank[i]=pass+1;policy[i]=j;changed=true;break;}
+        }
+      }
+      if(!changed)break;
+    }
+    safeMask=rank;
+  }
+  if(!rank[start] || (hasWhite && policy.some(j=>j===UNSET))) fail('UNREACHABLE','No verified way to finish all goals with the allowed materials.');
   for(let i=0;i<n;i++) if(!rank[i]) values[i]=Infinity;
   let X=0;
+  const effectivePasses = n <= 400 ? Math.max(evaluatePasses, 60000) : n <= 2500 ? Math.max(evaluatePasses, 20000) : Math.max(evaluatePasses, 10000);
   const pKind=new Int8Array(n), pBase=new Float64Array(n), pInv=new Float64Array(n);
-  const pTo=new Array(n), pProb=new Array(n);
+  const pSlot=new Int32Array(n), pDyn=new Array(n);
   function evaluate() {
     const score = next => { const k=states.idOf(next); return k>=0?values[k]:Infinity; };
     for(let idx=0;idx<n;idx++) {
       const i=order[idx], p=policy[i];
+      pDyn[i]=null; pSlot[i]=-1;
       if(!rank[i]||p===UNSET){ pKind[i]=-1; continue; }
       if(p===FINISHED){ pKind[i]=0; pBase[i]=0; pInv[i]=1; continue; }
       if(p===BUY){ pKind[i]=1; pBase[i]=buy; pInv[i]=1; continue; }
       if(p===RESET){ pKind[i]=2; pBase[i]=resetCost(states.get(i)); pInv[i]=1; continue; }
-      const e=getActionEdges(i,p,score);
-      if(!e) return false;
-      pKind[i]=3; pBase[i]=e.cost; pInv[i]=e.invStay; pTo[i]=e.to; pProb[i]=e.prob;
+      const sl=getActionSlot(i,p,score);
+      if(sl===-1) return false;
+      if(typeof sl==='number') {
+        if(cLen[sl]<0) return false;
+        pKind[i]=3; pBase[i]=actions[p].cost+clicked; pInv[i]=cInv[sl]; pSlot[i]=sl;
+      } else {
+        const sz=sl.dest.size, to=new Int32Array(sz), pr=new Float64Array(sz);
+        let k0=0;
+        for(const [k,prb] of sl.dest){ if(safeMask&&!safeMask[k])return false; to[k0]=k; pr[k0]=prb; k0++; }
+        pKind[i]=4; pBase[i]=sl.cost; pInv[i]=sl.invStay; pDyn[i]=[to,pr];
+      }
     }
-    for(let pass=0;pass<evaluatePasses;pass++) {
-      tick();
+    for(let pass=0;pass<effectivePasses;pass++) {
+      if((pass&7)===0) tick();
       let error=0;
       for(let idx=0;idx<n;idx++) {
-        if((idx&255)===0) tick();
+        if((idx&1023)===0) tick();
         const i=order[idx], kind=pKind[i];
         if(kind<0) continue;
         let na=0, nb=0;
         if(kind===0){ na=0; nb=0; }
         else if(kind===1){ na=pBase[i]; nb=0; }
         else if(kind===2){ na=pBase[i]; nb=1; }
-        else {
-          const to=pTo[i], pr=pProb[i];
+        else if(kind===3) {
+          const sl=pSlot[i], off=cOff[sl], end=off+cLen[sl];
           let A=0, B=0;
-          for(let e=0;e<to.length;e++) {
-            const k=to[e], prob=pr[e];
-            A+=prob*a[k]; B+=prob*b[k];
-          }
-          na=(pBase[i]+A)*pInv[i];
-          nb=B*pInv[i];
+          for(let e=off;e<end;e++){ const k=cTo[e], prb=cProb[e]; A+=prb*a[k]; B+=prb*b[k]; }
+          na=(pBase[i]+A)*pInv[i]; nb=B*pInv[i];
+        } else {
+          const [to, pr]=pDyn[i];
+          let A=0, B=0;
+          for(let e=0;e<to.length;e++){ const k=to[e], prb=pr[e]; A+=prb*a[k]; B+=prb*b[k]; }
+          na=(pBase[i]+A)*pInv[i]; nb=B*pInv[i];
         }
         const ea=Math.abs(a[i]-na)/Math.max(1,Math.abs(na)), eb=Math.abs(b[i]-nb);
         if(ea>error) error=ea;
@@ -266,8 +329,6 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     }
     return false;
   }
-  // Only reuse a deterministic known-valid action set; an improper warm
-  // policy is discarded in full rather than publishing a stale answer.
   if(warmPolicy && warmPolicy.length===n) {
     const fresh=policy.slice();
     for(let i=0;i<n;i++) if(rank[i] && warmPolicy[i]>=0 && warmPolicy[i]<m && policy[i]!==FINISHED) policy[i]=warmPolicy[i];
@@ -286,7 +347,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       if(hasWhite&&i!==white&&resetCost(s)+X<best-EPS){chosen=RESET;best=resetCost(s)+X;}
       if(buy<best-EPS){chosen=BUY;best=buy;}
       for(let j=0;j<m;j++){
-        const x=sums(i,j,k=>[values[k],0])?.[0];
+        const x=sums(i,j,k=>[values[k],0],safeMask)?.[0];
         if(x!=null&&x<best-Math.max(EPS,Math.abs(best)*1e-11)){chosen=j;best=x;}
       }
       if(chosen!==policy[i]){next[i]=chosen;changes++;}
@@ -295,7 +356,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     policy.set(next);
   }
   if(!settled) fail('NO_CONVERGENCE','This craft could not be priced reliably. Try fewer goals.');
-  edgeCache.clear();
+  cMap.clear();
   const worth=i=>hasWhite&&rank[i]?Math.max(0,base+X-values[i]):null;
   return { ...problem,policy,a,b,values,X,hasWhite,worth,sums,stats:tick.stats?.() };
 }
@@ -353,7 +414,7 @@ function exactStep(solution, state, stateId) {
         mass+=probability;
         // In the compressed model a matching bucket is not an actual self-loop.
         // Price a repeated bucket at its solved value, not as a free retry.
-        if(to<0){unsupported=true;return;}
+        if(to<0 || !Number.isFinite(values[to])){unsupported=true;return;}
         dest.set(to,(dest.get(to)||0)+probability);
         if(to===stateId&&!model.compact) stay+=probability;
         else cost+=probability*values[to];
@@ -365,7 +426,7 @@ function exactStep(solution, state, stateId) {
       throw error;
     }
     scored.push({p,value:cost/(1-stay),edges:[...dest].map(([to,p])=>({to,p})),
-      key:[new Set(action.materials.map(x=>x.name)).size,Number(action.thin||action.check.length>0),risk,1+action.omens.length]});
+      key:[new Set(action.materials.map(x=>x.name)).size,Number(action.thin||action.check.length>0),risk,(action.name?1:0)+action.omens.length]});
   }
   if(!scored.length)fail('REPLAN_REQUIRED','This exact item was not covered by the plan. Refresh it before crafting.');
   const minimum=Math.min(...scored.map(x=>x.value));
@@ -447,6 +508,7 @@ function stepCard(solution,item) {
   return {
     click: action?{use:action.name||(action.kind==='reveal'?'Reveal the hidden modifier':'Finish the marked modifier'),
       omens:action.omens,items:action.items||[],prep:(action.items||[]).map(x=>`${x.count}x ${x.name}`),
+      ...(action.lord?{lord:action.lord,side:action.side}:{}),
       cost:action.cost,where:action.where||'inventory'}:
       {use:p===RESET?'Start over':p===BUY?'Buy finished':'Finished',omens:[],items:[],prep:[],cost:p===RESET?base:p===BUY?solution.buy:0},
     chance:{kind:'target',...odds,basis:model.basis},
