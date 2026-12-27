@@ -2350,16 +2350,29 @@ function createLocalHubServer({
 
           // Trade refuses a search with a base type it does not know.
           // Check browser-only, 6-card cap, burst reserve, and active rate-limit BEFORE resolving
-          // Trade's items catalog so overflow / paused cards never issue any Trade HTTP request.
+          // Trade's items catalog (and enforce minBurstTokens atomically inside _requestJson) so
+          // overflow / paused cards never issue any Trade HTTP request, while still normalizing
+          // base names for free whenever itemsCatalog is already in memory/cache.
           const wantedBase = itemIsUnique ? '' : oneLine(item.baseType, 80);
           const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
           const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2);
-          const livePausedForBudget = tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded;
+          let livePausedForBudget = tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded;
           const skipLiveCatalog = browserOnly || livePausedForBudget || rateLimited;
-          const knownBase = wantedBase && !skipLiveCatalog ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
+          const knownBase = wantedBase
+            ? await withinTime(() => trade.resolveCanonicalBaseType(
+                { baseType: wantedBase, rarity: 'Rare' },
+                { signal, minBurstTokens: skipLiveCatalog ? 0 : reservedBurstNeeded, cacheOnly: skipLiveCatalog },
+              ), 4000)
+            : null;
           signal.throwIfAborted();
-          const baseType = skipLiveCatalog ? wantedBase : (knownBase?.matched ? knownBase.baseType : '');
-          const baseNote = !skipLiveCatalog && wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
+          const postCatalogBurst = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
+          if (!livePausedForBudget && postCatalogBurst < MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2)) {
+            livePausedForBudget = true;
+          }
+          const baseType = knownBase?.matched
+            ? knownBase.baseType
+            : (knownBase?.catalogLoaded ? '' : (browserOnly ? wantedBase : ''));
+          const baseNote = wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
 
           const prebuiltQuery = buildUpgradeTradeQuery({
             requiredLevel: build.level,
@@ -2459,6 +2472,7 @@ function createLocalHubServer({
               recipeReserve: priceLimits.get(item)?.recipeReserve,
               requireFinished: priceLimits.get(item)?.requireFinished,
               anointmentPrices,
+              minBurstTokens: MIN_PRICE_CHECK_BURST_RESERVE + (inFlightShopperCards * 2),
               limit: 10,
               signal,
             });
@@ -2515,15 +2529,22 @@ function createLocalHubServer({
             }
           } catch (err) {
             if (signal.aborted) throw err;
-            const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
-            if (is429) rateLimited = true;
-            item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
-            const unresSuffix = item.unresolvedTargetMods.length
-              ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
-              : '';
-            item.tradeSearchNote = is429
-              ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
-              : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
+            if (err?.code === 'SHOPPER_TRADE_RESERVE') {
+              item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
+              item.tradeSearchStatus = 'link_only';
+              item.tradeSearchNote = 'Live Trade preview paused to protect your Trade rate-limit budget — click Open Trade Listing ↗ to view directly.'
+                + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
+            } else {
+              const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
+              if (is429) rateLimited = true;
+              item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
+              const unresSuffix = item.unresolvedTargetMods.length
+                ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
+                : '';
+              item.tradeSearchNote = is429
+                ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
+                : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
+            }
           } finally {
             inFlightShopperCards = Math.max(0, inFlightShopperCards - 1);
           }

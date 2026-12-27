@@ -815,22 +815,36 @@ class Poe2TradeClient {
     throw error;
   }
 
-  async _requestJson(url, options, { onAttempt } = {}) {
+  _checkBurstReserve(minBurstTokens, now = Date.now()) {
+    if (!(minBurstTokens > 0)) return;
+    this._refillBurstTokens(now);
+    if (this.burstTokens < minBurstTokens) {
+      const err = new Error('Live Trade preview paused to protect your Trade rate-limit budget.');
+      err.status = 429;
+      err.code = 'SHOPPER_TRADE_RESERVE';
+      throw err;
+    }
+  }
+
+  async _requestJson(url, options, { onAttempt, minBurstTokens = 0 } = {}) {
     this._checkBrowserOnly();
     const { signal } = options;
     const kind = requestKind(url);
+    this._checkBurstReserve(minBurstTokens);
     // Fix #7: Strictly maxAttempts = 1 — ZERO automatic 429 retries across ALL Trade requests!
     await this._waitForRateLimit(signal, kind);
     const preBlocked = this._evaluatePublishedHeadroom(kind);
     if (preBlocked) throw this._rateLimitError(kind, preBlocked);
+    this._checkBurstReserve(minBurstTokens);
     const needsBurst = kind === 'search' || kind === 'fetch';
     await this._consumeBurstToken(kind, signal);
     let release;
     try {
       throwIfAborted(signal);
-      // Recheck after pacing, and reserve in the same turn as fetch starts.
+      // Recheck browser-only, burst reserve, and pacing in the same turn as fetch starts.
       this._checkBrowserOnly();
       const now = Date.now();
+      this._checkBurstReserve(needsBurst ? Math.max(0, minBurstTokens - 1) : minBurstTokens, now);
       if (now < this.cooldownUntil || now < this._pacingFor(kind)) throw this._rateLimitError(kind);
       release = this._reserveRateLimitSlot(kind);
     } catch (err) {
@@ -907,13 +921,17 @@ class Poe2TradeClient {
     return false;
   }
 
-  async _loadCatalog(name, build, signal) {
+  async _loadCatalog(name, build, signal, { minBurstTokens = 0 } = {}) {
     throwIfAborted(signal);
     const cached = this._readCache(name);
     if (cached) return build(cached);
     if (Date.now() < (this.catalogBlockedUntil.get(name) || 0)) return build([]);
     let load = this.catalogLoads.get(name);
     if (!load) {
+      if (minBurstTokens > 0) {
+        this._refillBurstTokens(Date.now());
+        if (this.burstTokens < minBurstTokens) return build([]);
+      }
       const controller = new AbortController();
       const forget = () => {
         clearTimeout(load.deadline);
@@ -925,12 +943,12 @@ class Poe2TradeClient {
         stop() { forget(); controller.abort(); },
         late() { load.deadline = null; if (!load.waiting) load.stop(); },
       };
-      load.task = this._fetchJson(`${POE2_TRADE_API}/data/${name}`, { signal: controller.signal }).then((data) => {
+      load.task = this._fetchJson(`${POE2_TRADE_API}/data/${name}`, { signal: controller.signal }, { minBurstTokens }).then((data) => {
         const groups = data?.result || [];
         if (groups.length) this._writeCache(name, groups);
         return build(groups);
       }).catch((err) => {
-        if (err?.status === 429) {
+        if (err?.status === 429 && err?.code !== 'SHOPPER_TRADE_RESERVE') {
           const backoffMs = Math.max(err.retryAfterMs || 0, 15_000);
           const until = Math.max(this.catalogBlockedUntil.get(name) || 0, this.cooldownUntil, Date.now() + backoffMs);
           this.catalogBlockedUntil.set(name, until);
@@ -982,8 +1000,8 @@ class Poe2TradeClient {
     ];
   }
 
-  async _ensureStatsIndex({ signal } = {}) {
-    return this.statsIndex || this._loadCatalog('stats', (groups) => this._indexStats(groups), signal);
+  async _ensureStatsIndex({ signal, minBurstTokens = 0 } = {}) {
+    return this.statsIndex || this._loadCatalog('stats', (groups) => this._indexStats(groups), signal, { minBurstTokens });
   }
 
   _indexStats(rawGroups) {
@@ -1012,8 +1030,13 @@ class Poe2TradeClient {
     return index;
   }
 
-  async _ensureItemsIndex({ signal } = {}) {
-    return this.itemsCatalog || this._loadCatalog('items', (groups) => this._indexItems(groups), signal);
+  async _ensureItemsIndex({ signal, minBurstTokens = 0, cacheOnly = false } = {}) {
+    if (this.itemsCatalog) return this.itemsCatalog;
+    if (cacheOnly) {
+      const cached = this._readCache('items');
+      return cached ? this._indexItems(cached) : { exactMap: new Map(), entries: [] };
+    }
+    return this._loadCatalog('items', (groups) => this._indexItems(groups), signal, { minBurstTokens });
   }
 
   _indexItems(rawGroups) {
@@ -1047,12 +1070,12 @@ class Poe2TradeClient {
     return catalog;
   }
 
-  async resolveCanonicalBaseType(parsedItem, { signal } = {}) {
+  async resolveCanonicalBaseType(parsedItem, { signal, minBurstTokens = 0, cacheOnly = false } = {}) {
     const rawBase = String(parsedItem?.baseType || '').trim();
     if (!rawBase) {
       return { baseType: '', matched: false, groupId: null, catalogLoaded: false };
     }
-    const catalog = await this._ensureItemsIndex({ signal });
+    const catalog = await this._ensureItemsIndex({ signal, minBurstTokens, cacheOnly });
     const catalogLoaded = catalog.entries.length > 0;
     const strippedSuperior = rawBase.replace(/^(?:Superior|Synthesised|Blighted)\s+/i, '').trim() || rawBase;
     if (!catalogLoaded) {
@@ -2684,6 +2707,7 @@ class Poe2TradeClient {
     tradeMode = 'both',
     divineExaltedRate = null,
     currencyRatesMap = null,
+    minBurstTokens = 0,
     signal,
   } = {}) {
     const baseOpts = {
@@ -2718,7 +2742,7 @@ class Poe2TradeClient {
         extraListingIds: [],
       };
     }
-    baseOpts.statsIndex = await this._ensureStatsIndex({ signal });
+    baseOpts.statsIndex = await this._ensureStatsIndex({ signal, minBurstTokens });
     primaryPayload = buildUpgradeTradeQuery(baseOpts);
     const price = primaryPayload.query.filters.trade_filters?.filters?.price;
     // The budget already covers the finished amulet. If the catalog
@@ -2745,7 +2769,7 @@ class Poe2TradeClient {
     const runSearch = async (payload) => {
       const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
       // Post ONLY official PoE2 Trade fields { query, sort } — never internal bookkeeping counters!
-      return this._fetchJson(url, { method: 'POST', body: JSON.stringify({ query: payload.query, sort: payload.sort }), signal });
+      return this._fetchJson(url, { method: 'POST', body: JSON.stringify({ query: payload.query, sort: payload.sort }), signal }, { minBurstTokens });
     };
 
     const usedQuery = primaryPayload.query;
@@ -2761,12 +2785,12 @@ class Poe2TradeClient {
       .filter(m => /\.stat_2954116742\|/.test(m?.id)).map(({ id, text, template }) => ({ id, text, template }));
     return this._upgradePages({ league, tradeMode, uniqueName, omittedAnointments, allocationSpecs, usedQuery, sort: primaryPayload.sort,
       buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
-      searchRes, signal, divineExaltedRate, currencyRatesMap });
+      searchRes, signal, divineExaltedRate, currencyRatesMap, minBurstTokens: Math.max(0, minBurstTokens - 1) });
   }
 
   async _upgradePages({ league, tradeMode, uniqueName, omittedAnointments = [], allocationSpecs, usedQuery, sort,
     buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
-    searchRes, signal, divineExaltedRate, currencyRatesMap }) {
+    searchRes, signal, divineExaltedRate, currencyRatesMap, minBurstTokens = 0 }) {
     const allIds = [...new Set((Array.isArray(searchRes?.result) ? searchRes.result : []).filter(id => typeof id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(id)))];
     const fetchPage = async () => {
       const queryId = typeof searchRes?.id === 'string' && /^[a-z0-9_-]{1,4096}$/i.test(searchRes.id) ? searchRes.id : '';
@@ -2785,7 +2809,7 @@ class Poe2TradeClient {
         listings: [], extraListingIds: [] };
 
       const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-      const fetchRes = await this._fetchJson(fetchUrl, { signal });
+      const fetchRes = await this._fetchJson(fetchUrl, { signal }, { minBurstTokens });
       if (!Array.isArray(fetchRes?.result)) throw new Error(UNREADABLE_ANSWER);
       const pending = new Set(ids);
       const listings = this._mapFetchedUpgradeEntries(fetchRes.result.filter(entry => pending.delete(entry?.id)), {

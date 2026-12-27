@@ -934,6 +934,63 @@ test('RC10 Shopper overflow cards beyond MAX_SHOPPER_LIVE_CARDS make zero Trade 
   assert.equal(tradeUrls.filter((u) => u.includes('/search/')).length, 6, 'capped at 6 live searches');
 });
 
+test('RC11 concurrent Price Check draining burst reserve during pacing aborts Shopper /data/items before dispatch and cacheOnly still normalizes loaded base names', async (t) => {
+  const tradeUrls = [];
+  const trade = new Poe2TradeClient(folder(), { burstCapacity: 7, burstRefillPerMin: 2 });
+  // Simulate published pacing delay (250ms) so Shopper's /data/items waits while Price Check spends a token.
+  trade.pacingUntil = Date.now() + 250;
+  const fakePlan = {
+    summary: 'Concurrent reserve plan',
+    recommendedOption: 'A',
+    shoppingOptions: {
+      A: {
+        title: 'Option A',
+        items: [{
+          slot: 'Ring 1',
+          kind: 'Rare',
+          baseType: 'Sapphire Ring',
+          title: 'ConcurrentRareRing',
+          estimatedCost: '10 ex',
+          targetStats: [],
+        }],
+      },
+    },
+  };
+  const { call } = await hubFixture(t, async (url) => {
+    if (url.includes('openrouter.ai')) {
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(fakePlan) } }] });
+    }
+    if (url.includes('/api/trade2/')) {
+      tradeUrls.push(url);
+      if (url.includes('/data/items')) return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+      if (url.includes('/data/stats')) return reply({ result: [] });
+      if (url.includes('/search/')) return reply({ id: 'pc1', total: 0, result: [] });
+      return reply({ result: [] });
+    }
+    return null;
+  }, { tradeClient: trade });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'openrouter', apiKey: 'fixture-key', poe2League: MOCK_LEAGUE })).status, 200);
+  // Start with 6 tokens (after a Price Check search), kick off Shopper, then drop burstTokens to 5 while Shopper waits on pacing.
+  trade.burstTokens = 6;
+  trade.burstLastRefillMs = Date.now();
+  const advisePromise = call('/api/build/advise', { build: BUILD, budget: '50 ex', league: MOCK_LEAGUE });
+  await new Promise((r) => setTimeout(r, 80));
+  trade.burstTokens = 5;
+  trade.burstLastRefillMs = Date.now();
+  const res = await advisePromise;
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const card = res.body.plan.shoppingOptions.A.items[0];
+  assert.equal(card.tradeSearchStatus, 'link_only');
+  assert.equal(tradeUrls.filter((u) => u.includes('/data/items')).length, 0, 'budget-paused Shopper must abort /data/items before dispatch');
+  assert.equal(trade.cooldownUntil, 0, 'no 429 cooldown triggered for subsequent Price Checks');
+
+  // Verify cacheOnly still normalizes loaded base names for free (Opus RC10 P3-1).
+  trade._indexItems([{ id: 'accessory', entries: [{ type: 'Sapphire Ring' }] }]);
+  const norm = await trade.resolveCanonicalBaseType({ baseType: 'Superior Sapphire Ring', rarity: 'Rare' }, { cacheOnly: true });
+  assert.equal(norm.matched, true);
+  assert.equal(norm.baseType, 'Sapphire Ring');
+});
+
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
   const { openHero } = require('./helpers/renderer-page');
   const seenUrls = [];
