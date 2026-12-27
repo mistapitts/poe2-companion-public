@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "scripts/build-pricer-mod-table.js",
+  "licensePolicy": "MIT-only derived data tables; zero AGPL/GPL code or data.",
+  "sources": {
+    "repoe": {
+      "name": "RePoE PoE 2 Export (repoe-fork/poe2)",
+      "repository": "https://github.com/repoe-fork/poe2",
+      "license": "MIT",
+      "licenseFile": "hub/pricer-data/LICENSE_RePoE.txt",
+      "commitSha": "a81cb43314612d1f577f0ad08f413cc8a6f92f64",
+      "exportDate": "2026-12-24T12:37:58Z",
+      "files": {
+        "base_items.min.json": {
+          "sha256": "6edd67b10939742279ee70cd5fe3823b97c146a6a72cd73620f6ad732d996914"
+        },
+        "mods.min.json": {
+          "sha256": "0a8c8095f8d74c3689a9fa6422172c8dd511f92d8a534a5f9fb587d0b23dff0d"
+        },
+        "mods_by_base.min.json": {
+          "sha256": "9dfd628c7777f0ab838aea16f7b48bb54a04106bf74ebc4f0ce37a0e51282404"
+        }
+      }
+    },
+    "sidekick": {
+      "name": "Sidekick PoE 2 Trade Stats (Sidekick-Poe/Sidekick)",
+      "repository": "https://github.com/Sidekick-Poe/Sidekick",
+      "license": "MIT",
+      "licenseFile": "hub/pricer-data/LICENSE_Sidekick.txt",
+      "commitSha": "7b9dce288bbfcb5138f752be57651735d9d3767f",
+      "files": {
+        "data/poe2/en/trade-stats.json": {
+          "sha256": "1c19a2e16082f55500e3ccd71a5e11c0638bf1a61662fef94c0ffc0418c1ff66"
+        },
+        "data/poe2/en/stats.json": {
+          "sha256": "8201dad1c831bbec14a45adac4dfbfdee808c225aa175c72667f1c3045a6ad62"
+        }
+      }
+    }
+  },
+  "outputs": {
+    "hub/pricer-data/pricer-mod-table.json": {
+      "sha256": "98d7eccb7b72d98e09752be9e66427372e3665c3276a2b861919774206916d1b",
+      "bytes": 679750,
+      "summary": {
+        "classCount": 32,
+        "totalClassFamilies": 1002,
+        "matchedClassFamilies": 1002,
+        "totalIndexedStatIds": 736,
+        "lockedForgemarkCount": 14,
+        "bloodforgedStatCount": 62,
+        "corruptionImplicitStatCount": 100,
+        "grantedSkillStatCount": 240
+      }
+    },
+    "hub/pricer-data/anoint-recipes.json": {
+      "sha256": "2fab1d5860f921dd5bd185da72c9bb5a2c565119854b7c54b2d1279dc9b47e35",
+      "bytes": 172565,
+      "count": 954
+    },
+    "hub/pricer-data/LICENSE_RePoE.txt": {
+      "sha256": "21785883212d06d2c262b7e9f73f92ae7a03a7f2fe86809d7c7ad9bd6961d265",
+      "bytes": 1068
+    },
+    "hub/pricer-data/LICENSE_Sidekick.txt": {
+      "sha256": "d31832f5294aa5200b807064805433367432c9a383a649be1d6d1a9255d94a15",
+      "bytes": 1076
+    }
+  }
+}
