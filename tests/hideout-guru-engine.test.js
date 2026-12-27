@@ -227,3 +227,11 @@ test('large stacks of cheap items step down directly to the largest fitting whol
   const exSell=adviseTrade({digest:exItem,item:'exalted',qty:3500,side:'sell',now,settings:{risk:'balanced',currencyBudgetDiv:9.5}});
   assert.equal(exSell.best.ratio,'3150 for 9 Divine');
 });
+test('mixed clipboard plus manual Nx lines and 81+ copied stacks sum cleanly without silent drop',()=>{
+  const block='Rarity: Currency\nOmen of Whittling\n--------\nStack Size: 3/20';
+  const mixed=adviseLootBatch({digest:digest(),now,rawText:block+'\n2x Omen of Whittling'});
+  assert.equal(mixed.listable[0]?.requestedQty,5);
+  const many=adviseLootBatch({digest:digest(),now,rawText:Array(81).fill(block).join('\n')});
+  assert.equal(many.listable[0]?.requestedQty,243);
+  assert.equal(many.truncated,false);
+});

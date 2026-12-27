@@ -86,30 +86,43 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
   function saveHolds(leagues){
     try{saveLocal(holdsFile,{leagues});}catch{}
   }
-  function preserveActiveHolds(k,d,prior){
+  function preserveActiveHolds(k,d,prior,fromMode){
     const t=now();
+    const MAX_PATCH_MS=24*FINISHING_MS+10000;
+    const MAX_SPIKE_MS=13*FINISHING_MS;
+    const capIso=(iso,maxMs)=>{
+      const ms=Date.parse(iso??'');
+      if(!Number.isFinite(ms)||ms<=t)return null;
+      return new Date(Math.min(ms,t+maxMs)).toISOString();
+    };
+    const trusted=fromMode!=='custom'&&d?.operatorUnverified!==true;
     const all=loadHolds();
     const bucket=all[k]&&typeof all[k]==='object'?{...all[k]}:{patchGuard:null,spikes:{}};
+    const bPatchCapped=capIso(bucket.patchGuard?.pausedUntilIso,MAX_PATCH_MS);
+    bucket.patchGuard=bPatchCapped?{...bucket.patchGuard,pausedUntilIso:bPatchCapped}:null;
     const spikes=bucket.spikes&&typeof bucket.spikes==='object'?{...bucket.spikes}:{};
     for(const [id,rec] of Object.entries(spikes)){
-      if(!Number.isFinite(Date.parse(rec?.until??''))||Date.parse(rec.until)<=t)delete spikes[id];
+      const capped=capIso(rec?.until,MAX_SPIKE_MS);
+      if(!capped)delete spikes[id];
+      else spikes[id]={until:capped,direction:rec?.direction??null};
     }
     const absorb=(src)=>{
-      if(!src)return;
-      const pUntil=Date.parse(src.patchGuard?.pausedUntilIso??'');
+      if(!src||src.operatorUnverified===true)return;
+      const pCapped=capIso(src.patchGuard?.pausedUntilIso,MAX_PATCH_MS);
       const bUntil=Date.parse(bucket.patchGuard?.pausedUntilIso??'');
-      if(Number.isFinite(pUntil)&&pUntil>t&&(!Number.isFinite(bUntil)||pUntil>bUntil))bucket.patchGuard=src.patchGuard;
+      if(pCapped&&(!Number.isFinite(bUntil)||Date.parse(pCapped)>bUntil))
+        bucket.patchGuard={...src.patchGuard,pausedUntilIso:pCapped};
       for(const it of (src.items||[])){
-        const u=Date.parse(it?.spikeCooldownUntilIso??'');
+        const uCapped=capIso(it?.spikeCooldownUntilIso,MAX_SPIKE_MS);
         const cur=Date.parse(spikes[it?.id]?.until??'');
-        if(it?.id&&Number.isFinite(u)&&u>t&&(!Number.isFinite(cur)||u>cur))
-          spikes[it.id]={until:it.spikeCooldownUntilIso,direction:it.spikeDirection??null};
+        if(it?.id&&uCapped&&(!Number.isFinite(cur)||Date.parse(uCapped)>cur))
+          spikes[it.id]={until:uCapped,direction:it.spikeDirection??null};
       }
     };
-    absorb(prior);absorb(d);
+    absorb(prior);
+    if(trusted)absorb(d);
     const bPatch=Date.parse(bucket.patchGuard?.pausedUntilIso??'');
     const patchGuard=Number.isFinite(bPatch)&&bPatch>t?bucket.patchGuard:d.patchGuard;
-    if(!Number.isFinite(bPatch)||bPatch<=t)bucket.patchGuard=null;
     const items=(d.items||[]).map(item=>{
       const saved=spikes[item?.id];
       const savedUntil=Date.parse(saved?.until??'');
@@ -120,9 +133,11 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       }
       return item;
     });
-    bucket.spikes=spikes;
-    all[k]=bucket;
-    saveHolds(all);
+    if(trusted){
+      bucket.spikes=spikes;
+      all[k]=bucket;
+      saveHolds(all);
+    }
     return {...d,patchGuard,items};
   }
   let closed=false,sourceRevision=0;
@@ -194,7 +209,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(leagueKey(receipt.digest.league)!==leagueKey(league))return null;
     const k=leagueKey(league);
     const prior=digests.get(k);
-    const d=preserveActiveHolds(k,withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p),prior);
+    const d=withPause(preserveActiveHolds(k,{...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},prior,mode),p);
     const staleReply=(now()/1000-(d.hour+3600))>7200;
     if(prior&&d.hour<prior.hour&&staleReply)return null;
     const nextKey=digestFingerprint(mode,d);

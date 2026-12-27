@@ -311,4 +311,25 @@ test('short-history SPIKE keeps its 12h cooldown across subsequent flat hours an
   for(const [i,p] of [[0,4],[1,4],[2,4],[4,6]])
     assert.equal(gap.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,1000*p,league)]}),true);
   assert.equal(gap.buildDigest(league,{now:(base+4*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
+  // Unconvertible intermediate hour (divPrice: null) preserves prior lastSeen price for SPIKE detection
+  const unconv=new ExchangeArchive({now:()=>instant+6*H*1000});
+  for(let i=0;i<3;i++)
+    assert.equal(unconv.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,4000,league)]}),true);
+  assert.equal(unconv.ingest({hour:base+3*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'chaos',1000,100000,league)]}),true);
+  assert.equal(unconv.ingest({hour:base+4*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,6000,league)]}),true);
+  assert.equal(unconv.buildDigest(league,{now:(base+4*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
+  // Dip recovery crossing +25% vs 24h ago after an old spike still flags SPIKE without restarting on flat hours
+  const rec=new ExchangeArchive({now:()=>instant+70*H*1000});
+  const series=[2,5,...Array(27).fill(5),...Array(17).fill(4),4.2,4.4,4.6,4.8,5.0,5.2,5.19,5.19];
+  for(let i=0;i<series.length;i++)
+    assert.equal(rec.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,Math.round(1000*series[i]),league)]}),true);
+  assert.equal(rec.buildDigest(league,{now:(base+(series.length-1)*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
+  // Floating-point noise on constant-ratio flat hours does not restart an expired SPIKE cooldown
+  const fp=new ExchangeArchive({now:()=>instant+30*H*1000});
+  for(let i=0;i<25;i++){
+    const units=i===24?101:100;
+    const exPerItem=i<2?1400:2135;
+    assert.equal(fp.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'exalted',units,units*exPerItem,league)]}),true);
+  }
+  assert.equal(fp.buildDigest(league,{now:(base+24*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,false);
 });

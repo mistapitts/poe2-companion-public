@@ -192,22 +192,28 @@ function splitLoot(raw){
   let block=[],headerNeedsRarity=false;
   const save=()=>{if(block.length)parts.push(block.join('\n'));block=[];};
   for(const line of raw.split(/\r?\n/)){
+    if(!line.trim()){
+      save();headerNeedsRarity=false;continue;
+    }
     if(/^Item Class:/i.test(line)){
       save();headerNeedsRarity=true;
     }else if(/^Rarity:/i.test(line)){
       if(!headerNeedsRarity)save();
       headerNeedsRarity=false;
-    }else if(line.trim())headerNeedsRarity=false;
+    }else if(block.length&&/^\s*[\d,]+\s*[x\u00d7]\s+\S/i.test(line)){
+      save();headerNeedsRarity=false;parts.push(line);continue;
+    }else headerNeedsRarity=false;
     block.push(line);
   }
   save();return parts;
 }
 function adviseLootBatch({digest,goldFees,rawText,settings={},now=Date.now()}={}){
-  const output={listable:[],notWorthListing:[],notOnExchange:[],check:CHECK,gggNotice:GGG_NOTICE};
+  const output={listable:[],notWorthListing:[],notOnExchange:[],truncated:false,check:CHECK,gggNotice:GGG_NOTICE};
   if(typeof rawText!=='string'||rawText.length>24000)return output;
   const pieces=splitLoot(rawText);
+  if(pieces.length>200)output.truncated=true;
   const loot=[];
-  for(const block of pieces.slice(0,80)){
+  for(const block of pieces.slice(0,200)){
     if(isLikelyPoeItem(block)){
       const parsed=parsePoe2Item(block);
       if(!parsed)continue;
@@ -219,7 +225,7 @@ function adviseLootBatch({digest,goldFees,rawText,settings={},now=Date.now()}={}
       }
       loot.push([name,readStackSize(parsed.stackSize)]);continue;
     }
-    for(const line of block.split(/\r?\n/).slice(0,120)){
+    for(const line of block.split(/\r?\n/).slice(0,200)){
       const q=/^\s*([\d,]+)\s*(?:[x\u00d7]\s*)?([^\d].{1,120})\s*$/i.exec(line);
       const tail=/^\s*(.{1,120}?)\s+(?:[x\u00d7]\s*)?([\d,]+)\s*$/i.exec(line);
       if(q)loot.push([q[2].trim(),readStackSize(q[1])]);
@@ -228,8 +234,9 @@ function adviseLootBatch({digest,goldFees,rawText,settings={},now=Date.now()}={}
       }else loot.push([tail[1].trim(),readStackSize(tail[2])]);
     }
   }
+  if(loot.length>200)output.truncated=true;
   const combined=new Map();
-  for(const [name,qty] of loot.slice(0,120)){
+  for(const [name,qty] of loot.slice(0,200)){
     const item=resolveItem(digest,name);
     if(!item){output.notOnExchange.push({name,reason:'No checked exchange item matches.'});continue;}
     if(!count(qty,1e9))continue;

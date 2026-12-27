@@ -478,3 +478,74 @@ test('fallback digest preserves active prior SPIKE hold, marketStats changes dig
   assert.equal(afterRestart.strong,false);
   assert.ok(afterRestart.warnings.some(w=>w.code==='SPIKE'));
 });
+test('view switches during refresh, Gold fee save, and order save still clear stale state; patch pause runs during busy refresh; custom feeds never poison official holds',async t=>{
+  const {userData}=profile(t);
+  let releaseDigest,releaseFee,releaseLog;
+  const customDigest={...show(),operatorUnverified:true,
+    patchGuard:{active:true,pausedUntilIso:'2099-01-01T00:00:00.000Z',reason:'Custom pause'},
+    items:[{...item,spikeCooldownActive:true,spikeCooldownUntilIso:'2099-01-01T00:00:00.000Z'}]};
+  const service=createTradeAdviserService({userData,now:()=>now,createClient:({mode})=>({
+    getDigest:async()=>({ok:true,digest:mode==='custom'?customDigest:show()}),close(){},
+  })});
+  t.after(()=>service.close());
+  // Custom feed with 2099 pause/spike must never poison official feed after switch + restart
+  service.savePrefs({sourceMode:'custom',customDigestUrl:'https://feed.example.org/digest',manualAction:true});
+  assert.equal((await service.getDigest({league:lg})).ok,true);
+  service.savePrefs({sourceMode:'standalone',customDigestUrl:null,manualAction:true});
+  service.close();
+  const cleanSvc=createTradeAdviserService({userData,now:()=>now,createClient:()=>({
+    getDigest:async()=>({ok:true,digest:show()}),close(){},
+  })});
+  t.after(()=>cleanSvc.close());
+  const officialAfterCustom=await cleanSvc.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
+  assert.equal(officialAfterCustom.strong,true);
+
+  // View switch during refresh still invalidates obsolete sell advice
+  let digestWait=false;
+  const ui=fixtureUi({
+    getPrefs:cleanSvc.getPrefs,
+    savePrefs:input=>cleanSvc.savePrefs({...input,manualAction:true}),
+    getDigest:async input=>digestWait?new Promise(r=>{releaseDigest=()=>r({ok:true,hour:finishedHour(now)+3600,digestKey:'spike-key',catalog:[]});}):cleanSvc.getDigest(input),
+    adviseTrade:input=>cleanSvc.adviseTrade({...input,manualAction:true}),
+    setGoldFee:async(target,fee)=>new Promise(r=>{releaseFee=()=>r(cleanSvc.setGoldFee({item:target,feePerUnit:fee,manualAction:true}));}),
+    logOrder:async input=>new Promise(r=>{releaseLog=()=>r(cleanSvc.logOrder({...input,manualAction:true}));}),
+    listOrders:cleanSvc.listOrders,getStats:cleanSvc.getStats,getOpportunities:cleanSvc.getOpportunities,
+    listHoldings:cleanSvc.listHoldings,evaluateHoldings:cleanSvc.evaluateHoldings,
+  },{clock:()=>now});
+  await ui.controller.onTabOpened();
+  await typed(ui);await ui.submit('Check sale');
+  assert.match(ui.screen.textContent,/Log this order/);
+  digestWait=true;
+  const marketSwitch=ui.click('Check Market');
+  await ui.click('Sell');
+  releaseDigest();await marketSwitch;
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+
+  // Patch pause button works even while Load exchange prices is in flight
+  const busyRefresh=ui.click('Load exchange prices');
+  await ui.click('Game patched today: pause advice 24h');
+  assert.ok(cleanSvc.getPrefs().prefs.patchPausedUntilIso);
+  releaseDigest();await busyRefresh;
+  cleanSvc.savePrefs({patchPausedUntilIso:null,goldBudget:100000,manualAction:true});
+  cleanSvc.setGoldFee({item:'divine',feePerUnit:50000,manualAction:true});
+  digestWait=false;
+  await ui.controller.onTabOpened();
+  await typed(ui);await ui.submit('Check sale');
+  // Blocked Divine fee remains editable even when Chaos is still affordable
+  assert.match(ui.screen.textContent,/Edit Divine fee/);
+  // Switching views during Gold fee save still clears obsolete advice
+  const feeSave=ui.submit('Save fee on this PC');
+  await ui.click('Buy');
+  releaseFee();await feeSave;
+  await ui.click('Sell');
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  // Switching views during order save still clears orderDraft (no duplicate submit)
+  cleanSvc.setGoldFee({item:'divine',feePerUnit:800,manualAction:true});
+  await typed(ui);await ui.submit('Check sale');
+  await ui.click('Log this order');
+  const orderSave=ui.submit('Save placed order');
+  await ui.click('Sell');
+  releaseLog();await orderSave;
+  await ui.click('My Trade Log');
+  assert.equal(valueOf(ui,'Item'),'');
+});

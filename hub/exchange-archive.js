@@ -103,6 +103,7 @@ function seriesItem(item,history,latest,now){
   const moves=[];
   let spike=null,lastSeen=null;
   const isSpike=pct=>pct!==null&&Math.abs(pct)>=25-1e-9;
+  const EPS_STEP=1e-6;
   for(const at of history){
     const r=rows.get(at.hour);
     if(!r)continue;
@@ -111,19 +112,21 @@ function seriesItem(item,history,latest,now){
     if(move!==null)moves.push(Math.abs(move));
     const stepBase=prev1??(lastSeen&&at.hour-lastSeen.hour<=24*HOUR?lastSeen.divPrice:null);
     const stepMove=change(r.divPrice,stepBase);
-    const movedDir=stepBase!==null&&r.divPrice!==stepBase?Math.sign(r.divPrice-stepBase):0;
+    const movedDir=stepMove!==null&&Math.abs(stepMove)>EPS_STEP?Math.sign(stepMove):0;
     const swing24=change(r.divPrice,past(at.hour-24*HOUR));
     const previous=change(prev1,past(at.hour-25*HOUR));
     const swing6=change(r.divPrice,past(at.hour-6*HOUR));
     const prev6=change(prev1,past(at.hour-7*HOUR));
     const freshStep=isSpike(stepMove);
-    const fresh24=movedDir!==0&&isSpike(swing24)&&Math.sign(swing24)===movedDir&&(previous===null||!isSpike(previous)||Math.sign(previous)!==Math.sign(swing24));
-    const fresh6=swing24===null&&movedDir!==0&&isSpike(swing6)&&Math.sign(swing6)===movedDir&&(prev6===null||!isSpike(prev6)||Math.sign(prev6)!==Math.sign(swing6));
+    const cross24=isSpike(swing24)&&(previous===null||!isSpike(previous)||Math.sign(previous)!==Math.sign(swing24));
+    const fresh24=cross24&&((movedDir!==0&&Math.sign(swing24)===movedDir)||!spike||spike.hour<at.hour-24*HOUR);
+    const cross6=swing24===null&&isSpike(swing6)&&(prev6===null||!isSpike(prev6)||Math.sign(prev6)!==Math.sign(swing6));
+    const fresh6=cross6&&((movedDir!==0&&Math.sign(swing6)===movedDir)||!spike||spike.hour<at.hour-6*HOUR);
     if(freshStep||fresh6||fresh24){
       const ref=freshStep?stepMove:(fresh6?swing6:swing24);
       spike={hour:at.hour,direction:ref>0?'up':'down'};
     }
-    lastSeen={hour:at.hour,divPrice:r.divPrice};
+    if(good(r.divPrice))lastSeen={hour:at.hour,divPrice:r.divPrice};
   }
   const move24=by(24);
   if(!spike&&isSpike(move24))spike={hour:latest,direction:move24>0?'up':'down'};
