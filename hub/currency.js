@@ -194,6 +194,30 @@ function officialCategories(row) {
     ? [row.category] : guessNinjaCategories(row.name,row.itemClass);
 }
 
+// Configured feeds can include listing details; keep only pricing evidence.
+function ceilingNumbers(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rows = Object.entries(value).slice(0, 80).filter(([key, number]) =>
+    /^[A-Za-z0-9_.: -]{1,100}$/.test(key) && Number.isFinite(number));
+  return rows.length ? Object.fromEntries(rows) : null;
+}
+function ceilingItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const text = value => typeof value === 'string' ? value.slice(0, 280) : '';
+  const stats = {};
+  for (const key of ['quality', 'dps', 'pdps', 'edps', 'cdps', 'aps', 'crit', 'runeSockets',
+    'itemLevel', 'ilvl', 'ward', 'block', 'armour', 'evasion', 'energyShield']) {
+    if (Number.isFinite(item[key])) stats[key] = item[key];
+  }
+  const mods = Array.isArray(item.mods) ? item.mods.slice(0, 64).filter(row => row && typeof row === 'object').map(mod => ({
+    text: text(mod.text), template: text(mod.template), tradeStatId: text(mod.tradeStatId),
+    type: text(mod.type), fractured: mod.fractured === true, desecrated: mod.desecrated === true,
+    sanctified: mod.sanctified === true, crafted: mod.crafted === true, rune: mod.rune === true,
+  })) : [];
+  return { ...stats, baseType: text(item.baseType), itemClass: text(item.itemClass),
+    rarity: text(item.rarity), weapon: ceilingNumbers(item.weapon), defences: ceilingNumbers(item.defences), mods };
+}
+
 class CurrencyRatesClient {
   constructor(cacheDir, { fetchImpl = fetch, configuredPriceFeed = null, now, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
@@ -321,6 +345,11 @@ class CurrencyRatesClient {
         return { id:String(row.id||'').slice(0,100), name:row.name, baseType:String(row.baseType||'').slice(0,120),
           variant:String(row.variant||'').slice(0,120), detailsId:String(row.detailsId||'').slice(0,140),
           rarity:row.rarity, listingCount:Number.isFinite(row.listingCount)?row.listingCount:null,
+           volume:Number.isFinite(row.volume)?row.volume:null,
+           ...(category.id.startsWith('Unique') && {
+             stats: ceilingNumbers(row.stats),
+             item: ceilingItem(row.item),
+           }),
           primaryValue:row.primaryValue, primaryCurrency:native, exactNativeValue:row.primaryValue, nativeCurrency:native, currency:native,
           originalCurrency:native, originalValue:row.primaryValue,
           exaltedValue:quote, exactExaltedValue:quote, exaltedConversionVerified:exact,

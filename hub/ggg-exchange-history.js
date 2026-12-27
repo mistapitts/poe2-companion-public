@@ -22,6 +22,30 @@ const CURRENCY_NAMES=Object.freeze({
   'greater-jewellers-orb':"Greater Jeweller's Orb", 'perfect-jewellers-orb':"Perfect Jeweller's Orb",
   'greater-exalted-orb':'Greater Exalted Orb',
 });
+// Uses only the names in the bundled, attributed Chapter 4B recipe table.
+const DELIRIUM_EMOTIONS = Object.freeze({
+  "concentrated-liquid-fear": "Concentrated Liquid Fear",
+  "concentrated-liquid-isolation": "Concentrated Liquid Isolation",
+  "concentrated-liquid-suffering": "Concentrated Liquid Suffering",
+  "diluted-liquid-greed": "Diluted Liquid Greed",
+  "diluted-liquid-guilt": "Diluted Liquid Guilt",
+  "diluted-liquid-ire": "Diluted Liquid Ire",
+  "liquid-despair": "Liquid Despair",
+  "liquid-disgust": "Liquid Disgust",
+  "liquid-envy": "Liquid Envy",
+  "liquid-paranoia": "Liquid Paranoia",
+  "potent-liquid-contempt": "Potent Liquid Contempt",
+  "potent-liquid-ferocity": "Potent Liquid Ferocity",
+  "potent-liquid-melancholy": "Potent Liquid Melancholy",
+});
+const DELIRIUM_ALIASES = new Map(Object.keys(DELIRIUM_EMOTIONS).flatMap(id => {
+  const short = id.replace(/^(?:concentrated|diluted|potent)-/, '');
+  return [id, short, short.replace(/^liquid-/, 'distilled-'), id.replace(/liquid-/, 'distilled-')]
+    .map(alias => [alias, id]);
+}));
+function deliriumEmotionId(value) {
+  return typeof value === 'string' ? DELIRIUM_ALIASES.get(key(value)) || null : null;
+}
 const OTHER_ITEMS=Object.freeze({
   'iron-rune':['Iron Rune','Runes'],
   'serles-triumph':["Serle's Triumph",'Runes'],
@@ -31,7 +55,7 @@ const OTHER_ITEMS=Object.freeze({
   'atziris-impatience':["Atziri's Impatience",'LineageSupportGems'],
   'eshs-radiance':["Esh's Radiance",'LineageSupportGems'],
   'carapace-catalyst':['Carapace Catalyst','Breach'],
-  'liquid-greed':['Liquid Greed','Delirium'],
+  ...Object.fromEntries(Object.entries(DELIRIUM_EMOTIONS).map(([id,name])=>[id,[name,'Delirium']])),
   'exotic-coinage':['Exotic Coinage','Expedition'],
   'runic-alloy':['Runic Alloy','Verisium'],
   'uncut-skill-gem-level-20':['Uncut Skill Gem (Level 20)','UncutGems'],
@@ -69,6 +93,7 @@ const SHORT_ALIASES=Object.freeze({
 });
 const canonicalShort = raw => {
   const id=key(raw);
+  if (DELIRIUM_ALIASES.has(id)) return DELIRIUM_ALIASES.get(id);
   return Object.hasOwn(SHORT_ALIASES,id) ? SHORT_ALIASES[id] : id;
 };
 // Only explicit names are priced. Unknown IDs are never turned into display names.
@@ -182,4 +207,4 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     return output(saved,league,true);
   };
 }
-module.exports={ USER_AGENT, ROOT, finishedHour, exchangeUrl, aggregate, createExchangeHistory };
+module.exports={ deliriumEmotionId, USER_AGENT, ROOT, finishedHour, exchangeUrl, aggregate, createExchangeHistory };

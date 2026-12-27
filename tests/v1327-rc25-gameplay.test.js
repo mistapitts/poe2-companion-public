@@ -621,6 +621,7 @@ test('Embedded and slow external Trade close without focusing over a newer drawe
 function uniqueMarket(pages, offline = false) {
   const { client } = market(amulet('Rare', []));
   const queries = [];
+  const pagesFetched = [];
   client._fetchJson = async (url, options) => {
     if (url.endsWith('/stats')) {
       if (offline) throw new Error('offline');
@@ -633,9 +634,11 @@ function uniqueMarket(pages, offline = false) {
       return { id: 'query' + queries.length, result: rows.map(row => row.id), total: rows.length };
     }
     const ids = url.split('/fetch/')[1].split('?')[0].split(',');
+    pagesFetched.push(ids);
+    assert.ok(ids.length <= 10);
     return { result: pages[queries.length - 1].filter(row => ids.includes(row.id)) };
   };
-  return { client, queries };
+  return { client, queries, pagesFetched };
 }
 const uniqueRow = (i, mods, fee = 0) => ({ id: 'listing00' + i, item: { frameType: 3, ...mods },
   listing: { price: { amount: 10, currency: 'exalted' }, fee } });
@@ -653,35 +656,34 @@ test('Shopper matches bare Megalomaniac names and keeps scoped allocation text w
   }
 });
 
-test('Exact anointments remain available on later pages and failed retries preserve the first search', async () => {
+test('Exact anointments stay on the original search and later pages require an explicit action', async () => {
   const request = { uniqueName: 'Astramentis', targetStats: [anoints[1]] };
   const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { enchantMods: i === 10 ? anoints : [] }));
-  const { client, queries } = uniqueMarket([rows]);
+  const { client, queries, pagesFetched } = uniqueMarket([rows]);
   const page = await client.searchUpgradeListing(request);
-  assert.deepEqual(page.listings.map(row => row.id), [rows[10].id]);
-  rows[0].item.enchantMods = anoints;
-  const paginated = uniqueMarket([rows]);
-  const { queryId, continuationToken, extraListingIds } = await paginated.client.searchUpgradeListing(request);
-  assert.equal(queries.length, 1);
-  const more = await paginated.client.fetchMoreUpgradeListings({ queryId, continuationToken, ids: extraListingIds });
+  assert.deepEqual(page.listings, []);
+  assert.deepEqual(pagesFetched, [rows.slice(0, 10).map(row => row.id)]);
+  assert.ok(page.continuationToken);
+  assert.deepEqual(page.extraListingIds, [rows[10].id]);
+  const more = await client.fetchMoreUpgradeListings({ ...page, ids: page.extraListingIds });
   assert.deepEqual(more.listings.map(row => row.id), [rows[10].id]);
-  for (const failure of [new Error('timeout'), Object.assign(new Error('rate limit'), { status: 429 })]) {
-    const retry = uniqueMarket([[], failure]);
-    const result = await retry.client.searchUpgradeListing(request);
-    assert.equal(retry.queries.length, 2);
-    assert.equal(result.queryId, 'query1');
-    assert.equal(result.relaxed, false);
-    assert.deepEqual(result.omittedAnointments, []);
-  }
+  assert.equal(queries.length, 1);
+  const empty = uniqueMarket([[], new Error('second search is not allowed')]);
+  const result = await empty.client.searchUpgradeListing(request);
+  assert.equal(empty.queries.length, 1);
+  assert.deepEqual(empty.pagesFetched, []);
+  assert.equal(result.queryId, 'query1');
+  assert.equal(result.relaxed, false);
+  assert.deepEqual(result.omittedAnointments, []);
 });
 
-test('Whisper fallback only offers amulets that can take the missing anointment', async () => {
-  const { client, queries } = uniqueMarket([[uniqueRow(0, { enchantMods: anoints }, 1)], [
+test('Whisper anointment search does not silently switch to a different amulet pool', async () => {
+  const { client, queries, pagesFetched } = uniqueMarket([[uniqueRow(0, { enchantMods: anoints }, 1)], [
     uniqueRow(1, { corrupted: true }), uniqueRow(2, { mirrored: true }), uniqueRow(3, { sanctified: true }), uniqueRow(4, {})]]);
   const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], tradeMode: 'whisper' });
-  assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
-  assert.deepEqual(result.listings.map(row => row.id), ['listing004']);
-  assert.deepEqual(result.omittedAnointments, [anoints[1]]);
+  assert.deepEqual([queries.length, pagesFetched.length], [1, 1]);
+  assert.deepEqual(result.listings, []);
+  assert.deepEqual(result.omittedAnointments, []);
 });
 
 test('Manual Price Check verifies anointments and unconverted automatic prices never trigger a retry', async () => {
@@ -775,15 +777,21 @@ test('External Trade tracks the newest request when two mock spawns finish in re
   assert.equal(manager.activePopup.pid, children[1].pid);
 });
 
-test('Anointment retry handles exhausted Whisper pages and unpriced results', async () => {
+test('Whisper continuation preserves the anointment and rejects unpriced rows', async () => {
   const stale = uniqueRow(0, { enchantMods: anoints });
   delete stale.listing.price;
   for (const exact of [[stale], Array.from({ length: 11 }, (_, i) => uniqueRow(i, { enchantMods: anoints }, 1))]) {
     const { client, queries } = uniqueMarket([exact, [uniqueRow(22, {})]]);
     const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], tradeMode: 'whisper' });
-    assert.equal(queries.length, 2);
-    assert.deepEqual(result.listings.map(row => row.id), ['listing0022']);
-    assert.deepEqual(result.omittedAnointments, [anoints[1]]);
+    assert.equal(queries.length, 1);
+    assert.deepEqual(result.listings, []);
+    assert.deepEqual(result.omittedAnointments, []);
+    assert.deepEqual(result.extraListingIds, exact.slice(10).map(row => row.id));
+    if (result.extraListingIds.length) {
+      const more = await client.fetchMoreUpgradeListings({ ...result, ids: result.extraListingIds });
+      assert.deepEqual(more.listings, []);
+      assert.equal(queries.length, 1);
+    }
   }
   const { client } = uniqueMarket([[uniqueRow(1, { explicitMods: anoints })]], true);
   const result = await client.searchUpgradeListing({ uniqueName: 'Megalomaniac',
@@ -927,7 +935,13 @@ test('Shopper rejects repriced offers and continues exact Whisper past thirty', 
   rows[0].listing.price.amount = 100;
   const { client, queries } = uniqueMarket([rows]);
   const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], tradeMode: 'whisper', maxPrice: 25 });
-  assert.deepEqual(result.listings.map(row => row.id), [rows[30].id]);
+  assert.deepEqual(result.listings, []);
+  const later = [];
+  for (let i = 0; i < result.extraListingIds.length; i += 10) {
+    const more = await client.fetchMoreUpgradeListings({ ...result, ids: result.extraListingIds.slice(i, i + 10) });
+    later.push(...more.listings);
+  }
+  assert.deepEqual(later.map(row => row.id), [rows[30].id]);
   assert.equal(queries.length, 1);
 });
 
@@ -946,6 +960,7 @@ test('Failed later Trade fetches retain the exact query, partial rows and retry 
     assert.equal(result.total, 11);
     assert.deepEqual(result.extraListingIds, [rows[10].id]);
     assert.match(result.tradeUrl, /query1/);
+    await assert.rejects(client.fetchMoreUpgradeListings({ ...result, ids: result.extraListingIds }), /unavailable/);
     fail = false;
     const more = await client.fetchMoreUpgradeListings({ ...result, ids: result.extraListingIds });
     assert.deepEqual(more.listings.map(row => row.id), [rows[10].id]);
@@ -1001,8 +1016,12 @@ test('Shopper continues past unpriced Voices and accepts the converted cap', asy
   const line = n => 'Allocates ' + n + ' Sinister Jewel sockets';
   const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { explicitMods: [line(i % 10 ? 5 : 3)] }));
   delete rows[0].listing.price;
-  const voices = await uniqueMarket([rows]).client.searchUpgradeListing({ uniqueName: 'Voices', targetStats: [line(3)] });
-  assert.deepEqual(voices.listings.map(row => row.id), [rows[10].id]);
+  const voicesMarket = uniqueMarket([rows]);
+  const voices = await voicesMarket.client.searchUpgradeListing({ uniqueName: 'Voices', targetStats: [line(3)] });
+  assert.deepEqual(voices.listings, []);
+  assert.deepEqual(voicesMarket.pagesFetched.map(ids => ids.length), [10]);
+  const later = await voicesMarket.client.fetchMoreUpgradeListings({ ...voices, ids: voices.extraListingIds });
+  assert.deepEqual(later.listings.map(row => row.id), [rows[10].id]);
   const offers = [0.07, 0.071].map((amount, i) => ({ ...uniqueRow(i, { enchantMods: anoints }), listing: { price: { amount, currency: 'divine' } } }));
   const { client, queries } = uniqueMarket([offers]);
   const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], maxPrice: 14, divineExaltedRate: 200 });
@@ -1010,33 +1029,26 @@ test('Shopper continues past unpriced Voices and accepts the converted cap', asy
   assert.deepEqual(result.listings.map(row => row.id), [offers[0].id]);
 });
 
-test('Only the final empty exact retry can start the anointable search', async () => {
+test('Explicit retries and exhausted continuations never trigger an anointable search', async () => {
   for (const matched of [true, false]) {
     const exact = Array.from({ length: 21 }, (_, i) => uniqueRow(i, { enchantMods: matched && i === 10 ? anoints : [] }));
-    const alternatives = Array.from({ length: 11 }, (_, i) => uniqueRow(i + 30, {}));
-    const { client, queries } = uniqueMarket([exact, alternatives]);
+    const { client, queries, pagesFetched } = uniqueMarket([exact, new Error('automatic fallback')]);
     const fetchPage = client._fetchJson;
+    const first = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], maxPrice: 15 });
+    assert.equal(first.incomplete, undefined);
+    assert.deepEqual(pagesFetched.map(ids => ids.length), [10]);
     client._fetchJson = async (url, ...args) => {
-      if (url.includes('/fetch/' + exact[10].id)) throw new Error('busy');
+      if (url.includes('/fetch/')) throw new Error('busy');
       return fetchPage(url, ...args);
     };
-    const first = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], maxPrice: 15 });
-    assert.equal(first.incomplete, true);
-    client._fetchJson = fetchPage;
     const more = ids => client.fetchMoreUpgradeListings({ ...first, ids });
+    await assert.rejects(more(first.extraListingIds.slice(0, 10)), /busy/);
+    client._fetchJson = fetchPage;
     const page = await more(first.extraListingIds.slice(0, 10));
     assert.equal(page.listings.length, Number(matched));
-    assert.equal(queries.length, 1);
     const last = await more(first.extraListingIds.slice(10));
-    assert.equal(queries.length, matched ? 1 : 2);
-    if (matched) continue;
-    assert.deepEqual(last.omittedAnointments, [anoints[1]]);
-    assert.equal(last.queryId, 'query2');
-    assert.equal(last.listings.length, 10);
-    assert.equal(queries[1].filters.trade_filters.filters.price.max, 15);
-    assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
-    const next = await client.fetchMoreUpgradeListings({ ...last, ids: last.extraListingIds });
-    assert.deepEqual(next.listings.map(row => row.id), [alternatives.at(-1).id]);
+    assert.deepEqual(last.listings, []);
+    assert.equal(queries.length, 1);
   }
 });
 
@@ -1063,26 +1075,26 @@ test('Name-only Voices still requires a positive listing price', async () => {
   assert.deepEqual(result.listings.map(row => row.id), ['listing001']);
 });
 
-test('Fallback respects prior material reserves, currency conversions and exhausted budgets', async () => {
+test('An unresolved catalog anointment preserves reserves, conversions and exhausted budgets', async () => {
   const anointmentPrices = new Map([[names[1].toLowerCase(), 15]]);
   for (const [maxPrice, priceCurrency, anointReserveEx, expected] of [[25, 'exalted', 15, 25], [1, 'divine', 0, 0.85], [15, 'exalted', 0, null]]) {
-    const { client, queries } = uniqueMarket([[], [uniqueRow(1, {})]]);
+    const { client, queries } = uniqueMarket([[uniqueRow(1, {})]], true);
     const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]],
       anointmentPrices, anointReserveEx, maxPrice, priceCurrency, divineExaltedRate: 100 });
-    assert.equal(queries[0].filters.trade_filters.filters.price.max, maxPrice);
-    assert.equal(queries[1]?.filters.trade_filters.filters.price.max ?? null, expected);
+    assert.equal(queries.length, Number(expected !== null));
+    assert.equal(queries[0]?.filters.trade_filters.filters.price.max ?? null, expected);
     assert.equal(result.listings.length, Number(expected !== null));
   }
 });
 
-test('Rare and unique fallback reserve the recipe on both price bounds and retry the failed page', async () => {
+test('One-start unresolved anoint search reserves the cost on both bounds and retries only its failed page', async () => {
   for (const uniqueName of ['', 'Astramentis']) {
     const rows = [25, 39, 25].map((amount, i) => {
       const row = uniqueRow(i, { frameType: uniqueName ? 3 : 2, corrupted: i === 2 });
       row.listing.price.amount = amount;
       return row;
     });
-    const { client, queries } = uniqueMarket([[], rows]);
+    const { client, queries } = uniqueMarket([rows], true);
     const fetch = client._fetchJson;
     client._fetchJson = async (url, options) => {
       if (url.includes('/fetch/')) throw Object.assign(new Error('unavailable'), { status: 503 });
@@ -1091,30 +1103,31 @@ test('Rare and unique fallback reserve the recipe on both price bounds and retry
     const first = await client.searchUpgradeListing({ uniqueName, category: 'accessory.amulet', targetStats: [anoints[0]],
       maxPrice: 40, minPrice: 32, anointmentPrices: new Map([[names[0].toLowerCase(), 15]]) });
     assert.equal(first.incomplete, true);
-    assert.equal(first.queryId, 'query2');
+    assert.equal(first.queryId, 'query1');
     assert.deepEqual(first.extraListingIds, rows.map(row => row.id));
-    assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
-    assert.deepEqual(queries[1].filters.trade_filters.filters.price, { option: 'exalted', min: 17, max: 25 });
+    assert.equal(queries[0].filters.misc_filters.filters.corrupted.option, 'false');
+    assert.deepEqual(queries[0].filters.trade_filters.filters.price, { option: 'exalted', min: 17, max: 25 });
     client._fetchJson = fetch;
     const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
     assert.deepEqual(more.listings.map(row => row.id), [rows[0].id]);
     assert.deepEqual(more.omittedAnointments, [anoints[0]]);
-    assert.equal(queries.length, 2);
+    assert.equal(queries.length, 1);
   }
 });
 
-test('Strugglescream reserves only missing recipes on each page, including unequal prices', async () => {
+test('Strugglescream requires both anoints before and after explicit pagination', async () => {
   const rows = Array.from({ length: 13 }, (_, i) => {
-    const row = uniqueRow(i, { enchantMods: i % 3 === 0 ? [] : [anoints[i % 3 - 1]] });
+    const row = uniqueRow(i, { enchantMods: i % 3 === 0 ? anoints : anoints.slice(0, 1) });
     row.listing.price.amount = 25;
     return row;
   });
-  rows[0].listing.price.amount = 5;
-  const { client } = uniqueMarket([[], rows]);
+  const { client, queries, pagesFetched } = uniqueMarket([rows, new Error('no automatic fallback')]);
   const first = await client.searchUpgradeListing({ uniqueName: 'Strugglescream', targetStats: anoints,
     maxPrice: 40, anointmentPrices: new Map([[names[0].toLowerCase(), 15], [names[1].toLowerCase(), 20]]) });
+  assert.deepEqual(pagesFetched.map(ids => ids.length), [10]);
   const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
-  assert.deepEqual([...first.listings, ...more.listings].map(row => row.id), [0, 2, 5, 8, 11].map(i => rows[i].id));
+  assert.deepEqual([...first.listings, ...more.listings].map(row => row.id), [0, 3, 6, 9, 12].map(i => rows[i].id));
+  assert.equal(queries.length, 1);
 });
 
 test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t => {
@@ -1133,22 +1146,20 @@ test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t
   assert.equal(app.windows[0].isVisible(), false);
 });
 
-test('Strugglescream applies both finished bounds on every page and reserves incomplete quotes', async () => {
-  for (const count of [0, 1, 2]) {
-    const rows = Array.from({ length: 20 }, (_, i) => {
-      const row = uniqueRow(i, { enchantMods: i % 5 < 2 ? [anoints[1]] : [] });
-      row.listing.price.amount = [5, 25, 5, 20, 40][i % 5];
-      return row;
-    });
-    const { client, queries } = uniqueMarket([[], rows]);
-    const first = await client.searchUpgradeListing({ uniqueName: 'Strugglescream', targetStats: anoints,
-      minPrice: 32, maxPrice: 40, recipeReserve: 35,
-      anointmentPrices: new Map(names.slice(0, count).map((n, i) => [n.toLowerCase(), [15, 20][i]])) });
-    const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
-    assert.equal(queries[1].filters.trade_filters.filters.price.max, count === 2 ? 25 : 5);
-    const expected = count === 2 ? [1, 2] : [0, 2];
-    assert.deepEqual([...first.listings, ...more.listings].map(l => l.id), rows.filter((_, i) => expected.includes(i % 5)).map(l => l.id));
-  }
+test('Strugglescream applies exact finished-item price bounds on both user-requested pages', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => {
+    const row = uniqueRow(i, { enchantMods: i % 5 < 4 ? anoints : [anoints[1]] });
+    row.listing.price.amount = [30, 32, 36, 41, 35][i % 5];
+    return row;
+  });
+  const { client, queries } = uniqueMarket([rows]);
+  const first = await client.searchUpgradeListing({ uniqueName: 'Strugglescream', targetStats: anoints,
+    minPrice: 32, maxPrice: 40, recipeReserve: 35 });
+  const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
+  assert.deepEqual(queries[0].filters.trade_filters.filters.price, { option: 'exalted', min: 32, max: 40 });
+  assert.deepEqual([...first.listings, ...more.listings].map(row => row.id),
+    rows.filter((_, i) => i % 5 === 1 || i % 5 === 2).map(row => row.id));
+  assert.equal(queries.length, 1);
 });
 
 test('A missing anointment in the Trade catalog still requires a modifiable base and a warning', async () => {
@@ -1164,20 +1175,18 @@ test('A missing anointment in the Trade catalog still requires a modifiable base
   }
 });
 
-test('Rare partial matches still require a modifiable amulet and leave room for the recipe', async () => {
+test('Unresolved Rare anoint still requires a modifiable amulet and leaves room for the recipe', async () => {
   const rows = [25, 26, 20].map((amount, i) => {
     const row = uniqueRow(i, { frameType: 2, corrupted: i === 2 });
     row.listing.price.amount = amount;
     return row;
   });
-  const { client, queries } = uniqueMarket([[], [], [], rows]);
+  const { client, queries } = uniqueMarket([rows], true);
   const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
     targetStats: [anoints[0], '+# to maximum Life', '#% increased Rarity of Items found'] });
   assert.deepEqual(result.listings.map(l => l.id), [rows[0].id]);
-  assert.deepEqual(queries[1].stats.map(g => g.type), ['and', 'count']);
-  assert.equal(queries[1].filters.trade_filters.filters.price.max, 40);
-  const query = queries.at(-1);
-  assert.equal(query.stats[0].type, 'count');
+  assert.equal(queries.length, 1);
+  const query = queries[0];
   assert.equal(query.filters.misc_filters.filters.corrupted.option, 'false');
   assert.equal(query.filters.trade_filters.filters.price.max, 25);
   assert.deepEqual(result.omittedAnointments, [anoints[0]]);
@@ -1209,30 +1218,29 @@ test('Auto-Start finds the enabled Run command behind another disabled empty-arg
   assert.equal(app.readConfig().autoStartPending, false);
 });
 
-test('Rare finished searches relax one or more rolls after empty or repriced exact results', async () => {
+test('Empty or repriced Rare exact listings do not relax rolls on the same action', async () => {
   for (const stale of [false, true]) for (const count of [1, 2]) {
-    const [repriced, valid] = [55, 35].map((amount, i) => {
-      const row = uniqueRow(i, { frameType: 2, enchantMods: [anoints[0]] });
-      row.listing.price.amount = amount;
-      return row;
-    });
-    const { client, queries } = uniqueMarket([stale ? [repriced] : [], [valid]]);
+    const repriced = uniqueRow(0, { frameType: 2, enchantMods: [anoints[0]] });
+    repriced.listing.price.amount = 55;
+    const { client, queries, pagesFetched } = uniqueMarket([stale ? [repriced] : [], new Error('unexpected search')]);
     const rolls = ['+# to maximum Life', '#% increased Rarity of Items found'].slice(0, count);
     const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
       targetStats: [anoints[0], ...rolls] });
-    assert.deepEqual(result.listings.map(row => row.id), [valid.id]);
-    assert.equal(queries[1].stats[0].filters[0].id, enchant + '|64415');
-    assert.equal(queries[1].stats.length, count);
-    assert.equal(queries[1].filters.trade_filters.filters.price.max, 40);
+    assert.deepEqual(result.listings, []);
+    assert.equal(queries.length, 1);
+    assert.equal(pagesFetched.length, Number(stale));
+    assert.ok(queries[0].stats[0].filters.some(row => row.id === enchant + '|64415'));
+    assert.equal(queries[0].stats[0].filters.length, count + 1);
+    assert.equal(queries[0].filters.trade_filters.filters.price.max, 40);
     assert.deepEqual(result.omittedAnointments, []);
   }
 });
 
-test('A failed final roll search restores the exact anointed query and link together', async () => {
-  const { client, queries } = uniqueMarket([[], [], [], new Error('429')]);
+test('The no-results browser link retains the exact anointed search and cap', async () => {
+  const { client, queries } = uniqueMarket([[], new Error('unexpected search')]);
   const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
     targetStats: [anoints[0], '+# to maximum Life', '#% increased Rarity of Items found'] });
-  assert.equal(queries.length, 4);
+  assert.equal(queries.length, 1);
   assert.deepEqual(result.omittedAnointments, []);
   assert.equal(result.relaxed, false);
   const linked = JSON.parse(require('node:zlib').gunzipSync(Buffer.from(result.tradeUrl.split('/').at(-1), 'base64url')));
@@ -1253,29 +1261,25 @@ test('An unresolved enchant still needs a modifiable listing when another enchan
   }
 });
 
-test('Strugglescream credits existing enchants, imposes no invented floor and revalues subsequent pages', async () => {
+test('Strugglescream stays exact and revalues later-page bids using the latest verified conversion', async () => {
   const opts = { uniqueName: 'Strugglescream', targetStats: anoints, maxPrice: 40 };
-  const priced = (i, amount, enchantMods = []) => {
-    const row = uniqueRow(i, { enchantMods });
-    row.listing.price.amount = amount;
-    return row;
-  };
-  const partial = uniqueMarket([[], [priced(1, 20, [anoints[0]]), priced(2, 20)]]);
+  const partial = uniqueMarket([[], new Error('unexpected bare search')]);
   const first = await partial.client.searchUpgradeListing({ ...opts, recipeReserve: 20,
     anointmentPrices: new Map([[names[0].toLowerCase(), 30]]) });
-  assert.equal(partial.queries[1].filters.trade_filters.filters.price.max, 20);
-  assert.deepEqual(first.listings.map(l => l.id), ['listing001']);
-  const allowance = uniqueMarket([[], [priced(1, 5), priced(2, 15)]]);
-  const cheap = await allowance.client.searchUpgradeListing({ ...opts, maxPrice: 30, anointReserveEx: 20,
-    anointmentPrices: new Map(names.map(n => [n.toLowerCase(), 5])) });
-  assert.deepEqual(cheap.listings.map(l => l.amount), [5, 15]);
-  const rows = Array.from({ length: 12 }, (_, i) => priced(i, i === 11 ? 140 : 200));
-  const rates = uniqueMarket([[], rows]);
-  const page = await rates.client.searchUpgradeListing({ ...opts, priceCurrency: 'divine', maxPrice: 3, divineExaltedRate: 100,
-    anointmentPrices: new Map(names.map(n => [n.toLowerCase(), 50])) });
+  assert.equal(partial.queries.length, 1);
+  assert.equal(partial.queries[0].filters.trade_filters.filters.price.max, 40);
+  assert.deepEqual(first.listings, []);
+  const rows = Array.from({ length: 12 }, (_, i) => {
+    const row = uniqueRow(i, { enchantMods: anoints });
+    row.listing.price.amount = i === 11 ? 140 : 260;
+    return row;
+  });
+  const rates = uniqueMarket([rows]);
+  const page = await rates.client.searchUpgradeListing({ ...opts, priceCurrency: 'divine', maxPrice: 3, divineExaltedRate: 100 });
   assert.equal(page.listings.length, 10);
   const more = await rates.client.fetchMoreUpgradeListings({ ...page, ids: page.extraListingIds, divineExaltedRate: 80 });
   assert.deepEqual(more.listings.map(l => l.amount), [140]);
+  assert.equal(rates.queries.length, 1);
 });
 
 test('Opening a second listing tolerates loading titles but leaving Trade ends the handoff', async t => {

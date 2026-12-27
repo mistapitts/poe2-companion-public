@@ -664,7 +664,7 @@ const listing = (id, mods) => ({
   item: { frameType: 2, rarity: 'Rare', identified: true, name: 'Fixture Loop', typeLine: 'Sapphire Ring', baseType: 'Sapphire Ring', ilvl: 80, explicitMods: mods },
 });
 
-test('RC16 a Shopper card says so when its listings do not have the requested modifiers', async (t) => {
+test('RC16 a Shopper card stays strict 1+1 when exact modifiers have zero matches (no hidden 2nd search)', async (t) => {
   const { net, call } = await startHub(t, WITH_AI);
   const answer = net.trade;
   net.trade = (url, init) => {
@@ -673,13 +673,16 @@ test('RC16 a Shopper card says so when its listings do not have the requested mo
     const [{ type, filters }] = JSON.parse(init.body).query.stats;
     return json(type === 'and' && filters.length ? { id: 'q1', total: 0, result: [] } : { id: 'q2', total: 1, result: ['ring00001'] });
   };
-  for (const [targetStats, note] of [
-    [['+60 to maximum Life'], /only filtered by category and price/], [['+60 to maximum Life', '+30% to Fire Resistance', '+30% to Cold Resistance'], /only some of them/],
+  for (const targetStats of [
+    ['+60 to maximum Life'], ['+60 to maximum Life', '+30% to Fire Resistance', '+30% to Cold Resistance'],
   ]) {
+    net.log.length = 0;
     net.ai = aiJson(planWith([rare('Ring 1', { targetStats })]));
     const [item] = (await call('/api/build/advise', { build: BUILD, budget: '50 ex' })).body.plan.shoppingOptions.A.items;
-    assert.equal(item.liveListings.length, 1);
-    assert.match(item.tradeSearchNote, note);
+    assert.equal(net.searches().length, 1, 'strict 1+1 Shopper policy never fires a hidden 2nd search');
+    assert.equal(item.liveListings.length, 0);
+    assert.equal(item.tradeSearchStatus, 'zero_matches');
+    assert.match(item.tradeSearchNote, /No exact live listings matched/);
   }
 });
 
@@ -1191,7 +1194,7 @@ test('Agent null limits retain suggested Life rolls', async t => {
   }
 });
 
-test('Shopper checks stale notable listings and only relaxes replaceable anointments', async t => {
+test('Shopper checks stale notable listings strictly within 1 search + 1 fetch (no hidden 2nd search)', async t => {
   const { net, call } = await startHub(t, WITH_AI);
   const text = 'Allocates Shattering Daze';
   const result = ['explicit', 'enchant'].map(id => ({ id, entries: [{ id: id + '.stat_2954116742|64415', text }] }));
@@ -1203,18 +1206,14 @@ test('Shopper checks stale notable listings and only relaxes replaceable anointm
         listing: { price: { amount: 15, currency: 'exalted' }, fee: 1 } }] });
     net.ai = aiJson(planWith([{ kind: 'Unique', uniqueName, slot: jewel ? 'Jewel' : 'Amulet', estimatedCost: '20 ex', targetStats: [text] }]));
     const [item] = (await instantPlan(call, { budget: '50 ex' })).shoppingOptions.A.items;
-    assert.equal(net.searches().length, jewel ? 1 : 2);
-    assert.equal(item.liveListings.length, jewel ? 0 : 1);
-    assert.equal(item.relaxedSearch, !jewel);
+    assert.equal(net.searches().length, 1, 'strict 1+1 Shopper never sends an automatic 2nd search');
+    assert.equal(item.liveListings.length, 0);
+    assert.equal(item.relaxedSearch, false);
     assert.match(item.tradeSearchNote, /Shattering Daze/);
-    if (!jewel) {
-      assert.match(item.tradeSearchNote, /anointment/);
-      assert.deepEqual(net.searches()[1].body.query.stats[0].filters, []);
-    }
   }
 });
 
-test('A transient later page limit preserves the exact Shopper card and the next upgrade', async t => {
+test('A stale first page preserves remaining IDs for explicit Next Listings without auto-fetching page 2', async t => {
   const { net, call } = await startHub(t, WITH_AI);
   const text = 'Allocates Shattering Daze';
   const ids = Array.from({ length: 11 }, (_, i) => 'listing00' + i);
@@ -1222,7 +1221,8 @@ test('A transient later page limit preserves the exact Shopper card and the next
     if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
     if (url.includes('/search/')) return JSON.parse(init.body).query.name === 'Astramentis'
       ? json({ id: 'amulet', total: 11, result: ids }) : json({ id: 'boots', total: 1, result: ['boots0001'] });
-    if (url.includes('/fetch/' + ids[10])) throw Object.assign(new Error('rate limit'), { status: 429 });
+    if (url.includes('/fetch/' + ids[10])) return json({ result: [{ id: ids[10], item: { name: 'Astramentis', frameType: 3, enchantMods: [text] },
+      listing: { price: { amount: 12, currency: 'exalted' }, fee: 1 } }] });
     if (url.includes('/fetch/boots')) return json({ result: [{ id: 'boots0001', item: { frameType: 3, name: 'Wanderlust' },
       listing: { price: { amount: 4, currency: 'exalted' }, fee: 1 } }] });
     return json({ result: [] });
@@ -1233,20 +1233,14 @@ test('A transient later page limit preserves the exact Shopper card and the next
   ]));
   const [amulet, boots] = (await instantPlan(call, { budget: '50 ex' })).shoppingOptions.A.items;
   assert.equal(amulet.tradeSearchStatus, 'partial');
-  assert.match(amulet.tradeSearchNote, /11 matches.*Retry/);
+  assert.match(amulet.tradeSearchNote, /11 matches.*Next Listings/);
   assert.ok(amulet.continuationToken);
   assert.deepEqual(amulet.extraListingIds, [ids[10]]);
   assert.equal(boots.liveListings[0].id, 'boots0001');
-  net.trade = url => {
-    if (url.includes('/search/')) return json({ id: 'anointable', result: ['alternative1'], total: 1 });
-    if (url.includes('/fetch/alternative1')) return json({ result: [{ id: 'alternative1', item: { name: 'Astramentis', frameType: 3 },
-      listing: { price: { amount: 12, currency: 'exalted' } } }] });
-    return json({ result: [] });
-  };
+  const searchesBefore = net.searches().length;
   const { body } = await call('/api/trade/fetch-more', { queryId: amulet.liveQueryId, ids: amulet.extraListingIds, continuationToken: amulet.continuationToken });
-  assert.equal(body.queryId, 'anointable');
-  assert.deepEqual(body.omittedAnointments, [text]);
-  assert.equal(body.listings[0].id, 'alternative1');
+  assert.equal(net.searches().length, searchesBefore, 'fetch-more stays strictly on the original query');
+  assert.equal(body.listings[0].id, ids[10]);
 });
 
 test('Must Keep scopes commands, lists and exceptions to the intended gear on both Shopper paths', async t => {
@@ -1351,18 +1345,15 @@ test('Keeping a weapon does not lock empty or non-weapon off hands', async t => 
   }
 });
 
-test('An exact first-page failure retries every ID before reserving the Lab recipe on fallback', async t => {
+test('An exact first-page failure retries remaining IDs strictly on the original query without hidden 2nd searches', async t => {
   const { net, call } = await startHub(t, WITH_AI);
   const text = 'Allocates Shattering Daze';
   const ids = Array.from({ length: 11 }, (_, i) => 'listing00' + i);
   let failed = false;
   net.trade = (url, init) => {
     if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
-    if (url.includes('/search/')) return JSON.parse(init.body).query.stats[0].filters.length
-      ? json({ id: 'exact', total: ids.length, result: ids }) : json({ id: 'relaxed', total: 2, result: ['cheap0001', 'costly001'] });
+    if (url.includes('/search/')) return json({ id: 'exact', total: ids.length, result: ids });
     if (!failed) { failed = true; throw new Error('transient fetch failure'); }
-    if (url.includes('cheap0001')) return json({ result: [25, 40].map(amount => ({ id: 'listing' + amount, item: { name: 'Astramentis', frameType: 3 },
-      listing: { price: { amount, currency: 'exalted' } } })) });
     return json({ result: [] });
   };
   net.ai = aiJson(planWith([{ kind: 'Unique', uniqueName: 'Astramentis', slot: 'Amulet', estimatedCost: '40 ex', targetStats: [text] }]));
@@ -1372,9 +1363,9 @@ test('An exact first-page failure retries every ID before reserving the Lab reci
   const more = async ids => (await call('/api/trade/fetch-more', { queryId: item.liveQueryId, ids, continuationToken: item.continuationToken })).body;
   await more(ids.slice(0, 10));
   assert.equal(net.searches().length, 1);
-  const fallback = await more(ids.slice(10));
-  assert.deepEqual(net.searches().map(s => s.body.query.filters.trade_filters.filters.price.max), [40, 25]);
-  assert.deepEqual(fallback.listings.map(row => row.amount), [25]);
+  const last = await more(ids.slice(10));
+  assert.equal(net.searches().length, 1, 'fetch-more never fires a hidden fallback search');
+  assert.deepEqual(last.listings, []);
 });
 
 test('Must Keep resolves permissions and exceptions across lists, conditions, names and hand qualifiers', async t => {

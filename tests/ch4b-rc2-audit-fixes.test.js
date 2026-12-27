@@ -1,0 +1,367 @@
+'use strict';
+
+const isolated = require('./helpers/isolated-env');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createLocalHubServer } = require('../hub/server');
+const { Poe2TradeClient, isAllowedOfficialTradeUrl } = require('../hub/trade');
+const { CurrencyRatesClient } = require('../hub/currency');
+const { parsePoe2Item } = require('../hub/item-parser');
+const pricer = require('../hub/rare-auto-pricer');
+const { aggregate, deliriumEmotionId } = require('../hub/ggg-exchange-history');
+
+const MOCK_LEAGUE = 'Fixture League';
+const TRADE = 'https://www.pathofexile.com/api/trade2';
+const NOW = 1_800_000_000_000;
+const RING = 'Item Class: Rings\nRarity: Rare\nFixture Loop\nSapphire Ring\n--------\nItem Level: 82\n--------\n+80 to maximum Life\n+40% to Fire Resistance';
+const BUILD = {
+  characterName: 'Fixture', level: 85, className: 'Witch', mainSkillName: 'Spark',
+  stats: { life: 1900, energyShield: 100, fireRes: 70, coldRes: 70, lightningRes: 70 },
+  skills: [{ activeSkill: { name: 'Spark' }, enabled: true, supports: [] }],
+  equipped: { Boots: { name: 'Old Boots', rarity: 'RARE', baseType: 'Trimmed Greaves', mods: [] } },
+};
+const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+const reply = body => Response.json(body);
+const folder = () => fs.mkdtempSync(path.join(isolated.root, 'ch4b-rc2-'));
+function tradeClient() {
+  const trade = new Poe2TradeClient(folder());
+  trade.statsIndex = new Map();
+  return trade;
+}
+function deferred() {
+  let settle;
+  return { promise: new Promise(resolve => { settle = resolve; }), set: value => settle(value) };
+}
+async function hubFixture(t, fake, hubOptions = {}) {
+  const transport = globalThis.fetch;
+  const unexpected = [];
+  const outbound = async (url, options) => {
+    const result = await fake?.(String(url), options || {});
+    if (result) return result;
+    unexpected.push(String(url));
+    throw new Error('Unmocked fixture request');
+  };
+  t.mock.method(globalThis, 'fetch', outbound);
+  const { server } = createLocalHubServer({ watchAnswers: false, dataDir: folder(),
+    localAuthToken: 'synthetic-local-token', isLegalAccepted: () => true, fetchImpl: outbound, ...hubOptions });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const call = async (route, body, method = body === undefined ? 'GET' : 'POST') => {
+    const response = await transport('http://127.0.0.1:' + server.address().port + route, {
+      method, headers: { 'content-type': 'application/json', 'x-poe2-local-token': 'synthetic-local-token' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  return { call, unexpected };
+}
+const draftListing = (id, item = {}, amount = 20) => ({
+  id, item: { frameType: 2, rarity: 'Rare', itemClass: 'Rings', name: 'Fixture Ring',
+    typeLine: 'Sapphire Ring', identified: true, ilvl: 82,
+    explicitMods: ['+80 to maximum Life', '+40% to Fire Resistance'], ...item },
+  listing: { indexed: new Date(NOW).toISOString(), price: { type: '~b/o', amount, currency: 'exalted' },
+    account: { name: 'fixture-' + id } },
+});
+const verified = { rates: [], exaltedConversionVerified: true, divineExaltedRate: 100 };
+
+test('browser-only Trade dominates request false and leaves item, leagues, price, agent and Shopper routes network-free', async t => {
+  const { call, unexpected } = await hubFixture(t, url => {
+    if (new URL(url).hostname !== 'openrouter.ai') return null;
+    return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      summary: 'Fixture', recommendedOption: 'A',
+      shoppingOptions: { A: { title: 'Ring', items: [{ slot: 'Ring 1', kind: 'Rare Blueprint',
+        title: 'Sapphire Ring', baseType: 'Sapphire Ring', tradeCategory: 'accessory.ring' }] } },
+    }) } }] });
+  });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'openrouter',
+    apiKey: 'synthetic-provider', goalTriageMode: 'api', poe2League: MOCK_LEAGUE, tradeBrowserOnlyMode: true })).status, 200);
+  const item = parsePoe2Item(RING);
+  const parsed = await call('/api/item/parse', { itemText: RING });
+  assert.equal(parsed.body.browserOnly, true);
+  assert.equal(parsed.body.item.baseType, item.baseType);
+  const leagues = await call('/api/trade/leagues');
+  assert.equal(leagues.body.browserOnly, true);
+  assert.ok(leagues.body.leagues.some(row => row.id === MOCK_LEAGUE));
+  for (const route of ['/api/trade/search', '/api/agent/trade/search', '/api/trade/auto-price',
+    '/api/trade/auto-price/wider', '/api/trade/auto-price/anoint']) {
+    const out = await call(route, { item, itemText: RING, league: MOCK_LEAGUE, options: { tradeBrowserOnlyMode: false } });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const result = out.body.autoPrice || out.body.anointCheck || out.body;
+    assert.equal(result.browserOnly, true, route);
+    assert.ok(isAllowedOfficialTradeUrl(result.tradeUrl ?? result.queryMeta?.tradeUrl), route + ': missing official Trade link');
+  }
+  const more = await call('/api/trade/fetch-more', { queryId: 'fixture', ids: ['listing000'] });
+  assert.equal(more.body.browserOnly, true);
+  assert.deepEqual(more.body.listings, []);
+  const shopper = await call('/api/build/advise', { budget: '40 ex', build: BUILD, league: MOCK_LEAGUE });
+  assert.equal(shopper.status, 200, JSON.stringify(shopper.body));
+  const card = shopper.body.plan.shoppingOptions.A.items[0];
+  assert.equal(card.tradeSearchStatus, 'link_only');
+  assert.ok(isAllowedOfficialTradeUrl(card.tradeUrl));
+  assert.deepEqual(card.liveListings, []);
+  assert.deepEqual(unexpected, []);
+});
+
+test('a queued Trade call rechecks a concurrent 429 cooldown after token wait', async t => {
+  const trade = tradeClient();
+  const waiting = deferred();
+  const release = deferred();
+  t.mock.method(Date, 'now', () => NOW);
+  t.mock.method(trade, '_consumeBurstToken', async (kind) => {
+    if (kind === 'fetch') { waiting.set(); await release.promise; }
+  });
+  const dispatched = t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(url, /search/);
+    return new Response(null, { status: 429, headers: { 'retry-after': '5' } });
+  });
+  const queued = trade._fetchJson(TRADE + '/fetch/listing001');
+  try {
+    await waiting.promise;
+    await assert.rejects(trade._fetchJson(TRADE + '/search/poe2/Fixture'), err => err.status === 429);
+  } finally {
+    release.set();
+  }
+  await assert.rejects(queued, err => err.status === 429 && err.retryAfterMs === 5000);
+  assert.equal(dispatched.mock.callCount(), 1);
+});
+
+test('published policy 6:60 at count 3 admits only one unfinished search at 2/3 headroom', async t => {
+  const trade = tradeClient();
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  const headers = new Headers({ 'X-Rate-Limit-Policy': 'trade-search-request-limit',
+    'X-Rate-Limit-IP': '6:60:60', 'X-Rate-Limit-IP-State': '3:60:0' });
+  trade._updateRateLimitsFromHeaders(headers, 'search');
+  now += 15_000; // Advance past the accepted policy pacing wait, within its 60-second window.
+  const started = deferred();
+  const release = deferred();
+  const dispatched = t.mock.method(globalThis, 'fetch', async () => { started.set(); return release.promise; });
+  const first = trade._fetchJson(TRADE + '/search/poe2/Fixture');
+  try {
+    await started.promise;
+    await assert.rejects(trade._fetchJson(TRADE + '/search/poe2/Fixture'), err => err.status === 429);
+    assert.equal(dispatched.mock.callCount(), 1);
+  } finally {
+    release.set(reply({ result: [] }));
+    await first;
+  }
+  assert.equal(trade.inFlightByKind.size, 0);
+  await assert.rejects(trade._fetchJson(TRADE + '/search/poe2/Fixture'), err => err.status === 429);
+});
+
+test('Shopper makes one exact search and fetches ten IDs; the unfit page waits for explicit continuation', async () => {
+  const trade = tradeClient();
+  const ids = Array.from({ length: 12 }, (_, i) => 'listing' + String(i).padStart(3, '0'));
+  const calls = [];
+  trade._fetchJson = async url => {
+    calls.push(url);
+    if (url.includes('/search/')) return { id: 'fixture12', total: 12, result: ids };
+    const selected = url.split('/fetch/')[1].split('?')[0].split(',');
+    assert.ok(selected.length <= 10);
+    return { result: selected.map(id => draftListing(id, {}, ids.indexOf(id) < 10 ? 100 : 10)) };
+  };
+  const page = await trade.searchUpgradeListing({ league: MOCK_LEAGUE, category: 'accessory.ring', maxPrice: 25 });
+  assert.deepEqual([page.listings.length, calls.length], [0, 2]);
+  assert.deepEqual(page.extraListingIds, ids.slice(10));
+  assert.ok(page.continuationToken);
+  const next = await trade.fetchMoreUpgradeListings({ ...page, ids: page.extraListingIds });
+  assert.deepEqual(next.listings.map(row => row.id), ids.slice(10));
+  assert.equal(calls.filter(url => url.includes('/search/')).length, 1);
+  assert.equal(calls.length, 3);
+});
+
+test('a rejected old fracture cannot cap freshly verified prices', () => {
+  const make = (stat, explicit) => {
+    const item = parsePoe2Item(RING);
+    item.fractured = true;
+    const mod = item.mods[explicit];
+    mod.fractured = true;
+    mod.tradeStatId = stat;
+    item.fracturedMods = [mod.text];
+    return item;
+  };
+  const target = make('explicit.stat_1', 0);
+  const wrong = make('explicit.stat_2', 1);
+  const rows = Array.from({ length: 7 }, (_, index) => ({
+    id: 'qualified' + index, accountName: 'side' + index, isInstantBuyout: true, amount: 100 + index,
+    currency: 'exalted', item: target, indexed: new Date(NOW - 3600_000).toISOString(),
+  }));
+  const quote = listings => pricer.debiasAndPriceComparables(target, listings, { currencyRates: verified, nowMs: NOW,
+    queryMeta: { totalFound: 80, windowIds: rows.map(row => row.id) } });
+  const baseline = quote(rows);
+  assert.ok(baseline.band.fairMarketEx >= 100);
+  const out = quote([...rows, { ...rows[0], id: 'rejected-old', accountName: 'old-fixture', amount: 5,
+    item: wrong, indexed: new Date(NOW - 96 * 3600_000).toISOString() }]);
+  assert.equal(out.band.fairMarketEx, baseline.band.fairMarketEx);
+  assert.ok(!out.comparables.some(row => row.id === 'rejected-old'));
+});
+
+test('the bundled 13 emotions merge canonical and historical aliases before recipe pricing', async () => {
+  const data = require('../hub/pricer-data/anoint-recipes.json');
+  const entries = Object.values(data.notables);
+  const names = [...new Set(entries.flatMap(entry => entry.recipe))];
+  assert.equal(entries.length, 954);
+  assert.equal(names.length, 13);
+  const markets = names.flatMap(name => {
+    const canonical = deliriumEmotionId(name);
+    assert.ok(canonical, name);
+    const distilled = canonical.replace(/^(?:(?:diluted|potent|concentrated)-)?liquid-/, 'distilled-');
+    return [{ league: MOCK_LEAGUE, volume_traded: { [canonical]: 1, exalted: 2 } },
+      { league: MOCK_LEAGUE, volume_traded: { [distilled]: 3, exalted: 10 } }];
+  });
+  const snapshot = aggregate(markets, MOCK_LEAGUE);
+  const emotions = snapshot.rates.filter(rate => rate.category === 'Delirium');
+  assert.equal(emotions.length, 13);
+  assert.ok(emotions.every(row => row.exaltedValue === 3));
+  const currency = new CurrencyRatesClient(folder(), { now: () => NOW, fetchImpl: async url => {
+    assert.match(String(url), /^https:\/\/web\.poecdn\.com\/api\/currency-exchange\/poe2\/\d+$/);
+    return reply({ markets });
+  } });
+  const rates = await currency.getCategory(MOCK_LEAGUE, 'Delirium', { requireConversionEvidence: true });
+  assert.equal(rates.rates.length, 13);
+  assert.equal(rates.exaltedConversionVerified, true);
+  for (const entry of entries) {
+    const detail = pricer.resolveAnointRecipeCost(entry.name, rates);
+    assert.equal(detail?.costEx, 3 * entry.recipe.length, entry.name);
+  }
+  const missing = emotions[0];
+  const affected = entries.find(entry => entry.recipe.some(name => deliriumEmotionId(name) === missing.id));
+  assert.equal(pricer.resolveAnointRecipeCost(affected.name, { ...rates, rates: emotions.filter(row => row !== missing) }).costEx, null);
+});
+
+test('twice-corrupted reconstruction and wider fractured pool keep all other state checks', () => {
+  const trade = tradeClient();
+  const twice = parsePoe2Item(RING + '\n--------\nTwice Corrupted');
+  const plain = parsePoe2Item(RING);
+  const options = { league: MOCK_LEAGUE, payload: { query: { type: 'Sapphire Ring' } } };
+  const row = draftListing('twice0000', { twiceCorrupted: true });
+  assert.equal(trade._mapAutoPriceComparable(row, twice, options)?.item.twiceCorrupted, true);
+  assert.equal(trade._mapAutoPriceComparable(row, plain, options), null);
+  const fractured = draftListing('wider0000', { fractured: true, fracturedMods: ['+80 to maximum Life'] });
+  assert.equal(trade._mapAutoPriceComparable(fractured, plain, options), null);
+  assert.equal(trade._mapAutoPriceComparable(fractured, plain, { ...options, allowFracturedPool: true })?.item.fractured, true);
+  assert.equal(trade._mapAutoPriceComparable({ ...fractured, item: { ...fractured.item, corrupted: true } },
+    plain, { ...options, allowFracturedPool: true }), null);
+});
+
+test('foil price cache differs, and conflicting thin market bounds keep only the upper bound', () => {
+  const item = parsePoe2Item(RING);
+  assert.notEqual(pricer.autoPriceSignature({ ...item, isFoil: false }, MOCK_LEAGUE),
+    pricer.autoPriceSignature({ ...item, isFoil: true }, MOCK_LEAGUE));
+  const weak = parsePoe2Item(RING.replace('+80', '+12').replace('+40%', '+5%'));
+  const strong = parsePoe2Item(RING.replace('+80', '+115').replace('+40%', '+46%'));
+  const comparable = (id, value, cmp) => ({ id, item: cmp, amount: value, isInstantBuyout: true, currency: 'exalted',
+    indexed: new Date(NOW).toISOString(), accountName: id });
+  const out = pricer.debiasAndPriceComparables(item,
+    [comparable('weak', 100, weak), comparable('strong', 10, strong)], { currencyRates: verified, nowMs: NOW });
+  assert.equal(out.bounds.atLeastEx, null);
+  assert.equal(out.bounds.atMostEx, 10);
+});
+
+test('configured Unique fixture preserves numeric measured stats and item for ceiling calculations', async () => {
+  const item = parsePoe2Item(RING);
+  const currency = new CurrencyRatesClient(folder(), { fetchImpl: () => { throw new Error('not allowed'); },
+    configuredPriceFeed: async () => ({ pricePrimaryCurrency: 'exalted', exaltedConversionVerified: true,
+      rates: [{ name: 'Fixture Unique', baseType: 'Sapphire Ring', primaryValue: 30, listingCount: 25,
+        stats: { life: 80 }, item: { ...item, accountName: 'private fixture value' } }] }) });
+  await currency.getCategory(MOCK_LEAGUE, 'UniqueAccessories');
+  const index = currency.getUniqueCeilingIndex(MOCK_LEAGUE);
+  const entry = Array.isArray(index) ? index[0] : Array.from(index.values())[0];
+  assert.deepEqual(entry.stats, { life: 80 });
+  assert.equal(entry.item.baseType, item.baseType);
+  assert.equal(entry.item.accountName, undefined);
+});
+
+test('cultivated preview mutation remains visible without marking the item sanctified', () => {
+  const { buildListingPreviewItem } = require('../hub/preview-highlight');
+  const preview = buildListingPreviewItem(draftListing('preview00', { mutatedMods: ['+30 to maximum Mana'] }).item);
+  assert.equal(preview.cultivated, true);
+  assert.equal(preview.sanctified, false);
+  assert.ok(preview.explicitMods.some(mod => mod.text.includes('maximum Mana')));
+});
+
+test('unconfigured Council leaves solo BYOK provider in charge; selected local Coach continues only at the same saved loopback', async t => {
+  const seen = [];
+  const { call, unexpected } = await hubFixture(t, (url, options) => {
+    const hostname = new URL(url).hostname;
+    if (!['api.anthropic.com', '127.0.0.1'].includes(hostname)) return null;
+    seen.push({ url, headers: new Headers(options.headers || {}), redirect: options.redirect });
+    if (hostname === 'api.anthropic.com') return reply({ stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify({ answer: 'Complete original advice.', simRequests: [] }) }] });
+    return reply({ usage: { prompt_tokens: 10, completion_tokens: 10 }, choices: [{ message: { content: seen.length === 2 ? 'A full sentence. An incomplete'
+      : 'A completed follow-up sentence.' }, finish_reason: seen.length === 2 ? 'length' : 'stop' }] });
+  });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'anthropic',
+    apiKeys: { anthropic: 'synthetic-provider' }, ollamaBaseUrl: 'http://127.0.0.1:17777/v1' })).status, 200);
+  const first = await call('/api/build/chat', { build: BUILD, question: 'Improve defenses?', useCouncil: false });
+  assert.equal(first.body.ok, true, JSON.stringify(first.body));
+  assert.match(seen[0].url, /^https:\/\/api\.anthropic\.com\//);
+  const local = await call('/api/build/chat', { build: BUILD, question: 'Improve life?', useCouncil: false,
+    councilArbiterSlotIndex: 0, councilSlotCount: 2, allowLengthContinuation: true, councilSlots: [
+      { provider: 'ollama', model: 'fixture-local', effort: 'medium' }, { provider: 'anthropic', model: '' },
+    ] });
+  assert.equal(local.body.ok, true, JSON.stringify(local.body));
+  assert.equal(seen.length, 3);
+  for (const request of seen.slice(1)) {
+    assert.match(request.url, /^http:\/\/127\.0\.0\.1:17777\/v1\//);
+    assert.doesNotMatch(request.headers.get('authorization') || '', /synthetic-provider/);
+    assert.equal(request.redirect, 'error');
+  }
+  assert.deepEqual(unexpected, []);
+  assert.match(source('overlay/renderer/build-advisor.js'), /modelCouncil\?\.configured === true \|\| arbSelectEl\.dataset\?\.inlineEdited === '1'/);
+});
+
+test('default sale log permits an unsold outcome beyond 72 hours', async t => {
+  let clock = NOW;
+  t.mock.method(Date, 'now', () => clock);
+  const { call, unexpected } = await hubFixture(t);
+  const saved = await call('/api/price/sale-log', { likelyPriceEx: 30, listedPriceEx: 30, baseType: 'Fixture' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.ok(Date.parse(saved.body.entry.expiresAt) - clock >= 96 * 3600_000);
+  clock += 73 * 3600_000;
+  const graded = await call('/api/price/sale-log/' + saved.body.entry.id, { status: 'unsold' }, 'PATCH');
+  assert.equal(graded.body.entry?.verdict, 'too_high');
+  assert.deepEqual(unexpected, []);
+});
+
+test('normal pricing requests configured Soul Core quotes and forwards them with verified prices', async t => {
+  const categories = [];
+  const soulCore = { id: 'fixture-core', name: 'Fixture Soul Core', exaltedValue: 14 };
+  const currencyClient = {
+    configuredPriceFeed: async () => null,
+    getCategory: async (_league, category) => {
+      categories.push(category);
+      return { ...verified, rates: category === 'SoulCores' ? [soulCore] : [] };
+    },
+    getUniqueCeilingIndex: () => [],
+  };
+  let priced;
+  const tradeClient = { autoPriceItem: async (_item, options) => {
+    priced = options.currencyRates;
+    return { available: false };
+  }, getAutoPriceRateLimit: () => ({}) };
+  const { call, unexpected } = await hubFixture(t, null, { currencyClient, tradeClient });
+  const out = await call('/api/trade/auto-price', { item: parsePoe2Item(RING), league: MOCK_LEAGUE });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.ok(categories.includes('SoulCores'));
+  assert.ok(priced.rates.includes(soulCore));
+  assert.deepEqual(unexpected, []);
+});
+
+test('Shopper badge and grouping use the factual comparison and ignore historical score values', () => {
+  const code = source('overlay/renderer/build-advisor.js');
+  const start = code.indexOf('    function renderPriceFixRiskBadge');
+  const end = code.indexOf('\n    function ', code.indexOf('return { filtered, primaryEntries, moreEntries };', start));
+  assert.ok(start >= 0 && end > start);
+  const context = { esc: String };
+  require('node:vm').runInNewContext(code.slice(start, end) +
+    '\nthis.badge = renderPriceFixRiskBadge; this.partition = partitionItemListings;', context);
+  const old = { isInstantBuyout: false, priceFixRisk: { score: 98 } };
+  const factual = { isInstantBuyout: false, priceFixRisk: { belowInstantBuyout: true } };
+  assert.equal(context.badge(old), '');
+  assert.match(context.badge(factual), /Below 40% of Instant Buyout/);
+  const { primaryEntries } = context.partition([old, factual]);
+  assert.deepEqual(Array.from(primaryEntries, row => row.collapsedPriceFix), [false, true]);
+});

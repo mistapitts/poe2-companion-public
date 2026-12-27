@@ -23,7 +23,7 @@ const {
   evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
 } = require('./item-parser');
-const { Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory } = require('./trade');
+const { Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory, buildZeroApiTradeUrl } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
 const {
   resolvePobInputToXml,
@@ -597,7 +597,9 @@ function createLocalHubServer({
   const cacheDir = path.join(dataDir, 'cache');
 
   const kb = new KnowledgeBase(kbDir, personalNotesPath);
-  const trade = tradeClient || new Poe2TradeClient(cacheDir);
+  const trade = tradeClient || new Poe2TradeClient(cacheDir, {
+    isBrowserOnly: () => configStore.load().tradeBrowserOnlyMode === true,
+  });
   const currency = currencyClient || new CurrencyRatesClient(cacheDir, { fetchImpl });
   const bundledCampaignZonesPath = path.join(kbDir, 'campaign_zones.json');
 
@@ -1117,17 +1119,18 @@ function createLocalHubServer({
         ...(parsedItem.gemLevel ? { minGemLevel: parsedItem.gemLevel } : {}),
         ...(req.body?.options && typeof req.body.options === 'object' ? req.body.options : {}),
       };
-      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      const browserOnly = cfg.tradeBrowserOnlyMode === true || options.tradeBrowserOnlyMode === true;
+      const currencyRatesMap = browserOnly ? null : await loadVerifiedRates(league, 2500);
       signal.throwIfAborted();
       const needsNamedStats = Array.isArray(req.body?.selectedMods) && req.body.selectedMods.some(mod =>
         /^Allocates\s+/i.test(cleanAllocationText(typeof mod === 'string' ? mod : mod?.text || mod?.template)));
-      if (!parsedItem.mods.every((mod) => mod.tradeStatId) || (needsNamedStats && !trade.statsIndex)) {
+      if (!browserOnly && (!parsedItem.mods.every((mod) => mod.tradeStatId) || (needsNamedStats && !trade.statsIndex))) {
         parsedItem = await withinTime(() => trade.matchItemMods(parsedItem, { signal }), 8000) || parsedItem;
         signal.throwIfAborted();
       }
       const { filters, unfiltered } = pickAgentTradeFilters(parsedItem, req.body?.selectedMods);
       const result = await trade.search({
-        league, parsedItem, selectedMods: filters, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'), signal,
+        league, parsedItem, selectedMods: filters, options: { ...options, tradeBrowserOnlyMode: browserOnly }, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'), signal,
       });
       const warning = [
         result?.warning,
@@ -1391,6 +1394,13 @@ function createLocalHubServer({
       }
       const cfg = configStore.load();
       const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
+      if (cfg.tradeBrowserOnlyMode === true) {
+        const { isAutoPriceEligible } = require('./rare-auto-pricer');
+        return res.json({ ok: true, browserOnly: true, item: parsed,
+          waystoneDanger: evaluateWaystoneDanger(parsed, avoidMods),
+          craftEval: evaluateItemCraftAndValue(parsed), ninjaMatch: null,
+          autoPriceEligible: isAutoPriceEligible(parsed) });
+      }
       // The modifiers that matter for danger are in the item's own text, so slow web services may not hold them back.
       const deadline = Date.now() + ITEM_DATA_WAIT_MS;
       const ninjaNameOf = (item) => (item.name && item.rarity === 'Unique' ? item.name : (item.baseType || item.name));
@@ -1479,6 +1489,13 @@ function createLocalHubServer({
   app.get('/api/trade/leagues', async (_req, res) => {
     const signal = abortOnDisconnect(res);
     try {
+      const cfg = configStore.load();
+      if (cfg.tradeBrowserOnlyMode === true) {
+        const preferred = cfg.poe2League || 'Conquerors of Wraeclast';
+        const leagues = typeof trade.getCachedLeagues === 'function' ? trade.getCachedLeagues(preferred)
+          : [...new Set([preferred, 'Standard', 'Hardcore'])].map(id => ({ id, text: id }));
+        return res.json({ leagues, browserOnly: true });
+      }
       res.json({ leagues: await trade.getLeagues({ signal }) });
     } catch (err) {
       if (!signal.aborted) sendError(res, err, 'Could not load the league list.');
@@ -1541,7 +1558,7 @@ function createLocalHubServer({
       if (!parsedItem) {
         return res.status(400).json({ error: 'Parsed item payload is required.' });
       }
-      const browserOnly = Boolean(options.tradeBrowserOnlyMode ?? cfg.tradeBrowserOnlyMode);
+      const browserOnly = Boolean(cfg.tradeBrowserOnlyMode || options.tradeBrowserOnlyMode);
       const currencyRatesMap = browserOnly ? null : await loadVerifiedRates(league, 2500);
       signal.throwIfAborted();
       const result = await trade.search({
@@ -1567,12 +1584,13 @@ function createLocalHubServer({
     };
     const needsRuneQuote = normalizeProspectiveItem(item).runesAdded > 0;
     const hasAnoint = (item.mods || []).some((m) => m.type === 'enchant' && /^Allocates\s+/i.test(m.text));
-    const [currencyQuote, runeQuote, deliriumQuote, ritualQuote, forgemarkQuote] = await Promise.all([
+    const [currencyQuote, runeQuote, deliriumQuote, ritualQuote, forgemarkQuote, soulCoreQuote] = await Promise.all([
       lookup('Currency'),
       needsRuneQuote ? lookup('Runes') : null,
       hasAnoint ? lookup('Delirium') : null,
       lookup('Ritual'),
       lookup('Forgemarks'),
+      typeof currency.configuredPriceFeed === 'function' ? lookup('SoulCores') : null,
     ]);
     return {
       fullSnapshot: true,
@@ -1581,6 +1599,7 @@ function createLocalHubServer({
       rates: [
         ...(currencyQuote?.rates || []),
         ...(runeQuote?.rates || []),
+        ...(soulCoreQuote?.rates || []),
         ...(deliriumQuote?.rates || []),
         ...(ritualQuote?.rates || []),
         ...(forgemarkQuote?.rates || []),
@@ -1613,14 +1632,15 @@ function createLocalHubServer({
         return res.status(400).json({ ok: false, error: validated.error, rateLimit: trade.getAutoPriceRateLimit() });
       }
       const { item, selectedLeague } = validated;
-      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
-      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
+      const browserOnly = cfg.tradeBrowserOnlyMode === true;
+      const currencyRates = browserOnly ? null : await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = !browserOnly && typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
       signal.throwIfAborted();
       const autoPrice = await trade.autoPriceItem(item, {
         league: selectedLeague,
         currencyRates,
         uniqueCeilingIndex,
-        tradeBrowserOnlyMode: Boolean(cfg.tradeBrowserOnlyMode),
+        tradeBrowserOnlyMode: browserOnly,
         signal,
       });
       res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
@@ -1704,7 +1724,7 @@ function createLocalHubServer({
     }
   });
 
-  // Opt-in local Sale Log (ZERO seller names, ZERO PII, local disk only, 3d Month-1 / 7d later expiry)
+  // Opt-in local Sale Log (ZERO seller names, ZERO PII, local disk only, 7-day expiry)
   const saleLogPath = path.join(dataDir, 'price_sale_log.json');
   const MAX_SALE_LOG_ENTRIES = 500;
   function loadSaleLog(nowMs = Date.now()) {
@@ -1762,7 +1782,7 @@ function createLocalHubServer({
       return res.status(400).json({ ok: false, error: 'Positive likelyPriceEx and listedPriceEx are required.' });
     }
     const nowMs = Date.now();
-    const ttlDays = body.month1 === false ? 7 : 3;
+    const ttlDays = 7;
     const entry = {
       id: `sl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
       createdAt: new Date(nowMs).toISOString(),
@@ -1924,7 +1944,8 @@ function createLocalHubServer({
       const protections = gearInstructions(build, playstyle);
       const selfFound = isSelfFound(playstyle);
       const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
-      const currencyRatesMap = await loadVerifiedRates(league);
+      const browserOnly = cfg.tradeBrowserOnlyMode === true;
+      const currencyRatesMap = browserOnly ? null : await loadVerifiedRates(league);
       signal.throwIfAborted();
       const divineExaltedRate = exaltedRateFromMap(currencyRatesMap, 'divine');
       const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, currencyRatesMap);
@@ -2324,9 +2345,9 @@ function createLocalHubServer({
 
           // Trade refuses a search with a base type it does not know.
           const wantedBase = itemIsUnique ? '' : oneLine(item.baseType, 80);
-          const knownBase = wantedBase ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
+          const knownBase = wantedBase && !browserOnly ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
           signal.throwIfAborted();
-          const baseType = knownBase?.matched ? knownBase.baseType : '';
+          const baseType = browserOnly ? wantedBase : (knownBase?.matched ? knownBase.baseType : '');
           const baseNote = wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
 
           const prebuiltQuery = buildUpgradeTradeQuery({
@@ -2369,6 +2390,13 @@ function createLocalHubServer({
           item.liveQueryId = '';
           item.tradeMode = tradeMode;
           item.tradeSearchStatus = 'pending';
+          if (browserOnly) {
+            item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
+            item.tradeSearchStatus = 'link_only';
+            item.tradeSearchNote = 'Browser-only Trade is enabled. Open Trade to see listings.'
+              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
+            continue;
+          }
           if (rateLimited) {
             item.tradeSearchStatus = 'rate_limited';
             const unresSuffix = item.unresolvedTargetMods.length
@@ -2430,6 +2458,10 @@ function createLocalHubServer({
             if (res?.incomplete) {
               item.tradeSearchStatus = 'partial';
               item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. A page could not load. Retry from Next Listings or open Trade.';
+              if (item.omittedAnointments) item.tradeSearchNote += ' Check the cost of adding the missing anointment (' + item.omittedAnointments.join(', ') + ') yourself.';
+            } else if (!item.liveListings.length && item.extraListingIds.length) {
+              item.tradeSearchStatus = 'partial';
+              item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. First page had no active matches; load Next Listings or open Trade.';
               if (item.omittedAnointments) item.tradeSearchNote += ' Check the cost of adding the missing anointment (' + item.omittedAnointments.join(', ') + ') yourself.';
             } else if (res?.omittedAnointments?.length) {
               const prefix = item.liveListings.length ? 'Showing listings' : 'No listings found even';
@@ -2497,6 +2529,12 @@ function createLocalHubServer({
         tradeMode = 'both',
       } = req.body || {};
       const cleanQid = String(queryId || '').trim();
+      if (cfg.tradeBrowserOnlyMode === true) {
+        return res.json({ ok: true, browserOnly: true, listings: [], extraListingIds: [],
+          tradeUrl: /^[a-z0-9_-]{1,4096}$/i.test(cleanQid)
+            ? 'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league) + '/' + encodeURIComponent(cleanQid)
+            : null });
+      }
       const cleanIds = (Array.isArray(ids) ? ids : [])
         .map((x) => String(x || '').trim())
         .filter((x) => /^[a-z0-9]{8,128}$/i.test(x))
@@ -3555,40 +3593,47 @@ function createLocalHubServer({
         `Question: ${question}`,
       ].filter(Boolean).join('\n\n');
 
-      const rawFeat = resolveFeatureAi(cfg, 'buildCoach');
-      const useSoloArbiter = useCouncil !== true && cfg.aiMode === 'api' && (
-        (councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined) ||
-        cfg.modelCouncil?.configured === true
-      );
-      let feat = rawFeat;
-      let soloArbiterSlotIndex = null;
-      let soloArbiterLabel = null;
-      if (useSoloArbiter) {
-        const soloCouncil = normalizeModelCouncil({
-          ...cfg.modelCouncil,
+      function selectSoloCoachFeature(config) {
+        const feature = resolveFeatureAi(config, 'buildCoach');
+        const requested = useCouncil !== true && config.aiMode === 'api' && (
+          councilArbiterSlotIndex != null || config.modelCouncil?.configured === true
+        );
+        if (!requested) return { feat: feature, soloArbiterSlotIndex: null, soloArbiterLabel: null };
+        const council = normalizeModelCouncil({
+          ...config.modelCouncil,
           ...(Array.isArray(councilSlots) ? { slots: councilSlots } : {}),
-          ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
-          ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
-        }, cfg);
-        const arbIdx = soloCouncil.arbiterSlotIndex;
-        const arbSlot = soloCouncil.slots[arbIdx];
-        const arbReady = Boolean(arbSlot && (
-          arbSlot.provider === 'ollama' || Boolean(String(cfg.apiKeys?.[arbSlot.provider] || '').trim())
-        ));
-        if (arbReady) {
-          const arbProviderInfo = PROVIDERS[arbSlot.provider] || {};
-          feat = {
-            ...rawFeat,
-            provider: arbSlot.provider,
-            apiKey: String(cfg.apiKeys?.[arbSlot.provider] || '').trim(),
-            model: arbSlot.model || cfg.aiModels?.[arbSlot.provider] || arbProviderInfo.defaultModel || rawFeat.model,
-            baseUrl: arbSlot.provider === 'ollama' ? (cfg.ollamaUrl || rawFeat.baseUrl || '') : '',
-            reasoningEffort: arbSlot.effort || rawFeat.reasoningEffort,
-          };
-          soloArbiterSlotIndex = arbIdx;
-          soloArbiterLabel = `Slot ${arbIdx + 1} (${arbProviderInfo.badge || arbSlot.provider} · ${feat.model || 'default'})`;
+          ...(councilSlotCount != null ? { slotCount: councilSlotCount } : {}),
+          ...(councilArbiterSlotIndex != null ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
+        }, config);
+        const index = council.arbiterSlotIndex;
+        const slot = council.slots[index];
+        const apiKey = slot?.provider === 'ollama' ? '' : String(config.apiKeys?.[slot?.provider] || '').trim();
+        if (!slot || (slot.provider !== 'ollama' && !apiKey)) {
+          return { feat: feature, soloArbiterSlotIndex: null, soloArbiterLabel: null };
         }
+        const info = PROVIDERS[slot.provider] || {};
+        let baseUrl = '';
+        if (slot.provider === 'ollama') {
+          try {
+            baseUrl = normalizeOllamaUrl(config.ollamaBaseUrl || config.ollamaUrl || config.localAiUrl);
+            const endpoint = new URL(baseUrl);
+            if (!['http:', 'https:'].includes(endpoint.protocol) ||
+              !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
+              endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+              throw new Error('Invalid local Ollama address.');
+            }
+          } catch {
+            return { error: 'The selected local Ollama Coach needs a loopback URL in AI Setup.' };
+          }
+        }
+        const feat = { ...feature, provider: slot.provider, apiKey,
+          model: slot.model || config.aiModels?.[slot.provider] || info.defaultModel || feature.model,
+          baseUrl, reasoningEffort: slot.effort || feature.reasoningEffort };
+        return { feat, soloArbiterSlotIndex: index,
+          soloArbiterLabel: 'Slot ' + (index + 1) + ' (' + (info.badge || slot.provider) + ' - ' + (feat.model || 'default') + ')' };
       }
+      const { feat, soloArbiterSlotIndex, soloArbiterLabel, error: soloError } = selectSoloCoachFeature(cfg);
+      if (soloError) return res.status(400).json({ ok: false, error: soloError });
       const currentProviderFingerprint = computeCoachProviderFingerprint(cfg, {
         useCouncil: useCouncil === true,
         councilCheck,
@@ -3701,8 +3746,13 @@ Return STRICT JSON ONLY (no markdown fences):
 }
 "clarifyingQuestions" holds at most 2 questions back to the player, each written as { "question": "...", "quickReplies": ["short answer", "short answer"] }. Leave it empty when nothing important is unclear.`;
 
-      const continuationCurrent = () => !signal.aborted &&
-        computeCoachProviderFingerprint(configStore.load(), { useCouncil: useCouncil === true, councilCheck }) === currentProviderFingerprint;
+      const continuationCurrent = () => {
+        if (signal.aborted) return false;
+        const currentCfg = configStore.load();
+        const currentSolo = selectSoloCoachFeature(currentCfg);
+        return !currentSolo.error && computeCoachProviderFingerprint(currentCfg,
+          { useCouncil: useCouncil === true, councilCheck, feat: currentSolo.feat }) === currentProviderFingerprint;
+      };
       let raw;
       let councilMeta = null;
       if (useCouncil === true) {
@@ -3741,7 +3791,8 @@ Return STRICT JSON ONLY (no markdown fences):
           screenshots: continuation ? [] : safeCoachShots,
           coachOutput: true,
           enableGeminiSearch: !continuation && cfg.geminiSearchGrounding !== false,
-          fetchImpl,
+          fetchImpl: soloArbiterSlotIndex != null && activeProvider === 'ollama'
+            ? (url, options) => fetchImpl(url, { ...options, redirect: 'error' }) : fetchImpl,
           signal,
         });
         raw = await finishPublicCoachReply(await sendCoach(coachPrompt), {

@@ -78,8 +78,7 @@ function dedupeStrings(arr, cap = MAX_MOD_BUCKET) {
 
 function splitItemAffixes(actual) {
   const buckets = Object.fromEntries(AFFIX_ORIGINS.map((origin) => [origin, extractModLines(actual?.[`${origin}Mods`])]));
-  const plain = [];
-  const mutatedLines = extractModLines(actual?.mutatedMods);
+  const plain = extractModLines(actual?.mutatedMods);
   const scourgeLines = extractModLines(actual?.scourgeMods);
   for (const mod of Array.isArray(actual?.explicitMods) ? actual.explicitMods : []) {
     const origin = AFFIX_ORIGINS.find((name) => mod?.flags?.[name] === true);
@@ -90,10 +89,8 @@ function splitItemAffixes(actual) {
   for (const origin of AFFIX_ORIGINS) {
     buckets[origin] = dedupeStrings(buckets[origin], MAX_MOD_BUCKET);
   }
-  // Sanctified also collects mutated/scourge lines cleanly without duplicating explicit lines
-  if (mutatedLines.length || scourgeLines.length) {
-    buckets.sanctified = dedupeStrings([...buckets.sanctified, ...mutatedLines, ...scourgeLines], MAX_MOD_BUCKET);
-  }
+  // Cultivated mutations remain visible without assigning them to Sanctified.
+  if (scourgeLines.length) buckets.sanctified = dedupeStrings([...buckets.sanctified, ...scourgeLines], MAX_MOD_BUCKET);
   const claimed = new Set(AFFIX_ORIGINS.flatMap((origin) => buckets[origin]).map((line) => line.toLowerCase()));
   const explicit = dedupeStrings(plain.filter((line) => !claimed.has(line.toLowerCase())), MAX_MOD_BUCKET);
   return { ...buckets, explicit };

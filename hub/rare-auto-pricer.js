@@ -1,4 +1,5 @@
 'use strict';
+const { deliriumEmotionId } = require('./ggg-exchange-history');
 
 // Unified PoE 2 1.0 Rare & Choice-Unique Auto-Pricer (Shared identically across Public MIT & Squad).
 // Clean-room MIT implementation consuming hub/pricer-data/pricer-mod-table.json & anoint-recipes.json.
@@ -14,7 +15,7 @@ const MAX_LISTINGS = 60;
 const WEAPON_CLASS = /\b(?:bows?|crossbows?|spears?|staves|staff|quarterstaves|quarterstaff|warstaves|warstaff|wands?|sceptres?|maces?|hammers?|swords?|axes|axe|claws?|daggers?|flails?|talismans?|traps?)\b/i;
 const ARMOUR_CLASS = /\b(?:body armou?rs?|helmets?|gloves?|boots?|tower shields?|crest shields?|shields?|bucklers?|targes?|foci|focus|quivers?)\b/i;
 const ACCESSORY_CLASS = /\b(?:rings?|amulets?|belts?)\b/i;
-const CASTERS = /\b(?:wands?|staves|staff|warstaves|warstaff|sceptres?|foci|focus)\b/i;
+const CASTERS = /\b(?:wands?|staves|staff|sceptres?|foci|focus)\b/i;
 const EXCLUDED_CLASS = /\b(?:waystones?|maps?|tablets?|gems?|currency|fragments?|flasks?|charms?|relics?)\b/i;
 const FILLER = /light radius|stun threshold|thorns|reflects.*damage|mana regeneration/i;
 const MINOR = /light radius|stun threshold|thorns|reflects.*damage|regenerat|accuracy rating|attribute requirements|to (?:all attributes|strength|dexterity|intelligence)\b|(?:flask|charm) charges/i;
@@ -592,7 +593,7 @@ function normalizeProspectiveItem(item, { currencyRates, ocrCapture = false, ocr
   const slot = slotOf(item);
   const mods = listMods(item);
   const fromOcr = Boolean(ocrCapture || ocrIncompleteRead || item?.ocrCapture || item?.ocrIncompleteRead);
-  const casterRune = /\b(?:wands?|staves|staff|warstaves|warstaff)\b/i.test(boundedText(item?.itemClass)) && slot === 'caster';
+  const casterRune = /\b(?:wands?|staves|staff)\b/i.test(boundedText(item?.itemClass)) && slot === 'caster';
   // Fix #4: Wands & Staves quality only affects granted skills — NEVER project or charge Arcanist's Etcher!
   const qualityable = slot === 'weapon' || slot === 'armour' || slot === 'focus';
   const eligible = lower(item?.rarity) === 'rare' && (qualityable || casterRune) &&
@@ -777,7 +778,8 @@ function resolveAnointRecipeCost(notableName, currencyRates) {
     const shortName = emotion.replace(/^(?:Diluted|Concentrated|Potent)\s+/i, '');
     const distilledAlias = emotion.replace(/\bLiquid\b/i, 'Distilled');
     const shortDistilled = shortName.replace(/\bLiquid\b/i, 'Distilled');
-    const unit = rateFor(currencyRates, [emotion, shortName, distilledAlias, shortDistilled]);
+    const names = [emotion, shortName, distilledAlias, shortDistilled, deliriumEmotionId(emotion)].filter(Boolean);
+    const unit = rateFor(currencyRates, [...new Set(names.flatMap(name => [name, name.toLowerCase().replace(/\s+/g, '-')]))]);
     emotionQuotes.push({ emotion, costEx: unit });
     if (unit === null) allKnown = false;
     else costEx += unit;
@@ -1986,11 +1988,12 @@ function displayBand(value, conversion) {
   return roundPrice(value) + ' Ex';
 }
 
-function sameRarityAndState(target, candidate) {
+function sameRarityAndState(target, candidate, { allowFracturedPool = false } = {}) {
   if (!candidate || lower(candidate.rarity) !== lower(target.rarity)) return false;
   // Leave desecrated and crafted open on finished rares (Fix #3)
   return ['corrupted', 'twiceCorrupted', 'mirrored', 'sanctified', 'fractured', 'cultivated'].every(
-    (key) => Boolean(target[key]) === Boolean(candidate[key])
+    (key) => Boolean(target[key]) === Boolean(candidate[key]) ||
+      (key === 'fractured' && allowFracturedPool && !target.fractured && Boolean(candidate.fractured))
   );
 }
 
@@ -2082,8 +2085,9 @@ function computeThinMarketBounds(item, rejectedRows, conversion) {
     .filter((r) => r.scoreInfo.listingScore >= r.scoreInfo.targetScore)
     .sort((a, b) => a.adjusted - b.adjusted);
 
-  const atLeastEx = lowerCandidates.length ? roundPrice(lowerCandidates[0].adjusted) : null;
+  let atLeastEx = lowerCandidates.length ? roundPrice(lowerCandidates[0].adjusted) : null;
   const atMostEx = upperCandidates.length ? roundPrice(upperCandidates[0].adjusted) : null;
+  if (atLeastEx !== null && atMostEx !== null && atLeastEx > atMostEx) atLeastEx = null;
   const parts = [];
   if (atLeastEx !== null) parts.push(`At least ${displayBand(atLeastEx, conversion)}`);
   if (atMostEx !== null) parts.push(`At most ${displayBand(atMostEx, conversion)}`);
@@ -2187,7 +2191,7 @@ function evaluateUniqueCeiling(item, features, fair, conversion, { uniqueCeiling
   return { uniqueCeiling: null, uniqueCeilingWarning: undefined };
 }
 
-function debiasAndPriceComparables(item, listings = [], { currencyRates, uniquePrices, uniqueCeilingIndex, queryMeta = {}, nowMs = Date.now() } = {}) {
+function debiasAndPriceComparables(item, listings = [], { currencyRates, uniquePrices, uniqueCeilingIndex, allowFracturedPool = false, queryMeta = {}, nowMs = Date.now() } = {}) {
   const projected = normalizeProspectiveItem(item, { currencyRates });
   const features = extractEconomicFeatures(item, { currencyRates, prospective: false });
   const ownFeatures = extractEconomicFeatures(withoutRunes(item), { currencyRates, prospective: false });
@@ -2216,7 +2220,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       continue;
     }
     const cmp = listing.item;
-    const sameState = sameRarityAndState(item, cmp);
+    const sameState = sameRarityAndState(item, cmp, { allowFracturedPool });
     const scoreInfo = scoreListingWithTable(item, cmp);
 
     // Strictly Instant Buyout ONLY in price band — never mix whispers into the band!
@@ -2366,7 +2370,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     }
 
     // 72h Old-Listing Ceiling: cap fair at cheapest equal-or-better instant-buyout listing aged >= 72h
-    const allValidInstant = [...uniqueGood, ...rejectedRows.filter((r) => r.sameState && r.listing.isInstantBuyout === true)];
+    const allValidInstant = uniqueGood;
     const oldEqualOrBetter = allValidInstant
       .filter((r) => r.ageHours !== null && r.ageHours >= 72 && r.scoreInfo.listingScore >= r.scoreInfo.targetScore - 1e-6)
       .sort((a, b) => a.adjusted - b.adjusted);
@@ -2663,7 +2667,7 @@ function autoPriceSignature(item, league) {
     Boolean(item?.ocrIncompleteRead),
     boundedText(item?.sockets, 100),
     actualStats(item),
-    ...['corrupted', 'twiceCorrupted', 'unmodifiable', 'mirrored', 'sanctified', 'desecrated', 'fractured', 'crafted', 'cultivated', 'hasLockedForgemark', 'unidentified'].map((key) => Boolean(item?.[key])),
+    ...['isFoil', 'corrupted', 'twiceCorrupted', 'unmodifiable', 'mirrored', 'sanctified', 'desecrated', 'fractured', 'crafted', 'cultivated', 'hasLockedForgemark', 'unidentified'].map((key) => Boolean(item?.[key])),
     [...fracturedLines(item)].sort(),
     listMods(item).map((mod) => [
       textOf(mod), boundedText(mod?.type, 30), boundedText(mod?.affixKind || mod?.affix, 30),

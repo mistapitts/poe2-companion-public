@@ -3313,13 +3313,11 @@
     }
 
     function renderPriceFixRiskBadge(l) {
-      if (!l || l.isInstantBuyout || !l.priceFixRisk) return '';
-      const r = l.priceFixRisk;
-      const score = Number(r.score || 0);
-      const cls = score >= 60 ? 'high' : score >= 30 ? 'medium' : 'low';
-      const icon = score >= 60 ? '🚨' : score >= 30 ? '⚠' : '✓';
-      const tip = (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join(' · ') : 'Estimated heuristic likelihood seller is price-fixing (listing low to snipe instead of selling)');
-      return `<span class="pricefix-pill ${cls}" title="${esc(`Estimated Price-Fix Risk (${score}% heuristic): ${tip}`)}">${icon} ${esc(score)}% Price-Fix Risk</span>`;
+      const comparison = l?.priceFixRisk;
+      if (l?.isInstantBuyout || typeof comparison?.belowInstantBuyout !== 'boolean') return '';
+      const below = comparison.belowInstantBuyout;
+      const label = below ? 'Below 40% of Instant Buyout - not counted' : 'Whisper listing - not counted';
+      return '<span class="pricefix-pill ' + (below ? 'medium' : 'low') + '">' + esc(label) + '</span>';
     }
 
     function partitionItemListings(rawListings = [], tradeMode = 'both', targetCleanCount = 3) {
@@ -3337,12 +3335,12 @@
       const moreEntries = [];
       let cleanCount = 0;
       for (const entry of filtered) {
-        const isLikelyFixed = Boolean(!entry.l.isInstantBuyout && entry.l.priceFixRisk && Number(entry.l.priceFixRisk.score || 0) >= 70);
+        const isBelowBuyout = !entry.l.isInstantBuyout && entry.l.priceFixRisk?.belowInstantBuyout === true;
         if (cleanCount < targetCleanCount) {
-          primaryEntries.push({ ...entry, collapsedPriceFix: isLikelyFixed });
-          if (!isLikelyFixed) cleanCount += 1;
+          primaryEntries.push({ ...entry, collapsedPriceFix: isBelowBuyout });
+          if (!isBelowBuyout) cleanCount += 1;
         } else {
-          moreEntries.push({ ...entry, collapsedPriceFix: isLikelyFixed });
+          moreEntries.push({ ...entry, collapsedPriceFix: isBelowBuyout });
         }
       }
       return { filtered, primaryEntries, moreEntries };
@@ -3400,15 +3398,13 @@
         </div>
       `;
 
-      if (collapsedPriceFix && l.priceFixRisk) {
-        const whyPreview = (l.priceFixRisk.reasons || []).slice(0, 2).join(' · ');
+      if (collapsedPriceFix && l.priceFixRisk?.belowInstantBuyout === true) {
         return `
           <details class="listing-pricefix-collapsed">
             <summary>
-              <span class="pricefix-pill high">🚨 ${esc(l.priceFixRisk.score)}% Price-Fix Risk (Collapsed)</span>
+              <span class="pricefix-pill medium">Below 40% of Instant Buyout - not counted</span>
               <strong class="gold-text small">${esc(l.priceText)}</strong>
               <span class="small muted">${esc(l.itemName)} · ${esc(l.seller || 'Seller')} · ${esc(l.age || '')}</span>
-              ${whyPreview ? `<span class="small muted" style="opacity:0.8;">(${esc(whyPreview)})</span>` : ''}
               <span class="boss-atk-caret">▾</span>
             </summary>
             <div class="listing-pricefix-body">${innerHtml}</div>
@@ -5618,7 +5614,8 @@
         const getCurrentProviderSnap = () => {
           const liveUseCouncil = Boolean($('build-council-enabled-chk')?.checked);
           const liveArbEl = $('build-council-arbiter-select');
-          const hasLiveArb = Boolean(liveArbEl && liveArbEl.value !== '');
+          const hasLiveArb = Boolean(liveArbEl && liveArbEl.value !== '' &&
+            (liveUseCouncil || state.hubSettings?.modelCouncil?.configured === true || liveArbEl.dataset?.inlineEdited === '1'));
           return JSON.stringify({
             settingsRevision: Number(state.hubSettings?.settingsRevision || 0),
             aiMode: state.hubSettings?.aiMode || '',
@@ -5634,7 +5631,8 @@
         };
         const turnProviderSnap = getCurrentProviderSnap();
         const arbSelectEl = $('build-council-arbiter-select');
-        const hasChosenArbiter = Boolean(arbSelectEl && arbSelectEl.value !== '');
+        const hasChosenArbiter = Boolean(arbSelectEl && arbSelectEl.value !== '' &&
+          (useCouncilNow || state.hubSettings?.modelCouncil?.configured === true || arbSelectEl.dataset?.inlineEdited === '1'));
         const councilSlotCountNow = (useCouncilNow || hasChosenArbiter)
           ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2)
           : null;
@@ -5671,7 +5669,7 @@
           forceSmarter,
           useCouncil: useCouncilNow,
           councilSlotCount: councilSlotCountNow,
-          councilArbiterSlotIndex: councilArbiterNow,
+          ...(councilArbiterNow != null ? { councilArbiterSlotIndex: councilArbiterNow } : {}),
           councilSlots: councilSlotsNow,
         };
 
