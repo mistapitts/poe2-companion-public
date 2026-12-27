@@ -4230,7 +4230,8 @@
         .join('');
 
       addMessageCopyButtons?.(thread, msgs);
-      thread.scrollTop = thread.scrollHeight;
+      if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread);
+      else thread.scrollTop = thread.scrollHeight;
 
       thread.querySelectorAll('.coach-fix-skills-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -7161,6 +7162,7 @@
         refreshStatus();
         renderCoachFreshnessBanner();
         if (!bState.build) loadSavedBuildIfAny();
+        if (bState.activeSubTab === 'coach') window.POE2_SCROLL_CHAT_BOTTOM?.($('build-coach-thread'));
       },
       onZoneChanged() {
         syncPlaystyleControlsFromState();

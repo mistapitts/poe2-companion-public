@@ -68,3 +68,25 @@ test('the shared focus amendment adds no Squad policy, auth panels or per-server
   assert.doesNotMatch(app, /\b(?:userCoachPreferences|adminPersonalOverride|askAiAllowedModels|coachAllowedModels)\b/);
   assert.match(html, /Your PC Only/);
 });
+
+test('AI chat feeds auto-scroll to the bottom after layout without fighting manual user scroll', () => {
+  const fn = app.match(/^function scrollChatFeedToBottom\([^\n]*\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(fn);
+  const frames = [];
+  const ctx = vm.createContext({ requestAnimationFrame: (cb) => frames.push(cb) });
+  vm.runInContext(fn, ctx);
+  const feed = { scrollTop: 0, scrollHeight: 0, addEventListener() { throw new Error('must not hijack scroll'); } };
+  ctx.scrollChatFeedToBottom(feed);
+  assert.equal(feed.scrollTop, 0);
+  feed.scrollHeight = 1180;
+  frames.shift()();
+  assert.equal(feed.scrollTop, 1180);
+  feed.scrollHeight = 1260;
+  frames.shift()();
+  assert.equal(feed.scrollTop, 1260);
+  assert.equal(frames.length, 0);
+  feed.scrollTop = 150;
+  assert.equal(feed.scrollTop, 150);
+  assert.match(app, /scrollChatFeedToBottom\(\$\('ask-chat-thread'\)\)/);
+  assert.match(read('overlay', 'renderer', 'build-advisor.js'), /POE2_SCROLL_CHAT_BOTTOM/);
+});

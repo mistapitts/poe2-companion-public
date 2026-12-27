@@ -2666,6 +2666,21 @@ function showPauseAnswer(answer) {
   $('allow-screen-capture-btn').classList.toggle('hidden', pauseReason !== 'needs-screenshot-consent');
 }
 
+function scrollChatFeedToBottom(el) {
+  if (!el) return;
+  const snap = () => {
+    if (el.scrollHeight > 0) el.scrollTop = el.scrollHeight;
+  };
+  snap();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      snap();
+      requestAnimationFrame(snap);
+    });
+  }
+}
+window.POE2_SCROLL_CHAT_BOTTOM = scrollChatFeedToBottom;
+
 function openModal(tab = 'ask') {
   if (state.hudEditMode) setHudEditMode(false);
   state.modalOpen = true;
@@ -2736,6 +2751,7 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
   if (tab === 'ask') {
     syncAskCoachWithBuild();
+    scrollChatFeedToBottom($('ask-chat-thread'));
     setTimeout(() => $('ask-input')?.focus(), 30);
   }
   if (tab === 'build') buildAdvisor?.onTabOpened();
@@ -4037,7 +4053,7 @@ function renderAskChatThread() {
   el.querySelectorAll('.ask-coach-gh-issue-btn').forEach((btn) => {
     btn.addEventListener('click', () => openPublicFeedbackReviewModal(JSON.parse(btn.dataset.feedback)));
   });
-  el.scrollTop = el.scrollHeight;
+  scrollChatFeedToBottom(el);
 }
 
 let savedCharacterNames = [];
