@@ -227,14 +227,14 @@ test('fresh finished-hour volume is usable; a sparse or severely truncated histo
   const q=(rows)=>({hour:rows[0],markets:[pair('divine','exalted',100,35000,lg),
     ...(rows[1]>0?[pair(item,'divine',1000,rows[1],lg)]:[])],possiblyTruncated:rows[2]===true});
   const ask=archive=>adviseTrade({digest:archive.buildDigest(lg),item,qty:2,side:'sell',now:instant});
-  for(const hours of [1,2,3]){
+  for(const hours of [1,2,24]){
     const archive=new ExchangeArchive({now:()=>instant});
     for(let i=hours-1;i>=0;i--)assert.equal(archive.ingest(q([h-i*H,4000])),true);
     const checked=archive.buildDigest(lg).items.find(x=>x.id===item);
     assert.equal(checked.totalHourlyDivVol24h,4000);
     const result=ask(archive);
     assert.equal(result.strong,true);
-    assert.equal(result.warnings.some(w=>w.code==='COLLECTING_HISTORY'&&w.hold===false),hours<3);
+    assert.equal(result.warnings.some(w=>w.code==='COLLECTING_HISTORY'&&w.hold===false),hours<24);
   }
   for(const truncated of [false,true]){
     const archive=new ExchangeArchive({now:()=>instant});

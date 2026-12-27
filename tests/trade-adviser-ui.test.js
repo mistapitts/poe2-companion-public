@@ -431,7 +431,7 @@ test('same-hour digest update with new SPIKE hold clears stale advice and invali
   const prior=await service.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
   assert.ok(prior.callId);
   set({...show(),items:[{...item,spikeCooldownActive:true,spikeCooldownUntilIso:iso(now+3600000)}]});
-  await ui.click('Check prices again');
+  await ui.click('Load exchange prices');
   assert.doesNotMatch(ui.screen.textContent,/Log this order/);
   assert.match(ui.msg.textContent,/Prices updated/);
   const blocked=service.logOrder({...sale,league:lg,callId:prior.callId,manualAction:true});
