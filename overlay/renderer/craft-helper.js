@@ -78,7 +78,7 @@ function readCraftClipboardOnce(readClipboard) {
     const state={screen:'start',active:false,group:'',itemClass:'',base:null,level:null,levels:[],goals:[],
       market:null,prices:{},budget:null,basePrice:null,finPrice:null,presets:{},bans:new Set(),priceOf:{},spent:0,
       item:null,raw:'',receipt:null,plans:[],ranking:null,risk:null,step:null,choice:null,pinned:false,
-      pending:null,score:null,variantReplan:false,newId:0,revision:0,pasteRev:0,busy:false,confirming:null,bestAsked:false,progressOff:null};
+      pending:null,stepAwaiting:false,rolled:false,score:null,variantReplan:false,newId:0,revision:0,pasteRev:0,busy:false,confirming:null,bestAsked:false,progressOff:null};
     function getStored(key){try{return JSON.parse(storage?.getItem(key)||'null');}catch{return null;}}
     function put(key,value){try{storage?.setItem(key,JSON.stringify(value));}catch{}}
     function notify(message){const node=$('craft-v2-status');if(node)node.textContent=message||'';}
@@ -108,7 +108,7 @@ function readCraftClipboardOnce(readClipboard) {
     function show(screen,focus=true){state.screen=screen;render(focus);}
     function cancel(){
       state.revision++;
-      state.pending=null;state.busy=false;state.receipt=null;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.variantReplan=false;state.score=null;
+      state.pending=null;state.stepAwaiting=false;state.rolled=false;state.busy=false;state.receipt=null;state.step=null;state.risk=null;state.plans=[];state.ranking=null;state.variantReplan=false;state.score=null;
       return Promise.resolve(craftApi?.cancelV2?.()).catch(()=>{});
     }
     const expirePlan=()=>{ if(state.pending||state.step||state.plans.length||state.busy)void cancel(); };
@@ -284,15 +284,40 @@ function readCraftClipboardOnce(readClipboard) {
       if(diff.kind==='other'){
         state.confirming={item:out.item,raw};notify(diff.message);render(false);return;
       }
-      if(diff.kind==='same'){notify(diff.message);return;}
+      if(diff.kind==='same'){
+        if(state.stepAwaiting)return checkTrackedStep(state.raw,p);
+        notify(diff.message);return;
+      }
       return acceptPaste(out.item,raw,diff);
+    }
+    async function checkTrackedStep(raw,epoch){
+      if(state.stepChecking!=null)return;
+      state.stepChecking=epoch;
+      const revision=state.revision;
+      let reply;
+      try{reply=await craftApi.stepV2({rawText:raw});}
+      finally{if(state.stepChecking===epoch)state.stepChecking=null;}
+      if(state.raw!==raw||epoch!==state.pasteRev||revision!==state.revision)return;
+      if(reply?.ok&&reply.step){
+        state.stepAwaiting=false;state.step=reply.step;state.risk=null;state.ranking=null;
+        const overall={kind:'overall',title:'Best overall value',step:state.step,risk:null};
+        state.plans=[overall];state.choice=overall;
+        saveProject();show('step');
+        return;
+      }
+      notify(WORDS[reply?.code]||WORDS.REPLAN_REQUIRED);
+      if(reply?.code==='PAUSED'){
+        state.stepAwaiting=true;show('step');return;
+      }
+      state.stepAwaiting=false;
+      return submit();
     }
     async function acceptPaste(item,raw,diff={kind:'first',message:''}){
       state.confirming=null;
       const epoch=state.pasteRev;
       const same=state.item?identity(state.item)===identity(item):
         state.base?.id===item.baseId&&state.level===item.itemLevel;
-      const hasPlan=Boolean(state.step);
+      const hasPlan=Boolean(state.step||state.stepAwaiting);
       const consumed=state.step?.click?.cost;
       if(!same){
         await cancel();
@@ -306,15 +331,12 @@ function readCraftClipboardOnce(readClipboard) {
       else if(diff.message)notify(diff.message);
       if(same&&hasPlan&&diff.kind!=='unexpected'){
         state.revision++;
-        const reply=await craftApi.stepV2({rawText:raw});
-        if(state.raw!==raw||!state.active||epoch!==state.pasteRev)return;
-        if(reply?.ok&&reply.step){
-          if(['win','miss'].includes(diff.kind)&&number(consumed)&&!/^(?:Buy|Start over|Finished)/i.test(state.step?.click?.use||''))state.spent+=consumed;
-          state.step=reply.step;state.risk=null;saveProject();show('step');
-          return;
-        }
-        notify(WORDS[reply?.code]||WORDS.REPLAN_REQUIRED);
-        if(reply?.code==='PAUSED'){state.step=null;show('limits');return;}
+        // Reject asynchronous progress belonging to the old item snapshot.
+        state.pending=null;state.busy=false;state.rolled=true;state.stepAwaiting=true;
+        if(['win','miss'].includes(diff.kind)&&number(consumed)&&!/^(?:Buy|Start over|Finished)/i.test(state.step?.click?.use||''))state.spent+=consumed;
+        state.step=null;state.plans=[];state.risk=null;state.ranking=null;
+        saveProject();show('step',false);
+        return checkTrackedStep(raw,epoch);
       }
       if(same&&hasPlan)return submit();
       const stats=await catalog({mode:'goals',baseId:item.baseId});
@@ -336,7 +358,7 @@ function readCraftClipboardOnce(readClipboard) {
         bans:[...bans],prices,priceHour:market?.hour??null,manualAction:true};
     }
     function acceptProgress(result){
-      if(!state.active||!state.pending||result?.clientRequestId!==state.pending)return;
+      if(!state.pending||result?.clientRequestId!==state.pending)return;
       state.busy=result.refining===true;
       state.receipt=result;
       if(result.step)state.step=result.step;
@@ -347,13 +369,13 @@ function readCraftClipboardOnce(readClipboard) {
       }
       notify(result.refining?WORDS.WORKING:!result.ok?WORDS[result.code]||WORDS.UNAVAILABLE:
         state.risk&&number(state.risk.insideBudgetPct)&&state.risk.insideBudgetPct<25?WORDS.BUDGET_SMALL:'');
-      if(state.screen==='plans'||state.screen==='step')render(false);
+      if(state.active&&(state.screen==='plans'||state.screen==='step'))render(false);
     }
     async function submit({refresh=false}={}){
       if(!state.base?.id||!state.goals.length||!number(state.basePrice)){notify('Choose a base, a goal and a price for a fresh base.');show('limits');return;}
       if(state.presets.noTrade){await cancel();notify('This plan needs verified supplies for no trade. No market prices were used.');show('limits');return;}
       const draft=payload();
-      if(!Object.keys(draft.prices).length){notify(WORDS.NO_PRICE);show('limits');return;}
+      if(!draft.rawText&&!Object.keys(draft.prices).length){notify(WORDS.NO_PRICE);show('limits');return;}
       if(state.market?.patchChanged&&state.presets.patchAccepted!==true){notify(WORDS.PATCH);show('limits');return;}
       if(!craftApi?.planV2){notify(WORDS.UNAVAILABLE);return;}
       const id='craft-'+(++gen);
@@ -548,7 +570,7 @@ function readCraftClipboardOnce(readClipboard) {
             {primary:true,id:'craft-v2-start-plan'}):
             button('Adjust goals for this plan',()=>{notify(p.title+'. Choose the change on the next screen.');show('goals');}),
         ])):[note(state.busy?WORDS.WORKING:WORDS.NO_ODDS)]),
-        !state.busy&&state.step?button('Compare safer and stronger plans',comparePlans,{id:'craft-v2-compare'}):null,
+        !state.busy&&!state.rolled&&state.step?button('Compare safer and stronger plans',comparePlans,{id:'craft-v2-compare'}):null,
         state.risk?.practiceRun?.average?button('Watch a practice run',()=>show('practice')):null,
         state.risk?button('See the shopping list',openShopping):null];
     }
@@ -615,6 +637,8 @@ function readCraftClipboardOnce(readClipboard) {
     }
     function stepScreen(){
       const p=state.step;
+      if(!p&&state.stepAwaiting)return [header('Checking your updated item'),note('The previous step no longer applies.'),
+        button('Check this copy again',()=>checkTrackedStep(state.raw,state.pasteRev),{primary:true})];
       if(!p)return [header('Your next step',()=>show('plans')),note(WORDS.REPLAN_REQUIRED),button('Find a new plan',()=>show('limits'),{primary:true})];
       const rawName=text(p.click?.use);
       const n=rawName==='Finish the marked modifier'?'Finish the marked stat':rawName==='Reveal the hidden modifier'?'Reveal the hidden stat':rawName;
@@ -628,7 +652,7 @@ function readCraftClipboardOnce(readClipboard) {
       const prompt=number(state.budget)&&state.budget>0&&state.spent>=.8*state.budget&&!state.bestAsked;
       if(prompt)state.bestAsked=true;
       const focus=state.item?.observed?.some(m=>m.hidden)&&!(/reveal/i.test(n))?'Reveal the hidden stat before using an action that needs to know what it is.':null;
-      const stepLine=el('p',n+(number(p.click?.cost)?' ('+cost(p.click.cost)+')':''),{class:'craft-v2-step-line'});
+      const stepLine=el('p',[n,...omens].join(' + ')+(number(p.click?.cost)?' ('+cost(p.click.cost)+')':''),{class:'craft-v2-step-line'});
       const oddsLine=el('p',chance+(miss[0]?' - If it misses: '+text(miss[0].next):''),{class:'craft-v2-step-line'});
       const pasteButtons=commandRow(button('Paste result',readOnce,{primary:true,id:'craft-v2-paste-result'}),
         button('I got it',()=>outcome('ok')),button('It missed',()=>outcome('miss')),
@@ -647,7 +671,7 @@ function readCraftClipboardOnce(readClipboard) {
             button('It added a suffix',()=>{state.score=null;notify('Suffix reported. Paste the copy to confirm the new stat.');render(false);})):null,
           prompt?note('Only 20% of the budget is left. You could stop and keep the best item you made.'):null,
           number(state.spent)&&state.spent>0?note('Spent on confirmed changes: '+cost(state.spent)+'.'):null,
-          ...riskLines(state.risk),
+          ...riskLines(state.risk),p.coverageNote?note(p.coverageNote):null,
           el('ul',null,{class:'craft-v2-exits'},[
             el('li','Start over: '+(p.stop?'now':number(p.worth)?'not yet':'not priced')),
             el('li','Sell it: '+(number(p.sell_above)?'if someone pays more than '+cost(p.sell_above):'no checked price')),
@@ -757,7 +781,7 @@ function readCraftClipboardOnce(readClipboard) {
     function init(){
       const shell=$('tab-craft');
       $('craft-v2-reset')?.addEventListener('click',async()=>{
-        await cancel();state.base=null;state.item=null;state.raw='';state.goals=[];state.pending=null;state.budget=null;state.spent=0;
+        state.pasteRev++;await cancel();state.base=null;state.item=null;state.raw='';state.goals=[];state.pending=null;state.budget=null;state.spent=0;
         state.bestAsked=false;state.choice=null;state.confirming=null;state.editor=false;notify('');show('start');
       });
       $('craft-v2-price-status')?.addEventListener('click',()=>refreshPrices().catch(()=>notify(WORDS.OFFLINE)));
@@ -796,9 +820,7 @@ function readCraftClipboardOnce(readClipboard) {
       render();
     }
     function onHidden(){
-      if(!state.active)return;
-      state.active=false;state.pasteRev++;state.raw='';state.item=null;state.confirming=null;
-      void cancel();state.screen='start';
+      state.active=false;
     }
     return {init,onTabOpened,onHidden,onHotkeyCapture};
   }

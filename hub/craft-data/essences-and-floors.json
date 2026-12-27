@@ -1081,5 +1081,87 @@
     "runewarpingmarksmaninfluence": "Kolr's Hunt",
     "runewarpingsoulinfluence": "Medved's Tending",
     "runewarpingtimeinfluence": "Uhtred's Sidereus"
+  },
+  "catalystRules": [
+    { "material": "Flesh Catalyst", "tag": "life", "multiplierAt20": 5 },
+    { "material": "Neural Catalyst", "tag": "mana", "multiplierAt20": 5 },
+    { "material": "Carapace Catalyst", "tag": "defences", "multiplierAt20": 5 },
+    { "material": "Xoph's Catalyst", "tag": "fire", "multiplierAt20": 5 },
+    { "material": "Tul's Catalyst", "tag": "cold", "multiplierAt20": 5 },
+    { "material": "Esh's Catalyst", "tag": "lightning", "multiplierAt20": 5 },
+    { "material": "Chayula's Catalyst", "tag": "chaos", "multiplierAt20": 5 },
+    { "material": "Uul-Netol's Catalyst", "tag": "physical", "multiplierAt20": 5 },
+    { "material": "Reaver Catalyst", "tag": "attack", "multiplierAt20": 5 },
+    { "material": "Sibilant Catalyst", "tag": "caster", "multiplierAt20": 5 },
+    { "material": "Skittering Catalyst", "tag": "speed", "multiplierAt20": 5 },
+    { "material": "Adaptive Catalyst", "tag": "attribute", "multiplierAt20": 5 }
+  ],
+  "materialClassRules": {
+    "Greater Essence of Insulation": {
+      "grade": "greater",
+      "byClass": {
+        "Body Armours": "FireResist6", "Helmets": "FireResist6", "Gloves": "FireResist6", "Boots": "FireResist6",
+        "Tower Shields": "FireResist6", "Crest Shields": "FireResist6", "Targes": "FireResist6", "Bucklers": "FireResist6",
+        "Foci": "FireResist6", "Belts": "FireResist6", "Rings": "FireResist6", "Amulets": "FireResist6"
+      }
+    },
+    "Greater Essence of Thawing": {
+      "grade": "greater",
+      "byClass": {
+        "Body Armours": "ColdResist6", "Helmets": "ColdResist6", "Gloves": "ColdResist6", "Boots": "ColdResist6",
+        "Tower Shields": "ColdResist6", "Crest Shields": "ColdResist6", "Targes": "ColdResist6", "Bucklers": "ColdResist6",
+        "Foci": "ColdResist6", "Belts": "ColdResist6", "Rings": "ColdResist6", "Amulets": "ColdResist6"
+      }
+    },
+    "Greater Essence of Grounding": {
+      "grade": "greater",
+      "byClass": {
+        "Body Armours": "LightningResist6", "Helmets": "LightningResist6", "Gloves": "LightningResist6", "Boots": "LightningResist6",
+        "Tower Shields": "LightningResist6", "Crest Shields": "LightningResist6", "Targes": "LightningResist6", "Bucklers": "LightningResist6",
+        "Foci": "LightningResist6", "Belts": "LightningResist6", "Rings": "LightningResist6", "Amulets": "LightningResist6"
+      }
+    },
+    "Greater Essence of the Body": {
+      "grade": "greater",
+      "byClass": {
+        "Body Armours": "IncreasedLife8", "Helmets": "IncreasedLife8", "Belts": "IncreasedLife8",
+        "Tower Shields": "IncreasedLife8", "Crest Shields": "IncreasedLife8", "Targes": "IncreasedLife8", "Bucklers": "IncreasedLife8",
+        "Boots": "IncreasedLife7", "Gloves": "IncreasedLife7", "Rings": "IncreasedLife7", "Amulets": "IncreasedLife7"
+      }
+    },
+    "Greater Essence of Haste": {
+      "grade": "greater",
+      "byClass": {
+        "Bows": "LocalIncreasedAttackSpeed4", "Crossbows": "LocalIncreasedAttackSpeed4", "Traps": "LocalIncreasedAttackSpeed4"
+      }
+    },
+    "Essence of the Breach": {
+      "grade": "special",
+      "fractured": true,
+      "byClass": { "Rings": "EssenceBreach", "Amulets": "EssenceBreach" }
+    },
+    "Essence of Horror": {
+      "grade": "special",
+      "byClass": { "Gloves": "EssenceLocalRuneAndSoulCoreEffect1", "Boots": "EssenceLocalRuneAndSoulCoreEffect1" }
+    },
+    "Essence of Insanity": {
+      "grade": "special",
+      "byClass": { "Belts": "EssenceCorruptForTwoEnchantments1" }
+    },
+    "Essence of the Sanguar": {
+      "grade": "special",
+      "byClass": { "Wands": "EssenceVampireCorruptedBloodWithEmpoweredSpells1", "Staves": "EssenceVampireCorruptedBloodWithEmpoweredSpells1" }
+    },
+    "Bloodbound Essence": {
+      "grade": "special",
+      "byClass": {
+        "Bows": "EssenceVampireCorruptedBloodWithCriticalHits1", "Crossbows": "EssenceVampireCorruptedBloodWithCriticalHits1",
+        "Spears": "EssenceVampireCorruptedBloodWithCriticalHits1", "Quarterstaves": "EssenceVampireCorruptedBloodWithCriticalHits1",
+        "One Hand Maces": "EssenceVampireCorruptedBloodWithCriticalHits1", "Two Hand Maces": "EssenceVampireCorruptedBloodWithCriticalHits1",
+        "One Hand Swords": "EssenceVampireCorruptedBloodWithCriticalHits1", "Two Hand Swords": "EssenceVampireCorruptedBloodWithCriticalHits1",
+        "Daggers": "EssenceVampireCorruptedBloodWithCriticalHits1", "Talismans": "EssenceVampireCorruptedBloodWithCriticalHits1",
+        "Traps": "EssenceVampireCorruptedBloodWithCriticalHits1"
+      }
+    }
   }
 }

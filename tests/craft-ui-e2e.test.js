@@ -37,7 +37,7 @@ const RAW='Item Class: Bows\nRarity: Normal\nFIXTURE <img src=x>\nItem Level: 65
 const docFor=(name='Warmonger Bow',ownerKey='')=>({ok:true,item:{baseId:'base',pool:'pool',itemClass:'Bows',
   name,itemLevel:65,rarity:'Normal',limits:[3,3],ownerKey,observed:[{id:'roll',side:'prefix',group:'damage',level:20,label:'25% increased damage'}]}});
 
-function makeUi({paste=()=>docFor(),initial={},feed=true}={}){
+function makeUi({paste=()=>docFor(),initial={},feed=true,stepReply}={}){
   const map=new Map(), shell=new Node('section'), screen=new Node('div');
   map.set('tab-craft',shell);map.set('craft-v2-screen',screen);
   for(const id of ['craft-v2-status','craft-v2-reset','craft-v2-price-status'])map.set(id,new Node(id.endsWith('status')?'p':'button'));
@@ -64,7 +64,7 @@ function makeUi({paste=()=>docFor(),initial={},feed=true}={}){
       },
       async pasteV2(raw){commands.push(['paste',raw]);return paste(raw);},
       async planV2(input){commands.push(['plan',input]);requested=input;return {ok:true,step,risk,refining:false};},
-      async stepV2(input){commands.push(['step',input]);return {ok:true,step:{...step,click:{...step.click,use:'Chaos Orb'}}};},
+      async stepV2(input){commands.push(['step',input]);return stepReply?.(input)??{ok:true,step:{...step,click:{...step.click,use:'Chaos Orb'}}};},
       async variantV2(input){commands.push(['variant',input]);return {ok:true,result:input.kind==='shorter'?{average:10,bans:['Divine Orb']}:
         { plans:[{kind:'overall',title:'Best overall value',step,risk},
           {kind:'safe',title:'Safest for your budget',step:{...step,click:{use:'Orb of Augmentation'}},risk:{...risk,insideBudgetPct:80}},
@@ -176,13 +176,13 @@ test('after a changed copy the step follows it, details exposes local save only 
   assert.equal(ui.commands.some(x=>x[0]==='details-link'),false);
 });
 
-test('stale worker reply is ignored after leaving Craft and resume has no paste',async()=>{
+test('stale worker reply is ignored after New craft and resume has no paste',async()=>{
   const ui=makeUi();
   await chooseGoals(ui);
   await ui.map.get('craft-v2-price-status').click();
   await ui.choose('Find a plan');
   const id=ui.current().clientRequestId;
-  ui.session.onHidden();
+  await ui.map.get('craft-v2-reset').click();
   ui.progress({clientRequestId:id,ok:true,step:{click:{use:'STALE'}}});
   ui.session.onTabOpened();
   assert.match(ui.screen.textContent,/Carry on with/);
@@ -197,4 +197,37 @@ test('offline no-trade mode never submits market quotes',async()=>{
   await ui.choose('Find a plan');
   assert.match(ui.map.get('craft-v2-status').textContent,/No market prices were used/);
   assert.equal(ui.commands.filter(x=>x[0]==='plan').length,0);
+});
+
+test('R1-7/8/12: hidden Craft session resumes a confirmed roll and Back then Start uses the new step',async()=>{
+  let copies=0;
+  const ui=makeUi({
+    paste:()=>{
+      const out=docFor();
+      if(copies++)out.item.observed.push({id:'gain',group:'damage',side:'prefix',level:35,label:'35% increased damage'});
+      return out;
+    },
+    stepReply:()=>({ok:true,step:{click:{use:'Finished',cost:0,omens:[]},chance:{kept:0},stop:false}}),
+  });
+  await ui.choose("Paste the item I'm holding");
+  await ui.choose('Starter 25');await ui.choose('Next');await ui.field('Price of one new base','2');
+  await ui.map.get('craft-v2-price-status').click();
+  await ui.choose('Find a plan');await ui.choose('Start');
+  const oldRequest=ui.current().clientRequestId;
+  const oldCancels=ui.commands.filter(([kind])=>kind==='cancel').length;
+  const line=walk(ui.screen).find(n=>n.attrs.id==='craft-v2-compact-card').nodes[0];
+  assert.match(line.textContent,/Greater Exalted Orb \+ Omen of Greater Exaltation/);
+  ui.session.onHidden();
+  ui.session.onTabOpened();
+  assert.match(ui.screen.textContent,/Greater Exalted Orb/);
+  await ui.session.onHotkeyCapture({itemText:RAW,copyStatus:'copied'});
+  assert.equal(ui.reads(),1,'F3 capture must add no extra clipboard read');
+  assert.equal(ui.commands.filter(([kind])=>kind==='step').length,1);
+  assert.equal(ui.commands.filter(([kind])=>kind==='cancel').length,oldCancels);
+  assert.match(ui.screen.textContent,/Finished/);
+  assert.match(ui.screen.textContent,/Spent on confirmed changes: 2 Ex/);
+  ui.progress({clientRequestId:oldRequest,ok:true,step});
+  await ui.choose('Back');await ui.choose('Start');
+  assert.match(ui.screen.textContent,/Finished/);
+  assert.doesNotMatch(ui.screen.textContent,/Greater Exalted Orb/);
 });

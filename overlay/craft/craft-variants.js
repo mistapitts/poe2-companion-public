@@ -67,7 +67,7 @@ function rankedPlans(best,request,{solve=solveCraft,options={},trials=20000}={})
   const first=stepCard(best);
   if(first.budgetWarning)return {plans:[{kind:'overall',title:'Best overall value',cost:null,risk:null,step:first}],nudges:[],unavailable:[],stashRegex:[]};
   const overall=riskOf(best,{trials});
-  const rows=[{kind:'overall',title:'Best overall value',cost:best.values[best.start],risk:overall,step:stepCard(best)}];
+  const rows=[{kind:'overall',title:'Best overall value',cost:first.remaining.average??best.values[best.start],risk:overall,step:first}];
   const seen=new Set([goalKey(request)+'||0']);
   const candidates=[], nudges=[], rejected=[];
   for(const row of poolVariants(best,request)){

@@ -8,7 +8,7 @@ const MARK = 1 << 19, UP = 1 << 20, MG = 1 << 21, MP = 1 << 22, BLOOD = 1 << 23;
 const ID = LOCK - 1;
 const SIDES = ['prefix', 'suffix'];
 const key = x => typeof x === 'string' ? x.toLowerCase().replace(/[?']/g, '').replace(/[^a-z0-9]+/g, ' ').trim() : '';
-const idKey = x => typeof x === 'string' && /^[a-z0-9_./:-]{1,240}$/i.test(x);
+const idKey = x => typeof x === 'string' && /^[a-z0-9_./:%'-]{1,240}$/i.test(x);
 const own = (obj, name) => obj && Object.hasOwn(obj, name) ? obj[name] : undefined;
 const number = (x, lo, hi, label) => {
   if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) fail('INPUT', 'Check ' + label + '.');
@@ -82,43 +82,94 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const regular = rows.slice(1);
   // Optional pools must be pinned by the bundled data, never filled in from labels or caller text.
   const materialRules = [];
-  for (const [mat, entry] of Object.entries(pack.materialResults || {})) {
+  // Only structured, pool-bound outcomes are evidence. A currency name,
+  // descriptive coverage string or market ID alone cannot prove its result.
+  const materialResults=pack.materialResults??FLOOR_DATA.materialResults??{};
+  const materialClassRules=pack.materialClassRules??FLOOR_DATA.materialClassRules??{};
+  const revealResults=pack.revealResults??FLOOR_DATA.revealResults??{};
+  const bloodforgedResults=pack.bloodforgedResults??FLOOR_DATA.bloodforgedResults??{};
+  const catalystRules=(pack.catalystRules??FLOOR_DATA.catalystRules??[]).filter(spec=>
+    typeof spec?.material==='string'&&typeof spec.tag==='string'&&
+    regular.some(row=>row.tags?.includes(spec.tag))&&Number.isFinite(spec.multiplierAt20)&&
+    spec.multiplierAt20>1&&spec.multiplierAt20<=10);
+  const seenMaterials = new Set();
+  for (const [mat, entry] of Object.entries(materialResults)) {
     const selected = own(entry?.byPool, request.pool);
     const grade = entry?.grade;
     if (!selected || !['lesser','normal','greater','perfect','special','alloy'].includes(grade)) continue;
     const id = typeof selected === 'string' ? selected : selected.id;
     const mod = own(pack.mods,id);
     if (!mod || (mod.from === 'roll' && !bases.has(id))) continue;
-    if (mod.level <= itemLevel) materialRules.push({ material: mat, grade, row: add(id,mod), fractured: entry.fractured === true });
+    if (mod.level <= itemLevel) {
+      materialRules.push({ material: mat, grade, row: add(id,mod), fractured: entry.fractured === true });
+      seenMaterials.add(mat);
+    }
+  }
+  if (base?.cls) for (const [mat, entry] of Object.entries(materialClassRules)) {
+    if (seenMaterials.has(mat)) continue;
+    const id = own(entry?.byClass, base.cls);
+    const grade = entry?.grade;
+    if (typeof id !== 'string' || !['lesser','normal','greater','perfect','special','alloy'].includes(grade)) continue;
+    const mod = own(pack.mods, id);
+    if (!mod || (mod.from === 'roll' && !bases.has(id))) continue;
+    if (mod.level <= itemLevel) materialRules.push({ material: mat, grade, row: add(id, mod), fractured: entry.fractured === true });
   }
   const locked = SIDES.map(side => add('_hidden_' + side, { side, level: 1, family: '_unknown_' + side, name: 'Hidden modifier' }, { virtual: true }));
   const revealRows = [[],[]];
-  for (const entry of (own(pack.revealResults, request.pool) || [])) {
+  const hasPoolReveals = Object.hasOwn(revealResults, request.pool);
+  for (const entry of (own(revealResults, request.pool) || [])) {
     const mod = own(pack.mods,entry?.id);
     if (mod && mod.level <= itemLevel && ['ordinary','ulaman','amanamu','kurgal'].includes(entry.kind)) {
       const row = add(entry.id, mod); revealRows[row.side].push({ row, kind: entry.kind });
     }
   }
+  // Well of Souls reveals draw from ordinary pool rolls plus any pool-verified desecrated lord mods.
+  if (hasPoolReveals) {
+    const seenReveal = [new Set(revealRows[0].map(x=>x.row.id)), new Set(revealRows[1].map(x=>x.row.id))];
+    for (const row of regular) {
+      if (row.level <= itemLevel && !seenReveal[row.side].has(row.id)) {
+        revealRows[row.side].push({ row, kind: 'ordinary' });
+      }
+    }
+  }
+  const bloodforgedRules = [];
+  const poolVials = own(bloodforgedResults, request.pool) || {};
+  const vialNames = Object.keys(poolVials).sort();
+  for (let vi = 0; vi < vialNames.length && vi < 7; vi++) {
+    const vial = vialNames[vi];
+    const modIds = Array.isArray(poolVials[vial]) ? poolVials[vial] : [];
+    const vialRows = [];
+    for (const id of modIds) {
+      const mod = own(pack.mods, id);
+      if (mod && mod.side === 'suffix' && mod.level <= itemLevel) vialRows.push(add(id, mod));
+    }
+    if (vialRows.length) bloodforgedRules.push({ vial, code: (vi + 1) << 27, rows: vialRows });
+  }
+  const specialRows = [...materialRules.map(x => x.row), ...revealRows.flat().map(x => x.row), ...bloodforgedRules.flatMap(x => x.rows)];
   for (const g of goals) {
     const possible = new Set(rows.slice(1).filter(r => !r.virtual && r.side === g.side && r.level <= itemLevel && r.level >= g.minLevel &&
-      (bases.has(r.id) || materialRules.some(x => x.row === r) || revealRows.flat().some(x => x.row === r)) && g.families.includes(r.family)).map(r => r.family));
+      (bases.has(r.id) || specialRows.includes(r)) && g.families.includes(r.family)).map(r => r.family));
     if (possible.size < g.count) fail('UNREACHABLE', 'One of the goals cannot roll at this item level in this verified pool.');
   }
   const floors = new Map([0,35,40,44,50,70].map(f => [f, floorRows(regular, itemLevel, f)]));
   // Full-family model for small graphs; larger pools use the Blueprint's
   // level-band/slot summary so ordinary junk does not explode the state count.
-  // Preserve exact families for all goals and verified guaranteed modifiers.
+  // Preserve exact families for goals and verified guaranteed modifiers (not all ordinary reveal rows).
   const compact = !exact && regular.length > 55;
   const collapse = new Map(), buckets = new Map();
-  const keepFamilies = new Set([...goals.flatMap(g=>g.families),...materialRules.map(m=>m.row.family),
-    ...revealRows.flat().map(x=>x.row.family)]);
-  const exactFamilyKeep = new Set([...materialRules.map(m=>m.row.family),...revealRows.flat().map(x=>x.row.family)]);
+  const goalFamilies = new Set(goals.flatMap(g=>g.families));
+  const keepFamilies = new Set([...goalFamilies,...materialRules.map(m=>m.row.family),
+    ...revealRows.flat().filter(x=>goalFamilies.has(x.row.family)).map(x=>x.row.family),
+    ...bloodforgedRules.flatMap(x=>x.rows).filter(r=>goalFamilies.has(r.family)).map(r=>r.family)]);
+  const exactFamilyKeep = new Set([...materialRules.map(m=>m.row.family)]);
   const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
   const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
-  if (compact) for (const row of regular) {
+  if (compact) for (const row of rows.slice(1)) {
+    if (row.virtual) continue;
     const preserveFamily=keepFamilies.has(row.family);
     // Guaranteed modifiers keep their precise level for blocked-family and floor validation.
-    if (materialRules.some(m=>m.row===row) || revealRows.some(list=>list.some(x=>x.row===row))) continue;
+    if (materialRules.some(m=>m.row===row)) continue;
+    if (row.from !== 'roll' && preserveFamily) continue;
     const goalGroup = goals.findIndex(g => g.side === row.side && g.families.includes(row.family));
     const useFlexGroup = goalGroup >= 0 && goals[goalGroup].families.length > 1 && !exactFamilyKeep.has(row.family);
     const familyKey = useFlexGroup ? `_goal_group_${goalGroup}` : (preserveFamily ? row.family : '*');
@@ -157,9 +208,9 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   }
   const canonical = list => list.map(slot=>(slot&~ID)|(collapse.get(slot&ID)||(slot&ID))).sort((a,b)=>a-b);
   return { pack, base, pool:request.pool, goals, limits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
-    compact,collapse,canonical,junkFamilyCount,keepFamilies,
+    bloodforgedRules, compact,collapse,canonical,junkFamilyCount,keepFamilies,catalystRules,
     hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
-    ruleVersion: LEDGER.ruleVersion + '/planner-2' };
+    ruleVersion: LEDGER.ruleVersion + '/planner-2-r2' };
 }
 
 function hitMask(model, slots) {
@@ -175,6 +226,7 @@ function countBits(n) { let sum=0; for (;n;n &= n-1) sum++; return sum; }
 function rootState(model, item) {
   if (!item) return { rarity:0, slots:[] };
   const rarity = ['normal','magic','rare'].indexOf(key(item.rarity));
+  if(item.unmodifiable===true)fail('LOCKED_ITEM','This item cannot be changed.');
   if (rarity < 0 || item.corrupted || item.sanctified || item.mirrored || item.unidentified || item.isShortFormat ||
       item.unresolvedLines?.length || item.unreadLines?.length) fail('INPUT','Use an identified, unaltered full in-game copy.');
   if (!Array.isArray(item.mods) || item.mods.length > 8 ||
@@ -186,12 +238,15 @@ function rootState(model, item) {
     let i = model.byId.get(m?.id);
     const flagMark = ({normal:MARK,greater:MARK|MG,perfect:MARK|MP,upgrading:MARK|UP,blood:MARK|BLOOD})[m?.mark];
     if (m?.unrevealed && side >= 0) return model.hidden[side];
-    if (flagMark && side >= 0 && !(flagMark & UP)) i ||= model.hidden[side] & ID;
+    if (flagMark && side >= 0) i ||= model.hidden[side] & ID;
     const row = model.rows[i];
     if (!row || row.side !== side || (row.virtual && !flagMark) || (m.mark && !flagMark) ||
         (!row.virtual && !flagMark && families.has(row.family))) fail('UNVERIFIED_ITEM','A pasted modifier could not be safely matched to this pool.');
     if (!row.virtual && !flagMark) families.add(row.family);
-    return i | (m.fractured ? LOCK : 0) | (m.crafted ? CRAFT : 0) | (m.desecrated ? DESECRATE : 0) | (flagMark || 0);
+    const vialBit = (flagMark & BLOOD) && m.bloodmarkLord
+      ? (model.bloodforgedRules?.find(r => key(r.vial) === key('Bloodvial of ' + m.bloodmarkLord))?.code || 0)
+      : 0;
+    return i | (m.fractured ? LOCK : 0) | (m.crafted ? CRAFT : 0) | (m.desecrated ? DESECRATE : 0) | (flagMark || 0) | vialBit;
   }).sort((a,b)=>a-b);
   if ((rarity===0 && slots.length) || (rarity===1 && slots.length>2) ||
       SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>model.limits[i]) ||

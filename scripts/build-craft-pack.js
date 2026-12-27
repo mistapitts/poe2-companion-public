@@ -32,7 +32,7 @@ const clean = value => String(value || '').replace(/\[[^|\]]+\|([^\]]+)\]/g,'$1'
 const validLevel = value => Number.isSafeInteger(value) && value >= 0 && value <= 100;
 const fail = message => { throw new Error(message); };
 
-function modifier(raw, id, side, family, level) {
+function modifier(raw, id, side, family, level, from = 'roll') {
   if (!raw || !validLevel(level) || (raw.required_level != null && raw.required_level !== level)) fail('Unverified level for ' + entryLabel(id));
   const name = clean(raw.name);
   const lines = clean(raw.text).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -41,16 +41,43 @@ function modifier(raw, id, side, family, level) {
     if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) fail('Invalid roll bounds for ' + entryLabel(id));
     return [min,max];
   });
-  if (!rolls.length || lines.some(line => line.length > 500)) fail('Cannot verify modifier wording for ' + entryLabel(id));
-  return {name,side,level,family,lines,rolls,tags:[...new Set((raw.tags || []).filter(tag=>typeof tag==='string'))].sort(lexical),
-    from:raw.domain === 'desecrated' ? 'desecrated' : 'roll'};
+  if ((from === 'roll' && !rolls.length) || lines.some(line => line.length > 500)) fail('Cannot verify modifier wording for ' + entryLabel(id));
+  const rawTags = Array.isArray(raw.implicit_tags) && raw.implicit_tags.length ? raw.implicit_tags : (raw.tags || []);
+  return {name,side,level,family,lines,rolls,tags:[...new Set(rawTags.filter(tag=>typeof tag==='string'))].sort(lexical),
+    from: from === 'roll' ? (raw.domain === 'desecrated' ? 'desecrated' : 'roll') : from};
 }
 
 function entryLabel(value) { return String(value).slice(0,120); }
 
+const VIAL_BY_TAG = Object.freeze({
+  conquerors_karui_mod: 'Bloodvial of Komaki',
+  conquerors_ezomyte_mod: 'Bloodvial of Eldra',
+  conquerors_maraketh_mod: 'Bloodvial of Rithva',
+  conquerors_vampire_mod: 'Bloodvial of Sevira',
+});
+const SPECIAL_ESSENCE_IDS = Object.freeze([
+  'EssenceBreach',
+  'EssenceLocalRuneAndSoulCoreEffect1',
+  'EssenceCorruptForTwoEnchantments1',
+  'EssenceVampireCorruptedBloodWithEmpoweredSpells1',
+  'EssenceVampireCorruptedBloodWithCriticalHits1',
+]);
+
+function spawnWeightFor(raw, tagSet) {
+  for (const entry of (raw.spawn_weights || [])) {
+    if (tagSet.has(entry.tag)) return Number(entry.weight) || 0;
+  }
+  return 0;
+}
+
 function compileCraftPack({ bases, mods, byBase }) {
-  const pack = { schema:1,client:'1.0.1.2.2',pools:Object.create(null),bases:Object.create(null),mods:Object.create(null) };
+  const pack = {
+    schema:1,client:'1.0.1.2.2',
+    pools:Object.create(null),bases:Object.create(null),mods:Object.create(null),
+    revealResults:Object.create(null),bloodforgedResults:Object.create(null),
+  };
   const seen = new Map();
+  const poolBaseTags = new Map();
   for (const [cls, variants] of entries(byBase)) {
     if (!RELEASED_CLASSES.has(cls)) continue;
     for (const [,variant] of entries(variants)) {
@@ -60,7 +87,7 @@ function compileCraftPack({ bases, mods, byBase }) {
       const modIds = new Set();
       for (const side of ['prefix','suffix']) for (const [family, tiers] of entries(variant.mods?.[side])) {
         for (const [id, level] of entries(tiers)) {
-          const row = modifier(mods[id], id, side, family, level);
+          const row = modifier(mods[id], id, side, family, level, 'roll');
           if (Object.hasOwn(pack.mods,id) && JSON.stringify(pack.mods[id])!==JSON.stringify(row)) fail('Conflicting modifier record: ' + entryLabel(id));
           pack.mods[id]=row; modIds.add(id);
         }
@@ -86,8 +113,45 @@ function compileCraftPack({ bases, mods, byBase }) {
         if (prior && JSON.stringify(prior)!==JSON.stringify(row)) fail('Conflicting base assignment: '+entryLabel(id));
         seen.set(id,row);
         pack.bases[id]=row;
+        if (!poolBaseTags.has(pool) && Array.isArray(raw.tags)) poolBaseTags.set(pool, new Set(raw.tags));
       }
     }
+  }
+  const desecSource = entries(mods).filter(([,raw]) => raw?.domain === 'desecrated' && ['prefix','suffix'].includes(raw.generation_type) && raw.name && raw.text);
+  const conqSource = entries(mods).filter(([,raw]) => raw?.domain === 'conquerors' && raw.generation_type === 'suffix' && raw.name && raw.text);
+  for (const [pool, tagSet] of [...poolBaseTags.entries()].sort(([a],[b]) => lexical(a,b))) {
+    const reveals = [];
+    for (const [id, raw] of desecSource) {
+      if (spawnWeightFor(raw, tagSet) <= 0) continue;
+      const tags = raw.implicit_tags || [];
+      const kind = tags.includes('ulaman_mod') ? 'ulaman' : tags.includes('amanamu_mod') ? 'amanamu' : tags.includes('kurgal_mod') ? 'kurgal' : 'ordinary';
+      const family = (Array.isArray(raw.groups) && raw.groups[0]) || raw.type || id;
+      const level = Number.isSafeInteger(raw.required_level) && raw.required_level >= 1 ? raw.required_level : 1;
+      const row = modifier(raw, id, raw.generation_type, family, level, 'desecrated');
+      if (!Object.hasOwn(pack.mods, id)) pack.mods[id] = row;
+      reveals.push({ id, kind });
+    }
+    if (reveals.length) pack.revealResults[pool] = reveals;
+    const vials = Object.create(null);
+    for (const [id, raw] of conqSource) {
+      if (spawnWeightFor(raw, tagSet) <= 0) continue;
+      const vialTag = (raw.implicit_tags || []).find(t => Object.hasOwn(VIAL_BY_TAG, t));
+      if (!vialTag) continue;
+      const vial = VIAL_BY_TAG[vialTag];
+      const family = (Array.isArray(raw.groups) && raw.groups[0]) || raw.type || id;
+      const level = Number.isSafeInteger(raw.required_level) && raw.required_level >= 1 ? raw.required_level : 65;
+      const row = modifier(raw, id, 'suffix', family, level, 'bloodforged');
+      if (!Object.hasOwn(pack.mods, id)) pack.mods[id] = row;
+      (vials[vial] ||= []).push(id);
+    }
+    if (Object.keys(vials).length) pack.bloodforgedResults[pool] = vials;
+  }
+  for (const id of SPECIAL_ESSENCE_IDS) {
+    const raw = mods[id];
+    if (!raw || !['prefix','suffix'].includes(raw.generation_type) || !raw.name || !raw.text) continue;
+    const family = (Array.isArray(raw.groups) && raw.groups[0]) || raw.type || id;
+    const level = Number.isSafeInteger(raw.required_level) && raw.required_level >= 1 ? raw.required_level : 1;
+    if (!Object.hasOwn(pack.mods, id)) pack.mods[id] = modifier(raw, id, raw.generation_type, family, level, 'essence');
   }
   return pack;
 }

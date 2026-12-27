@@ -2,11 +2,40 @@
 
 const { createHash }=require('node:crypto');
 const { key, own, fail }=require('./craft-rules');
-const { parsePoe2Item,isLikelyPoeItem }=require('../../hub/item-parser');
+const { parsePoe2Item,isLikelyPoeItem,normalizeModTemplate }=require('../../hub/item-parser');
 
 const normalForm=x=>String(x||'').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1')
+  .replace(/(\d),(?=\d{3}\b)/g,'$1')
   .replace(/\(?[-+?]?\d+(?:\.\d+)?(?:\s*[-?]\s*[-+?]?\d+(?:\.\d+)?)?\)?/g,'#')
   .replace(/\+\s*#/g,'#').trim().replace(/\s+/g,' ').toLowerCase();
+// The pack stores internal units. Item text and tier ranges use display units.
+const displayLine = x => String(x ?? '').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1');
+function displayedBounds(line) {
+  const tokens = displayLine(line).replace(/(\d),(?=\d{3}\b)/g,'$1')
+    .matchAll(/\(\s*([+-]?\d+(?:\.\d+)?)\s*[-\u2013]\s*([+-]?\d+(?:\.\d+)?)\s*\)|([+-]?\d+(?:\.\d+)?)/g);
+  return [...tokens].map(([,low,high,single])=>{
+    const a=Number(low??single),b=Number(high??single);
+    return [Math.min(a,b),Math.max(a,b)];
+  });
+}
+const shownLine = row => row.craftRollText ? normalizeModTemplate(row.craftRollText).text : row.text;
+function matchesDisplayedLines(observed, templates) {
+  const used = new Set();
+  function match(i){
+    if(i===observed.length)return true;
+    const row=observed[i], copied=shownLine(row);
+    const nums=row.baseNumbers??row.numbers??displayedBounds(copied).map(([n])=>n);
+    for(const [j,line] of templates.entries()){
+      if(used.has(j)||normalForm(line)!==normalForm(copied))continue;
+      const ranges=displayedBounds(line);
+      if(nums.length!==ranges.length||!nums.every((n,k)=>Number.isFinite(n)&&
+          n>=ranges[k][0]-1e-6&&n<=ranges[k][1]+1e-6))continue;
+      used.add(j);if(match(i+1))return true;used.delete(j);
+    }
+    return false;
+  }
+  return observed.length===templates.length&&observed.length<=8&&match(0);
+}
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const sortObject=source=>Object.fromEntries(Object.entries(source).sort(([a],[b])=>a<b?-1:a>b?1:0));
 const text=(x,n=200)=>typeof x==='string'&&x.length<=n&&x.trim()?x.trim():null;
@@ -18,6 +47,7 @@ function pastedItem(raw,baseId,pool,pack){
   if(!item||!base||key(item.baseType)!==key(base.name)||base.pool!==pool||key(item.itemClass)!==key(base.cls)) {
     fail('INPUT','The pasted item is not the selected base. Start a new plan for this item.');
   }
+  if(item.unmodifiable===true)fail('LOCKED_ITEM','This item cannot be changed.');
   if(item.unidentified||item.isShortFormat||item.unreadLines?.length) fail('UNVERIFIED_ITEM','A line of this item could not be read reliably.');
   const groups=new Map(), mods=[];
   for(const m of item.mods||[]){
@@ -29,12 +59,16 @@ function pastedItem(raw,baseId,pool,pack){
     const m=lines[0],side=m.affix;
     if(m.unrevealed){mods.push({side,unrevealed:true});continue;}
     if(m.forgemark){
-      const supported={normal:'normal',greater:'greater',perfect:'perfect'};
+      const supported={normal:'normal',greater:'greater',perfect:'perfect',upgrading:'upgrading',bloodmark:'blood'};
       if(!Object.hasOwn(supported,m.forgemarkGrade))fail('UNVERIFIED_ITEM','This mark needs a verified original modifier or material before it can be priced.');
-      mods.push({side,mark:supported[m.forgemarkGrade]});continue;
+      mods.push({side,mark:supported[m.forgemarkGrade],...(m.bloodmarkLord?{bloodmarkLord:m.bloodmarkLord}:{})});continue;
     }
-    const got=lines.map(l=>normalForm(l.craftRollText||l.text)).sort().join('|');
-    const shortlist=(pack.pools[pool]||[]).filter(id=>{
+    const got=lines.map(l=>normalForm(shownLine(l))).sort().join('|');
+    const candidateIds=new Set(pack.pools[pool]||[]);
+    for(const entry of (own(pack.revealResults,pool)||[]))if(entry?.id)candidateIds.add(entry.id);
+    for(const ids of Object.values(own(pack.bloodforgedResults,pool)||{}))for(const id of ids||[])candidateIds.add(id);
+    for(const [id,row] of Object.entries(pack.mods||{}))if(row?.from==='essence')candidateIds.add(id);
+    const shortlist=[...candidateIds].filter(id=>{
       const row=own(pack.mods,id);
       return row?.side===side&&key(row.name)===key(m.modName)&&
         row.lines.flatMap(l=>l.split('\n')).map(normalForm).sort().join('|')===got;
@@ -42,8 +76,7 @@ function pastedItem(raw,baseId,pool,pack){
     const exact=shortlist.filter(id=>{
       const row=pack.mods[id];
       if(Number.isInteger(m.modIlvlHint)&&row.level!==m.modIlvlHint)return false;
-      const nums=lines.flatMap(l=>l.baseNumbers||l.numbers||[]);
-      return nums.length===row.rolls.length&&nums.every((n,i)=>Number.isFinite(n)&&n>=Math.min(...row.rolls[i])&&n<=Math.max(...row.rolls[i]));
+      return matchesDisplayedLines(lines,row.lines.flatMap(l=>l.split('\n')));
     });
     if(exact.length!==1)fail('UNVERIFIED_ITEM','One of the real modifier tiers has not been identified. Review the paste before using a currency.');
     mods.push({ id:exact[0], side, fractured:m.fractured===true,crafted:m.crafted===true,desecrated:m.desecrated===true });
@@ -86,10 +119,14 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
   const saleValues=(Array.isArray(input.saleValues)?input.saleValues.slice(0,64):[]).filter(x=>
     x&&Number.isFinite(x.fastSell)&&Number.isInteger(x.mask))
     .map(x=>({fastSell:x.fastSell,mask:x.mask,confidence:x.confidence==='red'?'red':'known'}));
+  const halfDone=(Array.isArray(input.halfDone)?input.halfDone.slice(0,12):[]).filter(x=>
+    x&&Number.isFinite(x.price)&&x.price>=0&&x.price<=1e9&&x.item&&typeof x.item==='object')
+    .map(x=>({title:text(x.title,85)||undefined,price:x.price,item:x.item}));
   const request={ pool,baseId,itemLevel,goals,basePrice:input.basePrice,finishedPrice:input.finishedPrice,budget:input.budget,
-    item,bans,limits:item?.limits,prices:sortObject(Object.fromEntries(outPrices)),saleValues,preferFewerClicks:input.preferFewerClicks===true,
+    item,bans,limits:item?.limits,prices:sortObject(Object.fromEntries(outPrices)),saleValues,
+    ...(halfDone.length?{halfDone}:{}),preferFewerClicks:input.preferFewerClicks===true,
     priceHour:priceHour??null };
   request.planShape=hash({ pool,baseId,itemLevel,goals,bans,item,limits:request.limits });
   return request;
 }
-module.exports={hash,sortObject,pastedItem,normalizePlan};
+module.exports={hash,sortObject,pastedItem,normalizePlan,displayedBounds};

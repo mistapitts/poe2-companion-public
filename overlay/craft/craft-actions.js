@@ -1,6 +1,6 @@
 'use strict';
 
-const { FLOOR_DATA,key,own,ID,LOCK,CRAFT,DESECRATE,MARK,UP,MG,MP,BLOOD } = require('./craft-rules');
+const { FLOOR_DATA,key,fail,ID,LOCK,CRAFT,DESECRATE,MARK,UP,MG,MP,BLOOD } = require('./craft-rules');
 const TITLES = {
   transmute:'Orb of Transmutation', augment:'Orb of Augmentation', regal:'Regal Orb',
   exalt:'Exalted Orb', alchemy:'Orb of Alchemy', chaos:'Chaos Orb', annul:'Orb of Annulment',
@@ -55,7 +55,7 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
       }
       if (kind === 'exalt' && jewellery.test(model.base?.cls || '')) {
         // Do not assign an unverified multiplier to an unclassified modifier.
-        for (const spec of model.pack.catalystRules || []) {
+        for (const spec of model.catalystRules) {
           if (!spec?.tag || !spec.material || !Number.isFinite(spec.multiplierAt20) || spec.multiplierAt20 <= 1 || spec.multiplierAt20 > 10) continue;
           for (const side of [-1,0,1]) add(kind,name,{floor,side,tag:spec.tag,mult:spec.multiplierAt20,
             omens:[omen('Catalysing Exaltation'),...(side>=0?[omen(sid(side)+' Exaltation')]:[])],
@@ -109,11 +109,11 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
       add('mark',marks[i][group],{flag,floor:[0,35,50,0][i],check:['U13','U15']});
     }
     if (/jewels/i.test(cls)) add('mark','Raw Bloodstone',{flag:0,check:['U13','U15']});
-    for (const [mat,blood] of Object.entries(model.pack.bloodforgedResults || {})) {
-      const results=own(blood,model.pool);
-      if (!Array.isArray(results)||!results.length || model.itemLevel<65) continue;
-      const pool=results.map(id=>model.rows[model.byId.get(id)]).filter(row=>row?.side===1);
-      if (pool.length===results.length) add('mark',mat,{side:1,flag:BLOOD,bloodPool:pool,check:['U14']});
+    // Blueprint §1.6 Rule 4: only offer a Bloodvial when at least one verified Bloodforged suffix matches a goal.
+    for (const spec of (model.bloodforgedRules || [])) {
+      if (model.itemLevel >= 65 && spec.rows.some(r => r.goal >= 0)) {
+        add('mark', spec.vial, { side: 1, flag: BLOOD, bloodCode: spec.code, check: ['U14'] });
+      }
     }
     add('forge',null,{where:"Varric's bench in Clearfell",check:['U13','U15']});
   }
@@ -124,7 +124,7 @@ module.exports = { actionsFor, catalystCount, TITLES };
 
 const { hitMask,countBits } = require('./craft-rules');
 const LORD_BITS = { ulaman:1<<24, amanamu:1<<25, kurgal:1<<26 };
-const DROP_BITS = (1<<24)|(1<<25)|(1<<26);
+const VIAL_MASK = 7 << 27;
 
 function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } = {}) {
   const { rarity,slots } = state;
@@ -141,18 +141,18 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     const roomSide = s=>limit[s]-mods.filter(code=>rowFor(code).side===s).length;
     return side<0?roomSide(0)+roomSide(1)>=count:roomSide(side)>=count;
   };
-  const rollPool = (mods,r,side,floor) => (model.floors.get(floor)||[]).filter(row=>{
+  const rollPool = (mods,r,side,floor,useExact=exact) => (model.floors.get(floor)||[]).filter(row=>{
     if ((side>=0&&row.side!==side) || !canAdd(mods,r,row.side)) return false;
     if (blocked(mods,row.family)) return false;
-    const rep = !exact && model.compact ? model.rows[model.collapse.get(row.index)||row.index] : null;
+    const rep = !useExact && model.compact ? model.rows[model.collapse.get(row.index)||row.index] : null;
     if (rep && rep.flexCount > 1) return true;
     if (rep && !rep.junk && blocked(mods,rep.family)) return false;
     return true;
   });
   const weight = row => row.weight * (a.tag && row.tags?.includes(a.tag) ? a.mult : 1);
   let impossible=false;
-  const oneDraw = (r,mods,side) => {
-    if (!exact && model.compact) {
+  const oneDraw = (r,mods,side,useExact=exact) => {
+    if (!useExact && model.compact) {
       const bucketList = model.compactFloors?.get(a.floor);
       if (!bucketList || !bucketList.length) return null;
       const limit = r === 1 ? [1, 1] : model.limits;
@@ -198,17 +198,45 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
       }
       return total > 0 ? { grouped: out, total } : null;
     }
-    const eligible=rollPool(mods,r,side,a.floor);
+    const eligible=rollPool(mods,r,side,a.floor,useExact);
     if (!eligible.length) return null;
     const grouped=new Map();
     for(const row of eligible) {
-      const idx=exact?row.index:(model.collapse.get(row.index)||row.index);
+      const idx=useExact?row.index:(model.collapse.get(row.index)||row.index);
       const w=weight(row);
       if(w>0)grouped.set(idx,(grouped.get(idx)||0)+w);
     }
     const total=[...grouped.values()].reduce((sum,w)=>sum+w,0);
     if(!total) return null;
     return { grouped, total };
+  };
+  // Compact after every draw, not only at the final emit. For an exact
+  // pasted item the first draw still excludes its actual occupied families.
+  // Later draws use the same grouped assumptions as the solved policy.
+  const layers = (r,mods,side,left,p,useExact) => {
+    let layer = new Map([['', { mods, p }]]);
+    for (let step = 0; step < left; step++) {
+      const nextLayer = new Map();
+      for (const entry of layer.values()) {
+        tick();
+        const d = oneDraw(r,entry.mods,side,useExact && (!model.compact || step===0));
+        if (!d) return null;
+        for (const [index,w] of d.grouped) {
+          const cand=model.canonical([...entry.mods,index]);
+          const k=cand.join(',');
+          const prev=nextLayer.get(k);
+          const mass=entry.p*w/d.total;
+          if(prev)prev.p+=mass;
+          else {
+            if(nextLayer.size>=8192)fail(exact?'REPLAN_REQUIRED':'OVER_BUDGET',
+              'This currency has too many possible results for a reliable plan. Try fewer goals.');
+            nextLayer.set(k,{mods:cand,p:mass});
+          }
+        }
+      }
+      layer=nextLayer;
+    }
+    return layer;
   };
   const rolls = (r,mods,side,left,p)=>{
     if (left === 1) {
@@ -218,26 +246,9 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
       for (const [index,w] of d.grouped) send(r,[...mods,index],p*w/d.total);
       return;
     }
-    // Breadth-first canonical multiset merging avoids factorial blowup on multi-draw orbs (Alchemy 4 draws, Greater Exaltation 2 draws).
-    let layer = new Map([['', { mods, p }]]);
-    for (let step = 0; step < left; step += 1) {
-      const nextLayer = new Map();
-      for (const entry of layer.values()) {
-        tick();
-        const d = oneDraw(r, entry.mods, side);
-        if (!d) { impossible = true; return; }
-        for (const [index, w] of d.grouped) {
-          const cand = exact ? [...entry.mods, index] : model.canonical([...entry.mods, index]);
-          const k = cand.join(',');
-          const prev = nextLayer.get(k);
-          const mass = entry.p * w / d.total;
-          if (prev) prev.p += mass;
-          else nextLayer.set(k, { mods: cand, p: mass });
-        }
-      }
-      layer = nextLayer;
-    }
-    for (const entry of layer.values()) send(r, entry.mods, entry.p);
+    const layer=layers(r,mods,side,left,p,exact);
+    if(!layer){impossible=true;return;}
+    for(const entry of layer.values())send(r,entry.mods,entry.p);
   };
   const fixedAdd = (mods,r,p) => send(r,[...mods,a.guarantee|CRAFT|(a.fractured?LOCK:0)],p);
   const hasLock=slots.some(code=>code&LOCK);
@@ -249,38 +260,14 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
   else if (active==='regal' && rarity===1) rolls(2,slots,-1,1,1);
   else if (active==='exalt' && rarity===2 && canAdd(slots,2,a.side,a.count||1)) rolls(2,slots,a.side,a.count||1,1);
   else if (active==='alchemy' && rarity<2 && !hasLock && !hasMark && !desecrated.length) {
-    if (!exact) {
-      if (!model._alchemyDist) {
-        const dist = [];
-        const savedEmit = emit;
-        let ok = true;
-        let layer = new Map([['', { mods: [], p: 1 }]]);
-        for (let step = 0; step < 4 && ok; step += 1) {
-          const nextLayer = new Map();
-          for (const entry of layer.values()) {
-            tick();
-            const d = oneDraw(2, entry.mods, -1);
-            if (!d) { ok = false; break; }
-            for (const [index, w] of d.grouped) {
-              const cand = model.canonical([...entry.mods, index]);
-              const k = cand.join(',');
-              const prev = nextLayer.get(k);
-              const mass = entry.p * w / d.total;
-              if (prev) prev.p += mass;
-              else nextLayer.set(k, { mods: cand, p: mass });
-            }
-          }
-          layer = nextLayer;
-        }
-        if (ok) for (const entry of layer.values()) dist.push([entry.mods, entry.p]);
-        model._alchemyDist = ok ? dist : null;
-        void savedEmit;
-      }
-      if (!model._alchemyDist) impossible = true;
-      else for (const [m, prob] of model._alchemyDist) send(2, m, prob);
-    } else {
-      rolls(2,[],-1,4,1);
+    // Alchemy replaces the old Normal/Magic item. The root and graph must
+    // share the same four-draw distribution; keep it once per solved model.
+    if (!Object.hasOwn(model,'_alchemyDist')) {
+      const layer=layers(2,[],-1,4,1,false);
+      model._alchemyDist=layer?[...layer.values()].map(x=>[x.mods,x.p]):null;
     }
+    if (!model._alchemyDist) impossible=true;
+    else for (const [m,prob] of model._alchemyDist) send(2,m,prob);
   }
   else if (active==='chaos' && rarity===2 && (!a.whittle||!hasMark)) {
     let candidates=removable(a.side);
@@ -328,10 +315,11 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
       const next=Math.min(...better.map(row=>row.level));
       eligible=better.filter(row=>row.level===next);
     } else if (slot&BLOOD) {
-      // The individual bloodvial changes its pool; a mark without signed local pool evidence cannot be priced.
-      eligible=[];
+      const spec=(model.bloodforgedRules||[]).find(r=>r.code===(slot&VIAL_MASK));
+      eligible=spec?spec.rows.filter(r=>!blocked(rest,r.family)):[];
     }
     const total=eligible.reduce((n,row)=>n+weight(row),0);
+    if (!total) return false;
     for (const row of eligible) send(rarity,[...rest,row.index|LOCK],weight(row)/total);
   } else if (active==='bone'&&rarity===2&&!desecrated.length) {
     let possible=[0,1].filter(side=>(a.side<0||a.side===side)&&model.revealRows[side].length);
@@ -352,11 +340,18 @@ function transition(model, state, a, emit, { value, tick=()=>{}, exact=false } =
     const code=slots[candidate],rest=without(slots,candidate);
     const lord=Object.keys(LORD_BITS).find(k=>code&LORD_BITS[k]);
     const eligible=model.revealRows[rowFor(code).side].filter(x=>!blocked(rest,x.row.family)&&(!lord||x.kind===lord));
-    const options=eligible.map(x=>{
+    if (!eligible.length) return false;
+    const grouped=new Map();
+    for (const x of eligible) {
       const next={rarity,slots:model.canonical([...rest,x.row.index|DESECRATE])};
-      return { next,w:x.row.weight,v:value?value(next):-countBits(hitMask(model,next.slots)) };
-    }).sort((a,b)=>b.v-a.v);
+      const k=next.slots.join(',');
+      const prev=grouped.get(k);
+      if (prev) prev.w+=x.row.weight;
+      else grouped.set(k,{next,w:x.row.weight,v:value?value(next):-countBits(hitMask(model,next.slots))});
+    }
+    const options=[...grouped.values()].sort((a,b)=>b.v-a.v);
     const total=options.reduce((n,x)=>n+x.w,0);
+    if (!total) return false;
     let p=0;
     for (const x of options) { const q=p+x.w/total;x.p=q**3-p**3;p=q; }
     const reroll = options.reduce((n,x)=>n+x.p*x.v,0);

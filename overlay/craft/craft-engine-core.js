@@ -78,19 +78,20 @@ function createProblem(request, options={}) {
     const net=sale.fastSell;
     if(Number.isFinite(net)&&net>0) sales.set(sale.mask,Math.min(net,Math.max(0,base-0.0001)));
   }
-  const states=new StateTable(Math.min(options.maxStates || DEFAULT_STATES,options.slim?65000:DEFAULT_STATES),model.limits[0]+model.limits[1]);
-  const white=states.idOf({rarity:0,slots:[]},true), start=states.idOf({rarity:root.rarity,slots:model.canonical(root.slots)},true);
-  const actions=actionsFor(model,request,options);
-  const tick=options.tick||makeBudget(options);
   const wanted=(1<<model.goals.length)-1;
   const done=s=>hitMask(model,s.slots)===wanted;
+  const terminal=done(root);
+  const states=new StateTable(terminal?2:Math.min(options.maxStates || DEFAULT_STATES,options.slim?65000:DEFAULT_STATES),model.limits[0]+model.limits[1]);
+  const white=states.idOf({rarity:0,slots:[]},true), start=states.idOf({rarity:root.rarity,slots:model.canonical(root.slots)},true);
+  const actions=terminal?[]:actionsFor(model,request,options);
+  const tick=options.tick||makeBudget(options);
   const resetCost=s=>base+clicked-(sales.get(hitMask(model,s.slots))||0);
   const visit=(s,a,cb,value,exact=false)=>{
     let sum=0;
     const legal=transition(model,s,a,(next,p)=>{sum+=p;cb(next,p);},{value,tick,exact});
     return legal&&Math.abs(sum-1)<1e-8;
   };
-  for(let idx=0;idx<states.size;idx++) {
+  for(let idx=0;!terminal&&idx<states.size;idx++) {
     tick();
     const s=states.get(idx);
     if(done(s)) continue;
@@ -99,11 +100,11 @@ function createProblem(request, options={}) {
       visit(s,action,next=>states.idOf(next,true));
     }
   }
-  return { request,model,root,base,buy,cap,clicked,states,white,start,actions,tick,done,resetCost,visit,wanted };
+  return { request,model,root,base,buy,cap,clicked,states,white,start,actions,tick,done,resetCost,visit,wanted,terminal };
 }
 
 // Recompute neighbours for each pass; the graph stores no transition lists.
-function solvePolicy(problem,{ maxRounds=55, evaluatePasses=250, warmPolicy }={}) {
+function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={}) {
   const { states,white,buy,base,actions,tick,done,resetCost,visit,clicked }=problem;
   const n=states.size,order=new Int32Array(n),policy=new Int32Array(n),rank=new Int32Array(n);
   const a=new Float64Array(n),b=new Float64Array(n),values=new Float64Array(n);
@@ -159,6 +160,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=250, warmPolicy }={}
   function evaluate() {
     // Retry probability is separate from item cost, including explicit resets.
     for(let pass=0;pass<evaluatePasses;pass++) {
+      if((pass&15)===0)tick();
       let error=0;
       for(const i of order) {
         tick();
@@ -216,6 +218,12 @@ function solveCraft(request, options={}) {
   let prune=options.prune;
   if(prune==null && Number.isFinite(options.coarseX)) prune=options.coarseX+request.basePrice;
   const problem=createProblem(request,{...options,coarse,prune});
+  if(problem.terminal) {
+    const policy=new Int32Array(problem.states.size).fill(UNSET);
+    const values=new Float64Array(problem.states.size).fill(Infinity);
+    policy[problem.start]=FINISHED;values[problem.start]=0;
+    return {...problem,policy,values,X:0,worth:()=>null,stats:problem.tick.stats?.()};
+  }
   return solvePolicy(problem,options);
 }
 
@@ -236,12 +244,12 @@ function policyEdges(solution,i) {
 }
 
 function exactStep(solution, state, stateId) {
-  const { states,model,actions,values,clicked,white,X,buy,done,resetCost }=solution;
+  const { states,model,actions,values,clicked,X,buy,done,resetCost }=solution;
   if(done(state))return {p:FINISHED,value:0,edges:[]};
   let work=0;
   const tick=()=>{if(++work>35000)fail('REPLAN_REQUIRED','There are too many exact next results. Make a new plan for this item.');};
   const scored=[];
-  if(stateId!==white)scored.push({p:RESET,value:resetCost(state)+X,edges:[],key:[0,0,0,0]});
+  if(state.rarity!==0||state.slots.length)scored.push({p:RESET,value:resetCost(state)+X,edges:[],key:[0,0,0,0]});
   if(Number.isFinite(buy))scored.push({p:BUY,value:buy,edges:[],key:[0,0,0,0]});
   const mask=hitMask(model,state.slots);
   for(const [p,action] of actions.entries()) {
@@ -276,14 +284,41 @@ function exactStep(solution, state, stateId) {
   });
   return {...shortlist[0],limited:work>35000};
 }
+function rootDecision(solution,state=solution.root,i=solution.start) {
+  const initial=state===solution.root&&i===solution.start;
+  if(initial&&solution.initialDecision)return solution.initialDecision;
+  const result=exactStep(solution,state,i);
+  if(result.limited) fail('REPLAN_REQUIRED','There are too many exact next results. Make a new plan for this item.');
+  if(initial)solution.initialDecision=result;
+  return result;
+}
+
+// Match the recommended card for step zero, including Omens, then follow
+// the solved continuation policy. Do not carry this into IPC or disk cache.
+function firstTrialEdges(solution) {
+  if (!solution.request.item||!solution.model.compact) return null;
+  const root=rootDecision(solution), action=solution.actions[root.p];
+  if(root.p===FINISHED)return [];
+  if(root.p===BUY)return [{to:-1,p:1,cost:solution.buy,materials:[],click:'Buy finished'}];
+  if(root.p===RESET)return [{to:solution.white,p:1,cost:solution.resetCost(solution.root)-solution.clicked,
+    gross:solution.base,reset:true,materials:[],click:'Start over'}];
+  return root.edges.map(edge=>({...edge,cost:action.cost,materials:action.materials,
+    click:[action.name||action.kind,...action.omens].join(' + ')}));
+}
+
 function stepCard(solution,item) {
   const { model,states,policy,actions,values,start,base,X,cap }=solution;
   const actual=item ? rootState(model,item):solution.request.item ? solution.root : null;
+  if(actual&&solution.done(actual)){
+    return { click:{use:'Finished',omens:[],cost:0},chance:{kind:'target',hit:0,kept:0,basis:model.basis},
+      if_miss:[],remaining:{average:0},worth:null,stop:false,sell_above:null,buy_below:null,buy_half_below:null,
+      insideBudgetLimit:Number.isFinite(cap)?cap:null,why:'All your goals are already on this item.',
+      flags:[],coverageNote:null,whittling:null,budgetWarning:null };
+  }
   const i=actual?states.idOf({rarity:actual.rarity,slots:model.canonical(actual.slots)}):start;
   if(i<0) fail('REPLAN_REQUIRED','This item differs from the solved plan. Refresh the plan for its exact modifiers.');
   const state=actual||states.get(i);
-  const exact=actual&&model.compact ? exactStep(solution,state,i) : null;
-  if(exact?.limited) fail('REPLAN_REQUIRED','There are too many exact next results. Make a new plan for this item.');
+  const exact=actual&&model.compact ? rootDecision(solution,state,i) : null;
   const p=exact?.p??policy[i], action=actions[p], current=hitMask(model,state.slots), total=exact?.value??values[i];
   const worth=Math.max(0,base+X-total);
   const odds={hit:0,kept:0};
@@ -304,11 +339,19 @@ function stepCard(solution,item) {
       else losses.set(key,branch);
     }
   }
-  const flags=[...new Set(['estimate',...(model.compact?['later unwanted modifiers are grouped']:[]),...(action?.check||[]),...(action?.thin?['thin market']:[])])];
+  const bans=new Set((Array.isArray(solution.request.bans)?solution.request.bans:[]).map(name=>String(name).toLowerCase()));
+  const priced=Object.keys(solution.request.prices||{}).filter(name=>!bans.has(name.toLowerCase()));
+  const missingRules=priced.some(name=>
+    (/Essence|Alloy/i.test(name)&&!model.materialRules.some(x=>x.material===name))||
+    (/\b(?:Jawbone|Rib|Collarbone|Cranium)\b/i.test(name)&&!model.revealRows.some(rows=>rows.length))||
+    (/Omen of Catalysing Exaltation/i.test(name)&&!model.catalystRules.length)||
+    (/^Bloodvial of /i.test(name)&&!model.bloodforgedRules?.some(x=>x.vial===name)));
+  const coverageNote=missingRules?'Some priced materials have no verified result for this item and were not compared.':null;
+  const flags=[...new Set(['estimate',...(coverageNote?[coverageNote]:[]),...(model.compact?['later unwanted modifiers are grouped']:[]),...(action?.check||[]),...(action?.thin?['thin market']:[])])];
   if(model.basis==='community'||model.basis==='mixed estimates') flags.push('Actual cost could be about half or three times as much.');
   const toIgnore=p===RESET||p===BUY;
   const materialThreshold=total-(p!==RESET&&p!==BUY&&p!==FINISHED?solution.clicked:0);
-  const directionOnly=model.basis==='equal'&&model.goals.length>=5;
+  const directionOnly=p!==FINISHED&&model.basis==='equal'&&model.goals.length>=5;
   return {
     click: action?{use:action.name||(action.kind==='reveal'?'Reveal the hidden modifier':'Finish the marked modifier'),
       omens:action.omens,cost:action.cost,where:action.where||'inventory'}:
@@ -316,14 +359,14 @@ function stepCard(solution,item) {
     chance:{kind:'target',...odds,basis:model.basis},
     if_miss:[...losses.values()].sort((a,b)=>b.share-a.share).slice(0,3).map(row=>directionOnly?{...row,worth:null}:row),
     remaining:{average:directionOnly?null:Math.max(0,materialThreshold)}, worth:directionOnly?null:worth,
-    stop:p===RESET||(!toIgnore&&p!==FINISHED&&worth<=1e-8), sell_above:directionOnly?null:worth, buy_below:directionOnly?null:total,buy_half_below:directionOnly?null:worth,
+    stop:p===RESET||(!toIgnore&&p!==FINISHED&&state.rarity!==0&&worth<=1e-8), sell_above:directionOnly?null:worth, buy_below:directionOnly?null:total,buy_half_below:directionOnly?null:worth,
     insideBudgetLimit:Number.isFinite(cap)?cap:null,
     why:p===FINISHED?'All your goals are already on this item.':p===RESET?'Starting with a new base costs less than clearing this one.':
       p===BUY?'Buying the finished item costs less than continuing.':'This click had the lowest average remaining cost among the verified options.',
-    flags, whittling: action?whittleProof(model,state,action):null,
+    flags, coverageNote, whittling: action?whittleProof(model,state,action):null,
     budgetWarning: directionOnly?'Direction only. No reliable price for this many goals.':null,
   };
 }
 
 module.exports={ MEMORY_LIMIT,StateTable,makeBudget,createProblem,solvePolicy,solveCraft,policyEdges,stepCard,
-  exactStep,RESET,FINISHED,BUY };
+  exactStep,firstTrialEdges,RESET,FINISHED,BUY };

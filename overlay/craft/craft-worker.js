@@ -2,7 +2,7 @@
 
 const { isMainThread,parentPort,workerData }=require('node:worker_threads');
 const { performance }=require('node:perf_hooks');
-const { solveCraft,stepCard,makeBudget }=require('./craft-engine-core');
+const { solveCraft,stepCard,makeBudget,firstTrialEdges }=require('./craft-engine-core');
 const { createCraftWeights }=require('./craft-weights');
 const { sampleRisk }=require('./craft-mc');
 const { rankedPlans,marketGuards,banPrice,shorterShopping }=require('./craft-variants');
@@ -66,12 +66,12 @@ function startWorker(port,meta) {
       if(!fast) throw error;
       if(error.code==='CANCELLED')throw error;
       const receipt=errorReceipt(error);
-      emit(id,'refined',{...receipt,refining:false,partial:true,step:stepCard(fast)});
+      emit(id,'result',{...receipt,refining:false,partial:true,step:stepCard(fast)});
       return;
     }
     try {
       const options=settings(true);
-      let adjusted=request, saved=sampleRisk(refined,{tick:options.tick});
+      let adjusted=request, saved=sampleRisk(refined,{tick:options.tick,firstEdges:firstTrialEdges(refined)});
       const notes=marketGuards(saved.materialCounts,request.prices);
       const raised={...effectivePrices};
       for(const row of notes) {
@@ -83,7 +83,7 @@ function startWorker(port,meta) {
       if(notes.some(row=>row.batch&&row.highPrice!=null&&row.highPrice>(effectivePrices[row.name]?.buy??Infinity))){
         adjusted={...request,prices:raised};
         const stress=solveCraft(adjusted,options);
-        const risk=sampleRisk(stress,{tick:options.tick});
+        const risk=sampleRisk(stress,{tick:options.tick,firstEdges:firstTrialEdges(stress)});
         // If a thin material stops being the best play at double price,
         // publish the stressed plan instead of the unstressed suggestion.
         active=stress;saved=risk;

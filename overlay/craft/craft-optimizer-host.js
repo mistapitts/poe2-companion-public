@@ -102,7 +102,7 @@ class CraftOptimizerHost {
     let request;
     try{request=normalizePlan(input,this.pack());}
     catch(error){await this.cancel();throw error;}
-    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2',pack:this.pack().client,
+    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r2',pack:this.pack().client,
       weights:this.readWeightDoc()});
     if(this.worker&&this.completed&&this.waiters.size===0&&this.job?.request.planShape===request.planShape&&
         request.priceHour!==null&&request.priceHour>this.job.request.priceHour){
@@ -168,7 +168,7 @@ class CraftOptimizerHost {
       await this.cancel();
       return {ok:false,code:'REPLAN_REQUIRED',error:'This item has a different level or locked modifiers. Make a new plan.'};
     }
-    if(!this.safe) return {ok:false,code:'PAUSED',error:'The full craft plan waits until you are in town or your hideout.'};
+    if(!this.safe&&!this.completed) return {ok:false,code:'PAUSED',error:'The full craft plan waits until you are in town or your hideout.'};
     return this.call('step',{item});
   }
   variant(input){

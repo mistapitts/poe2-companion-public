@@ -2445,11 +2445,12 @@ function registerAcceptedRuntimeIpc() {
         const row=pack.mods[id];
         if (!row || !['prefix','suffix'].includes(row.side) || !row.lines?.length) continue;
         const level=Number(row.level), roll=row.rolls?.[0];
+        const shown=require('./craft/craft-input').displayedBounds(row.lines[0])[0]?.[0];
         const clean = line => line.replace(/\[([^\]]+)\]/g,'$1').trim().slice(0,160);
         const label=clean(row.lines[0]).replace(/\([-+\d.]+-[-+\d.]+\)|[-+]?\d+(?:\.\d+)?/g,'').replace(/[+%]/g,'').trim() || row.name;
         const signature=row.side+'|'+row.family;
         const group=families.get(signature)||{ id:row.family,side:row.side,label,rows:[] };
-        group.rows.push({ id, level, value:Array.isArray(roll)?Math.min(...roll):null, text:clean(row.lines[0]) });
+        group.rows.push({ id, level, value:Number.isFinite(shown)?shown:(Array.isArray(roll)&&roll.length?Math.min(...roll):null), text:clean(row.lines[0]) });
         families.set(signature,group);
       }
       const sorted=[...families.values()].filter(row=>!query||row.label.toLowerCase().includes(query))
@@ -2461,13 +2462,20 @@ function registerAcceptedRuntimeIpc() {
       if (typeof rawText !== 'string' || !rawText.trim()) return {ok:false,code:'NO_ITEM'};
       if (rawText.length>16000 || !isLikelyPoeItem(rawText)) return {ok:false,code:'SHORT_TEXT'};
       const parsed = require('../hub/item-parser').parsePoe2Item(rawText,{craftDetails:true});
-      if (!parsed || parsed.isShortFormat) return {ok:false,code:'SHORT_TEXT'};
+      if (!parsed) return {ok:false,code:'SHORT_TEXT'};
+      if (parsed.unmodifiable===true||parsed.corrupted||parsed.sanctified||parsed.mirrored||parsed.rarity==='Unique') return {ok:false,code:'LOCKED_ITEM'};
+      if (parsed.isShortFormat) return {ok:false,code:'SHORT_TEXT'};
       if (parsed.unidentified) return {ok:false,code:'UNIDENTIFIED'};
-      if (parsed.corrupted||parsed.sanctified||parsed.mirrored||parsed.rarity==='Unique') return {ok:false,code:'LOCKED_ITEM'};
       const key=require('./craft/craft-rules').key;
       const bases=Object.entries(pack.bases).filter(([,base])=>key(base.name)===key(parsed.baseType)&&key(base.cls)===key(parsed.itemClass));
-      if (bases.length!==1 || !Number.isSafeInteger(parsed.itemLevel)) return {ok:false,code:'BASE_NOT_FOUND'};
-      const [[baseId,base]]=bases;
+      if (!bases.length || !Number.isSafeInteger(parsed.itemLevel)) return {ok:false,code:'BASE_NOT_FOUND'};
+      const shared=bases[0][1];
+      if (bases.some(([,b])=>b.pool!==shared.pool||b.prefixes!==shared.prefixes||b.suffixes!==shared.suffixes))
+        return {ok:false,code:'BASE_NOT_FOUND'};
+      const matching=bases.filter(([,b])=>b.level<=parsed.itemLevel)
+        .sort(([a,x],[b,y])=>x.level-y.level||(a<b?-1:a>b?1:0))[0];
+      if (!matching) return {ok:false,code:'BASE_NOT_FOUND'};
+      const [baseId,base]=matching;
       try {
         const item=require('./craft/craft-input').pastedItem(rawText,baseId,base.pool,pack);
         const groups=new Map();
@@ -2504,7 +2512,15 @@ function registerAcceptedRuntimeIpc() {
           Number.isSafeInteger(r.hour)&&Date.now()/1000-r.hour<=48*3600 && typeof r.name==='string' &&
           r.name.length<=110&&Number.isFinite(r.buyEstimateEx)&&r.buyEstimateEx>0).slice(0,300);
         if (!Number.isSafeInteger(result.hour)||!rows.length)return {ok:false,code:'NO_PRICE'};
-        const quotes=Object.fromEntries(rows.map(r=>[r.name,{buy:r.buyEstimateEx,high:r.high,units:r.units,stale:r.stale,thin:r.thin}]));
+        const quotes=Object.fromEntries(rows.map(r=>[r.name,{
+          buy:r.buyEstimateEx,
+          sell:Number.isFinite(r.sellEstimateEx)&&r.sellEstimateEx>=0?r.sellEstimateEx:null,
+          high:Number.isFinite(r.high)?r.high:null,
+          units:Number.isFinite(r.units)?r.units:null,
+          stale:r.stale===true,
+          thin:r.thin===true,
+          trend:typeof r.trend==='string'?r.trend:null,
+        }]));
         return {ok:true,league,source:'GGG Currency Exchange',hour:result.hour,quotes,
           partial:result.possiblyTruncated===true,usingLastKnown:result.usingLastKnown===true};
       } catch (error) {

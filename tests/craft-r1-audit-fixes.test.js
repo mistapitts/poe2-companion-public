@@ -1,0 +1,239 @@
+'use strict';
+
+require('./helpers/isolated-env');
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const {createRequire}=require('node:module');
+const pack=require('../hub/craft-data/craft-pack.json');
+const {buildModel,rootState,MARK,UP,BLOOD}=require('../overlay/craft/craft-rules');
+const {actionsFor,transition}=require('../overlay/craft/craft-actions');
+const {solveCraft,stepCard,firstTrialEdges}=require('../overlay/craft/craft-engine-core');
+const {pastedItem,normalizePlan}=require('../overlay/craft/craft-input');
+const {sampleRisk}=require('../overlay/craft/craft-mc');
+const {createCraftWeights}=require('../overlay/craft/craft-weights');
+const {CraftOptimizerHost}=require('../overlay/craft/craft-optimizer-host');
+
+const lookup=name=>Object.entries(pack.bases).find(([,b])=>b.name===name);
+const make=(name,family='IncreasedLife',level=1,prices={})=>{
+  const [baseId,b]=lookup(name);
+  const target=pack.pools[b.pool].map(id=>pack.mods[id]).find(row=>
+    row.family===family&&row.level>=level)??pack.mods[pack.pools[b.pool][0]];
+  assert.ok(target);
+  return {baseId,pool:b.pool,itemLevel:82,goals:[{side:target.side,families:[target.family],minLevel:level}],basePrice:1,
+    prices,manualAction:true};
+};
+const strata=(id,line)=>'{ '+pack.mods[id].side[0].toUpperCase()+pack.mods[id].side.slice(1)+
+  ' Modifier "'+pack.mods[id].name+'" (Modifier Level: '+pack.mods[id].level+') }\n'+line;
+function raw(name,rarity='Normal',rows=[],status=''){
+  const [,b]=lookup(name);
+  const titles=rarity==='Rare'?'Made-up Test Item\n'+name:name;
+  return ['Item Class: '+b.cls+'\nRarity: '+rarity+'\n'+titles,'Item Level: 82',rows.join('\n'),status].filter(Boolean).join('\n--------\n');
+}
+function craftMain(snap) {
+  const filename=path.resolve(__dirname,'../overlay/main.js');
+  const source=fs.readFileSync(filename,'utf8');
+  const requireNear=createRequire(filename),handlers=new Map(), trusted={};
+  const from=source.indexOf('  const initCraftRoutes = () => {');
+  const through=source.indexOf('  initCraftRoutes();',from);
+  assert.ok(from>=0&&through>from);
+  const body=source.slice(from,through)+'\ninitCraftRoutes();';
+  vm.runInNewContext(body,{
+    require(id){
+      if(id==='../hub/ggg-exchange-history') return {createExchangeHistory:()=>({getCraftingRates:async()=>snap})};
+      assert.ok(['../hub/item-parser','../hub/craft-data/craft-pack.json','./craft/craft-input','./craft/craft-rules','./craft/craft-variants','./craft/craft-weights'].includes(id),id);
+      return requireNear(id);
+    },
+    isLikelyPoeItem:requireNear('../hub/item-parser').isLikelyPoeItem,
+    normalizeRawPoeItemText:x=>x,
+    craftMarketAccess:{blocked:()=>false,league:()=>'Fixture League'},
+    shutdownInProgress:false,
+    shell:{openExternal:async()=>{}},
+    craftOptimizer:{plan:async()=>({ok:true}),step:async()=>({ok:true}),variant:async()=>({ok:true}),cancel:async()=>({ok:true}),weightsGet:async()=>({ok:true,weights:{}}),weightsSet:async()=>({ok:true}),setSafeZone(){}},
+    logWatcher:null,isSafeTownOrHideout:()=>true,craftViewRequest:null,
+    ipcMain:{handle(name,fn){handlers.set(name,fn);}},trustedCraft:event=>event===trusted,
+    Date,Math,Object,Array,Number,String,Boolean,Set,Map,RegExp,URL,Error,JSON,
+  });
+  return {call:(name,input,event=trusted)=>handlers.get('craft:'+name)(event,input)};
+}
+
+test('P1-1: Public main IPC maps official finished-hour estimate fields into typed quotes',async()=>{
+  const hour=Math.floor(Date.now()/3600000)*3600-3600;
+  const main=craftMain({hour,league:'Fixture League',usingLastKnown:false,rates:[
+    {name:'Chaos Orb',source:'ggg',exaltedConversionVerified:true,hour,buyEstimateEx:4,sellEstimateEx:3,high:5,units:18,stale:false,thin:true,trend:'rising'},
+    {name:'No checked price',source:'ggg',exaltedConversionVerified:true,hour,buyEstimateEx:null},
+  ]});
+  assert.equal((await main.call('rates-v2',{manualAction:true,league:'Fixture League'},{})).ok,false);
+  const got=await main.call('rates-v2',{manualAction:true,league:'Fixture League'});
+  assert.equal(got.ok,true,JSON.stringify(got));
+  assert.deepEqual(JSON.parse(JSON.stringify(got.quotes['Chaos Orb'])),
+    {buy:4,sell:3,high:5,units:18,stale:false,thin:true,trend:'rising'});
+  assert.equal(got.quotes['No checked price'],undefined);
+});
+
+test('P1-2: all bundled Bow and Quiver bases build their real percent-containing pools',()=>{
+  const entries=Object.entries(pack.bases).filter(([,base])=>['Bows','Quivers'].includes(base.cls));
+  assert.ok(entries.length>=48);
+  let usesPercent=false;
+  for(const [baseId,base] of entries){
+    const mod=pack.mods[pack.pools[base.pool][0]];
+    const model=buildModel({baseId,pool:base.pool,itemLevel:100,goals:[{side:mod.side,families:[mod.family]}]});
+    usesPercent||=model.rows.some(r=>r?.family.endsWith('%'));
+  }
+  assert.ok(usesPercent);
+});
+
+test('P1-3: real compact Alchemy emits a bounded, normalized multiset distribution for Normal and Magic',()=>{
+  for(const name of ['Cinched Boots','Gold Ring','Ruby Ring']){
+    const req=make(name,'IncreasedLife',1,{'Orb of Alchemy':.1});
+    const model=buildModel(req);
+    const action=actionsFor(model,req).find(a=>a.kind==='alchemy');
+    assert.ok(action);
+    const copied=rootState(model,{baseId:req.baseId,itemLevel:82,rarity:'magic',mods:[
+      {id:'LifeRegeneration1',side:'suffix'},
+    ]});
+    const distribution=state=>{
+      const receipts=new Map();
+      assert.equal(transition(model,state,action,(n,p)=>{
+        assert.equal(n.slots.length,4);receipts.set(n.slots.join(','),(receipts.get(n.slots.join(','))||0)+p);
+      },{exact:true}),true);
+      assert.ok(receipts.size>0&&receipts.size<=8192);
+      assert.ok(Math.abs([...receipts.values()].reduce((a,b)=>a+b,0)-1)<1e-8);
+      return receipts;
+    };
+    assert.deepEqual(distribution(copied),distribution({rarity:0,slots:[]}));
+  }
+});
+
+test('P1-3/4: real worker accepts an Alchemy-priced Normal and Magic Ruby Ring and a Chaos-priced one-goal plan', {timeout:125000},async t=>{
+  const host=new CraftOptimizerHost();
+  t.after(()=>host.cancel());host.setSafeZone(true);
+  const pool=make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.02,'Orb of Alchemy':.1});
+  for(const item of [raw('Ruby Ring'),raw('Ruby Ring','Magic',[strata('LifeRegeneration1','1.5 Life Regeneration per second')])]){
+    const reply=await host.plan({...pool,rawText:item});
+    assert.equal(reply.ok,true,JSON.stringify(reply));
+    assert.ok(reply.step.click.use);
+  }
+  const req=make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.02,'Regal Orb':.1,'Chaos Orb':2});
+  const got=await host.plan(req);
+  assert.equal(got.ok,true,JSON.stringify(got));
+  assert.ok(got.step.remaining.average>0);
+});
+
+test('P1-5: real production pools generate verified Essence, Bone/Reveal, Catalyst, and Bloodvial actions while flagging unverified Alloys',()=>{
+  const req=make('Ruby Ring','IncreasedLife',1,{'Orb of Transmutation':.2,'Exalted Orb':1,'Greater Essence of the Body':1,
+    'Greater Essence of Insulation':1,'Adaptive Alloy':1,'Preserved Collarbone':1,'Omen of the Sovereign':1,'Omen of Abyssal Echoes':1,
+    'Flesh Catalyst':1,'Omen of Catalysing Exaltation':1,'Bloodvial of Rithva':1});
+  const model=buildModel(req);
+  const actions=actionsFor(model,req);
+  assert.ok(actions.some(a=>a.kind==='essence-add'&&a.name==='Greater Essence of the Body'));
+  assert.ok(actions.some(a=>a.kind==='bone'&&a.name==='Preserved Collarbone'));
+  assert.ok(actions.some(a=>a.kind==='bone'&&a.lord==='ulaman'));
+  assert.ok(actions.some(a=>a.kind==='reveal'&&!a.echo));
+  assert.ok(actions.some(a=>a.kind==='reveal'&&a.echo));
+  assert.ok(actions.some(a=>a.kind==='exalt'&&a.tag==='life'&&a.items.some(i=>i.name==='Flesh Catalyst')));
+  assert.ok(actions.every(a=>!/Adaptive Alloy/i.test(a.id)));
+  assert.ok(stepCard(solveCraft(req,{coarse:true})).flags.some(s=>s.includes('no verified result')));
+  const unrevealedText=raw('Ruby Ring','Rare',['{ Prefix Modifier "Veiled" }\nDesecrated Prefix']);
+  const revSol=solveCraft({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1,'Preserved Collarbone':1}),
+    item:pastedItem(unrevealedText,req.baseId,req.pool,pack)},{coarse:true});
+  assert.equal(stepCard(revSol).click.use,'Reveal the hidden modifier');
+  const bfId=pack.bloodforgedResults[req.pool]['Bloodvial of Rithva'][0];
+  const bfMod=pack.mods[bfId];
+  const bfReq={baseId:req.baseId,pool:req.pool,itemLevel:82,goals:[{side:'suffix',families:[bfMod.family],minLevel:65}],basePrice:1,
+    prices:{'Orb of Transmutation':.2,'Regal Orb':.5,'Exalted Orb':1,'Bloodvial of Rithva':10},manualAction:true};
+  const bfActions=actionsFor(buildModel(bfReq),bfReq);
+  assert.ok(bfActions.some(a=>a.kind==='mark'&&a.name==='Bloodvial of Rithva'));
+});
+
+test('P1-6: production visible regen, leech, reduced and no-number lines match, and the goal shows 13.1',async()=>{
+  const bolt=Object.entries(pack.bases).find(([,b])=>b.level<=82&&pack.pools[b.pool].includes('AdditionalAmmo1'));
+  assert.ok(bolt);
+  for(const [baseEntry,id,line] of [
+    [lookup('Ruby Ring'),'LifeRegeneration1','1.5 Life Regeneration per second'],
+    [lookup('Ruby Ring'),'LifeLeech2','Leech 6.4% of Physical Attack Damage as Life'],
+    [lookup('Cinched Boots'),'ReducedLocalAttributeRequirements1','15% reduced Attribute Requirements'],
+    [bolt,'AdditionalAmmo1','Loads an additional bolt'],
+  ]){
+    const [baseId,b]=baseEntry;
+    assert.equal(pastedItem(raw(b.name,'Rare',[strata(id,line)]),baseId,b.pool,pack).mods[0].id,id);
+  }
+  const [baseId]=lookup('Ruby Ring');
+  const got=await craftMain().call('catalog-v2',{mode:'goals',baseId,query:'Life Regeneration'});
+  const life=got.rows.find(r=>r.id==='LifeRegeneration');
+  assert.ok(life.rows.some(r=>r.id==='LifeRegeneration7'&&r.value===13.1));
+});
+
+test('P1-9: worker shopping list and cost begin with the same real pasted click and every required Omen',
+  {timeout:125000},async t=>{
+    let settle;
+    const complete=new Promise(resolve=>{settle=resolve;});
+    const host=new CraftOptimizerHost({onProgress:p=>{ if(p.stage==='result')settle(p); }});
+    t.after(()=>host.cancel());host.setSafeZone(true);
+    const req={...make('Ruby Ring','IncreasedMana',54,{'Orb of Transmutation':.2,'Exalted Orb':1,
+      'Omen of Greater Exaltation':.92}),basePrice:10};
+    const rawText=raw('Ruby Ring','Rare',[strata('IncreasedLife8','+128 to maximum Life')]);
+    const initial=await host.plan({...req,rawText});
+    assert.equal(initial.ok,true,JSON.stringify(initial));
+    const result=await complete;
+    assert.equal(result.ok,true,JSON.stringify(result));
+    const count=result.risk.materialCounts;
+    assert.ok(result.step.click.omens.length>0,'the reproduced pasted plan must recommend an Omen');
+    for(const name of result.step.click.omens)assert.equal(count[name]?.usePct,100);
+    const first=result.risk.practiceRun.average.steps[0];
+    assert.equal(first.total,result.step.click.cost);
+    assert.match(first.click,/Omen of Greater Exaltation/);
+    const solved=solveCraft({...req,item:pastedItem(rawText,req.baseId,req.pool,pack)});
+    const root=firstTrialEdges(solved);
+    assert.ok(Math.abs(root.reduce((n,e)=>n+e.p,0)-1)<1e-8);
+    assert.ok(sampleRisk(solved,{trials:20}).materialCounts[stepCard(solved).click.use]?.usePct===100);
+  });
+
+test('MIT equal-weight baseline stays 1 without any local user override',()=>{
+  const equal=createCraftWeights();
+  assert.equal(equal.resolve('IncreasedLife8',{itemClass:'Rings',stat:'IncreasedLife'}).weight,1);
+  assert.equal(equal.resolve('IncreasedLife8',{itemClass:'Rings',stat:'IncreasedLife'}).basis,'equal');
+});
+
+test('P2-11: parser and paste IPC reject an Unmodifiable item before a plan',async()=>{
+  const [baseId,b]=lookup('Ruby Ring'), text=raw('Ruby Ring','Rare',[strata('IncreasedLife8','+128 to maximum Life')],'Unmodifiable');
+  assert.throws(()=>pastedItem(text,baseId,b.pool,pack),{code:'LOCKED_ITEM'});
+  assert.equal((await craftMain().call('paste-v2',{rawText:text})).code,'LOCKED_ITEM');
+});
+
+test('P2-13: duplicate-name real bases resolve to the same pool, lowest level then ID',async()=>{
+  for(const name of ['Ascetic Garb','Tournament Mail','Shrouded Mail']){
+    const variants=Object.entries(pack.bases).filter(([,b])=>b.name===name)
+      .sort(([a,x],[b,y])=>x.level-y.level||(a<b?-1:a>b?1:0));
+    const got=await craftMain().call('paste-v2',{rawText:raw(name)});
+    assert.equal(got.ok,true,JSON.stringify(got));assert.equal(got.item.baseId,variants[0][0]);
+  }
+});
+
+test('P2-14: completed copied Ruby Ring has zero remaining spend without a white-base material price',()=>{
+  const req=make('Ruby Ring','IncreasedLife',54,{'Exalted Orb':1});
+  const text=raw('Ruby Ring','Rare',[strata('IncreasedLife8','+128 to maximum Life')]);
+  const solution=solveCraft({...req,item:pastedItem(text,req.baseId,req.pool,pack)});
+  const step=stepCard(solution);
+  assert.equal(step.click.use,'Finished');assert.equal(step.click.cost,0);assert.equal(step.stop,false);
+  assert.equal(sampleRisk(solution,{trials:8}).half_below,0);
+});
+
+test('P2-15/16: bloodmarked and upgrading paste occupy their slot and normalizePlan preserves halfDone',async()=>{
+  const req=make('Ruby Ring');
+  for(const [label,mark,bit] of [['Bloodmarked by Rithva','blood',BLOOD],['Upgrading Forgemark','upgrading',UP]]){
+    const text=raw('Ruby Ring','Rare',['{ Suffix Modifier "" (Tier: 1) }\n'+label]);
+    const got=await craftMain().call('paste-v2',{rawText:text});
+    assert.equal(got.ok,true,JSON.stringify(got));assert.equal(got.item.observed[0].mark,mark);
+    const item=pastedItem(text,req.baseId,req.pool,pack);
+    const slot=rootState(buildModel(req),item).slots[0];
+    assert.equal(slot&(MARK|bit),MARK|bit);
+  }
+  const norm=normalizePlan({...make('Ruby Ring','IncreasedLife',54,{'Orb of Transmutation':.2,'Exalted Orb':1}),
+    halfDone:[{title:'Half-done ring',price:12,item:{rarity:'rare',mods:[]}}]});
+  assert.equal(norm.halfDone?.length,1);
+  assert.equal(norm.halfDone[0].price,12);
+});

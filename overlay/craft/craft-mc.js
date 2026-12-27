@@ -1,6 +1,6 @@
 'use strict';
 
-const { policyEdges,FINISHED }=require('./craft-engine-core');
+const { policyEdges,firstTrialEdges,FINISHED }=require('./craft-engine-core');
 const { countBits,hitMask,fail }=require('./craft-rules');
 
 function random(seed) {
@@ -14,7 +14,7 @@ function percentile(sorted,p) {
   const n=sorted[Math.max(0,Math.ceil(sorted.length*p)-1)];
   return Number.isFinite(n)?n:null;
 }
-function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{} }={}) {
+function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{},firstEdges=firstTrialEdges(solved) }={}) {
   if(!Number.isInteger(trials)||trials<1||trials>20000||!Number.isInteger(maxClicks)||maxClicks<1||maxClicks>4500) {
     fail('INPUT','Check the number of simulated crafting attempts.');
   }
@@ -39,9 +39,9 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     let i=source,cost=0,gross=0,bases=1,best=0,late=false,near20=false;
     const uses=new Map(), trace=[];
     let numClicks=0;
-    while(i>=0 && solved.policy[i]!==FINISHED && numClicks++<maxClicks) {
+    while(i>=0 && solved.policy[i]!==FINISHED && numClicks<maxClicks) {
       tick();
-      const edges=edgeList(i);
+      const edges=numClicks++===0&&firstEdges!==null?firstEdges:edgeList(i);
       if(!edges.length)break;
       let target=rng(),picked=null;
       for(const edge of edges){target-=edge.p;if(target<0){picked=edge;break;}}
