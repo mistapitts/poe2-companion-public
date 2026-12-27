@@ -1094,3 +1094,190 @@ test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes sol
   assert.ok(seenUrls.some((u) => u.startsWith('http://127.0.0.1:11434/')), 'routed to 127.0.0.1 Ollama');
   assert.ok(!seenUrls.some((u) => u.includes('anthropic.com')), 'never leaked to api.anthropic.com');
 });
+
+test('RC13 Auto-Pricer resolves standalone Mana & shared-statId mods identically on Wands, Staves, Foci and fractures', async (t) => {
+  const { parsePoe2Item } = require('../hub/item-parser');
+  const { lookupModTableEntry, scoreListingWithTable } = require('../hub/rare-auto-pricer');
+
+  // 1. Exact Astra RC12 P1-1 Siphoning Wand via real Poe2TradeClient with 10 identical 20 Ex listings
+  const wandRaw = [
+    'Item Class: Wands',
+    'Rarity: Rare',
+    'Blight Horn',
+    'Siphoning Wand',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+100 to maximum Mana',
+    '15% increased Cast Speed',
+    '+20 to Intelligence',
+  ].join('\n');
+  const parsedWand = parsePoe2Item(wandRaw, { craftDetails: true });
+  const statsPayload = {
+    result: [
+      {
+        id: 'explicit',
+        entries: [
+          { id: 'explicit.stat_1050105434', text: '+# to maximum Mana', type: 'explicit' },
+          { id: 'explicit.stat_2891184298', text: '#% increased Cast Speed', type: 'explicit' },
+          { id: 'explicit.stat_328541901', text: '+# to Intelligence', type: 'explicit' },
+        ],
+      },
+      {
+        id: 'fractured',
+        entries: [
+          { id: 'fractured.stat_1050105434', text: '+# to maximum Mana', type: 'fractured' },
+          { id: 'fractured.stat_2891184298', text: '#% increased Cast Speed', type: 'fractured' },
+        ],
+      },
+    ],
+  };
+  const itemsPayload = { result: [{ id: 'weapon', entries: [{ type: 'Siphoning Wand' }] }] };
+  const makeWandListing = (idx, mods, fracturedMods = []) => ({
+    id: `wand_${idx}`,
+    listing: {
+      indexed: new Date(Date.now() - 60_000).toISOString(),
+      account: { name: `caster_seller_${idx}` },
+      price: { amount: 20, currency: 'exalted' },
+      fee: 1000,
+    },
+    item: {
+      verified: true,
+      frameType: 2,
+      rarity: 'Rare',
+      name: `Clone Wand ${idx}`,
+      baseType: 'Siphoning Wand',
+      typeLine: 'Siphoning Wand',
+      ilvl: 82,
+      identified: true,
+      explicitMods: mods,
+      ...(fracturedMods.length ? { fractured: true, fracturedMods } : {}),
+    },
+  });
+
+  const trade = new Poe2TradeClient(folder(), { minIntervalMs: 0 });
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/data/stats')) return reply(statsPayload);
+    if (s.includes('/data/items')) return reply(itemsPayload);
+    if (s.includes('/search/')) return reply({ id: 'wandq1', total: 60, result: Array.from({ length: 10 }, (_, i) => `wand_${i}`) });
+    if (s.includes('/fetch/')) {
+      return reply({
+        result: Array.from({ length: 10 }, (_, i) => makeWandListing(i, ['+100 to maximum Mana', '15% increased Cast Speed', '+20 to Intelligence'])),
+      });
+    }
+    return baseFetch(url);
+  };
+  t.after(() => { globalThis.fetch = baseFetch; });
+
+  const wandPrice = await trade.autoPriceItem(parsedWand, { league: MOCK_LEAGUE });
+  assert.equal(wandPrice.available, true, JSON.stringify(wandPrice));
+  assert.equal(wandPrice.confidence.sampleSize, 10, 'all 10 identical Siphoning Wands accepted');
+  assert.equal(wandPrice.band.fairMarketEx, 20);
+  assert.ok(['green', 'amber'].includes(wandPrice.confidence.level), `expected usable band, got ${wandPrice.confidence.level}`);
+
+  // 2. Double-fractured +164 Mana Wand must NOT match +30 fractured Mana listings (standalone T1 floor = 150, not hybrid 25)
+  const fracWandRaw = [
+    'Item Class: Wands',
+    'Rarity: Rare',
+    'Storm Call',
+    'Siphoning Wand',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+164 to maximum Mana (fractured)',
+    '15% increased Cast Speed (fractured)',
+    '+20 to Intelligence',
+    '--------',
+    'Fractured Item',
+  ].join('\n');
+  const parsedFracWand = parsePoe2Item(fracWandRaw, { craftDetails: true });
+  const tradeFrac = new Poe2TradeClient(folder(), { minIntervalMs: 0 });
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/data/stats')) return reply(statsPayload);
+    if (s.includes('/data/items')) return reply(itemsPayload);
+    if (s.includes('/search/')) return reply({ id: 'fwand1', total: 10, result: Array.from({ length: 10 }, (_, i) => `wand_${i}`) });
+    if (s.includes('/fetch/')) {
+      return reply({
+        result: Array.from({ length: 10 }, (_, i) => makeWandListing(i, ['+20 to Intelligence'], ['+30 to maximum Mana', '15% increased Cast Speed'])),
+      });
+    }
+    return baseFetch(url);
+  };
+  const fracPrice = await tradeFrac.autoPriceItem(parsedFracWand, { league: MOCK_LEAGUE });
+  assert.equal(fracPrice.confidence.sampleSize, 0, 'inferior +30 fractured Mana listings must be rejected against T1 +164 Mana');
+  assert.ok((fracPrice.comparables || []).every((c) => c.fracturedMatch !== true), 'no listing may report fracturedMatch: true');
+
+  // 3. Sweep all standalone Mana ranges across Wands, Staves, Foci + shared-statId classes -> ratio === 1.000
+  for (const [itemClass, baseType, lo, hi] of [
+    ['Wands', 'Siphoning Wand', 10, 164],
+    ['Staves', 'Gelid Staff', 20, 328],
+    ['Foci', 'Crystal Focus', 10, 164],
+  ]) {
+    const entry = lookupModTableEntry(itemClass, { text: `+${hi} to maximum Mana`, tradeStatId: 'explicit.stat_1050105434' }, baseType);
+    assert.equal(entry?.group, 'IncreasedMana', `${itemClass} standalone Mana must resolve to IncreasedMana`);
+    for (let v = lo; v <= hi; v += 1) {
+      const scanned = {
+        itemClass,
+        baseType,
+        rarity: 'Rare',
+        mods: [
+          { type: 'explicit', text: `+${v} to maximum Mana`, tradeStatId: 'explicit.stat_1050105434' },
+          { type: 'explicit', text: '15% increased Cast Speed', tradeStatId: 'explicit.stat_2891184298' },
+        ],
+      };
+      const listing = {
+        itemClass,
+        baseType,
+        rarity: 'Rare',
+        mods: [
+          { type: 'explicit', text: `+${v} to maximum Mana` },
+          { type: 'explicit', text: '15% increased Cast Speed' },
+        ],
+      };
+      const scored = scoreListingWithTable(scanned, listing);
+      assert.equal(scored.ratio, 1, `${itemClass} +${v} Mana scanned vs reconstructed must score ratio 1.0 (got ${scored.ratio})`);
+    }
+  }
+  assert.equal(
+    lookupModTableEntry('Crest Shields', { text: '+50 to Armour', tradeStatId: 'explicit.stat_809229260' }, 'Emblem Crest Shield')?.group,
+    lookupModTableEntry('Crest Shields', { text: '+50 to Armour' }, 'Emblem Crest Shield')?.group,
+  );
+  assert.equal(
+    lookupModTableEntry('Boots', { text: '+60 to Stun Threshold', tradeStatId: 'explicit.stat_915769802' }, 'Velvet Slippers')?.group,
+    'StunThreshold',
+  );
+  assert.equal(
+    lookupModTableEntry('Jewels', { text: '12% increased Effect of Small Passive Skills in Radius', tradeStatId: 'explicit.stat_1060572482' }, 'Time-Lost Sapphire')?.group,
+    'JewelRadiusSmallNodeEffect',
+  );
+});
+
+test('RC13 displaced Shopper catalog load aborts cleanly when its caller cancels', async (t) => {
+  const trade = new Poe2TradeClient(folder(), { minIntervalMs: 0 });
+  trade.pacingUntil = Date.now() + 180;
+
+  let itemRequests = 0;
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/data/items')) {
+      itemRequests += 1;
+      return reply({ result: [{ id: 'accessory', entries: [{ type: 'Sapphire Ring' }] }] });
+    }
+    return baseFetch(url);
+  };
+  t.after(() => { globalThis.fetch = baseFetch; });
+
+  const shopperAc = new AbortController();
+  const shopperLoad = trade._loadCatalog('items', (g) => g, shopperAc.signal, { minBurstTokens: 5 });
+  const pcLoad = trade._loadCatalog('items', (g) => g, undefined, { minBurstTokens: 0 });
+  shopperAc.abort(new Error('Shopper cancelled'));
+
+  await assert.rejects(shopperLoad, { name: 'AbortError' });
+  const pcResult = await pcLoad;
+  assert.equal(pcResult.length, 1);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(itemRequests, 1, 'displaced Shopper catalog load must abort cleanly and never dispatch a second /data/items call');
+});

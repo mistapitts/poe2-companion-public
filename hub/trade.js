@@ -964,7 +964,7 @@ class Poe2TradeClient {
       return await orAborted(load.task, signal);
     } finally {
       load.waiting -= 1;
-      if (!load.waiting && this.catalogLoads.get(name) === load) {
+      if (!load.waiting) {
         if (signal?.reason?.name === 'TimeoutError') load.deadline ??= setTimeout(load.late, LATE_CATALOG_MS).unref();
         else if (!load.deadline) load.stop();
       }
@@ -1776,7 +1776,7 @@ class Poe2TradeClient {
     };
   }
 
-  _mapAutoPriceComparable(entry, targetItem, { league, payload, tradeUrl, exactAnoint = '', allowFracturedPool = false }) {
+  _mapAutoPriceComparable(entry, targetItem, { league, payload, tradeUrl, exactAnoint = '', allowFracturedPool = false, statsIndex = null }) {
     const { parsePoe2Item } = require('./item-parser');
     const { sameRarityAndState } = require('./rare-auto-pricer');
     const actual = entry?.item;
@@ -1839,8 +1839,9 @@ class Poe2TradeClient {
     ].filter(Boolean);
     const raw = rawBlocks.join('\n--------\n');
     if (raw.length > 32768) return null;
-    const item = parsePoe2Item(raw, { craftDetails: true });
+    let item = parsePoe2Item(raw, { craftDetails: true });
     if (!item) return null;
+    if (statsIndex?.size) item = this._matchItemModsUsingIndex(item, statsIndex, { matched: false });
     item.fracturedMods = affixes.fractured;
     if (cultivated) item.cultivated = true;
     if (!sameRarityAndState(targetItem, item, { allowFracturedPool })) return null;
@@ -2022,7 +2023,7 @@ class Poe2TradeClient {
       const remaining = new Set(fetchIds);
       listings = fetched.result
         .filter((entry) => remaining.delete(entry?.id))
-        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: primary, tradeUrl }))
+        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: primary, tradeUrl, statsIndex: index }))
         .filter(Boolean);
     }
 
@@ -2119,7 +2120,7 @@ class Poe2TradeClient {
       const remaining = new Set(unfetched);
       const more = fetched.result
         .filter((entry) => remaining.delete(entry?.id))
-        .map((entry) => this._mapAutoPriceComparable(entry, cached.item, { league, payload: cached.pricedQuery, tradeUrl }))
+        .map((entry) => this._mapAutoPriceComparable(entry, cached.item, { league, payload: cached.pricedQuery, tradeUrl, statsIndex: cached.index }))
         .filter(Boolean);
       for (const id of unfetched) cached.fetchedIds.add(id);
       const byId = new Map(cached.listings.map((l) => [l.id, l]));
@@ -2186,7 +2187,7 @@ class Poe2TradeClient {
       const remaining = new Set(selection.fetchIds);
       widerListings = fetched.result
         .filter((entry) => remaining.delete(entry?.id))
-        .map((entry) => this._mapAutoPriceComparable(entry, cached.item, { league, payload: nextWider.payload, tradeUrl: widerTradeUrl, allowFracturedPool: nextWider.widerStep === 4 }))
+        .map((entry) => this._mapAutoPriceComparable(entry, cached.item, { league, payload: nextWider.payload, tradeUrl: widerTradeUrl, allowFracturedPool: nextWider.widerStep === 4, statsIndex: cached.index }))
         .filter(Boolean);
     }
 
@@ -2320,7 +2321,7 @@ class Poe2TradeClient {
       const remaining = new Set(selection.fetchIds);
       listings = fetched.result
         .filter((entry) => remaining.delete(entry?.id))
-        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: anointPayload, tradeUrl, exactAnoint: enchantLine }))
+        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: anointPayload, tradeUrl, exactAnoint: enchantLine, statsIndex: index }))
         .filter(Boolean);
     }
 

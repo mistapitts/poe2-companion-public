@@ -179,57 +179,67 @@ function resolveTableClassKey(itemClass, baseType = '') {
   return hit || null;
 }
 
+function resolveStandaloneStatEntry(table, classKey, statId) {
+  if (!statId || !classKey || !table?.byStatId) return null;
+  const altId = statId.replace(/^(?:desecrated|fractured|crafted|sanctified)\./, 'explicit.');
+  const tryIds = altId !== statId ? [statId, altId] : [statId];
+  const fams = table.classes?.[classKey]?.families;
+  if (!Array.isArray(fams)) return null;
+  for (const sid of tryIds) {
+    const meta = table.byStatId[sid];
+    if (!meta?.classes || !Object.hasOwn(meta.classes, classKey)) continue;
+    const fam = fams[meta.classes[classKey]];
+    if (!fam) continue;
+    if (Array.isArray(fam.statIds) && fam.statIds.length > 1) {
+      const single = fams.find((f) => Array.isArray(f.statIds) && f.statIds.length === 1 && f.statIds.includes(sid));
+      if (single) return single;
+    }
+    return fam;
+  }
+  return null;
+}
+
 function lookupModTableEntry(itemClass, mod, baseType = '') {
   const table = loadPricerModTable();
   if (!table) return null;
   const classKey = resolveTableClassKey(itemClass, baseType);
   const statId = typeof mod?.tradeStatId === 'string' ? mod.tradeStatId : '';
-
-  // 1. Resolve by exact Trade stat ID first
-  if (statId && table.byStatId && Object.hasOwn(table.byStatId, statId)) {
-    const meta = table.byStatId[statId];
-    if (classKey && meta.classes && Object.hasOwn(meta.classes, classKey)) {
-      const idx = meta.classes[classKey];
-      const fam = table.classes[classKey]?.families?.[idx];
-      if (fam) return fam;
-    }
-    // Check explicit/desecrated/fractured sibling stat ID prefix if direct class missed
-    const altId = statId.replace(/^(?:desecrated|fractured|crafted|sanctified)\./, 'explicit.');
-    if (altId !== statId && Object.hasOwn(table.byStatId, altId)) {
-      const altMeta = table.byStatId[altId];
-      if (classKey && altMeta.classes && Object.hasOwn(altMeta.classes, classKey)) {
-        const fam = table.classes[classKey]?.families?.[altMeta.classes[classKey]];
-        if (fam) return fam;
-      }
-    }
-  }
-
-  // 2. Canonical normalized shape fallback inside itemClass
   const line = textOf(mod);
-  if (line && classKey) {
+  const shapeKey = line ? normalizeShape(line) : '';
+
+  // 1. Canonical normalized shape inside itemClass first (ensures standalone mods like "+100 to maximum Mana"
+  //    resolve identically on scanned items and reconstructed listings instead of hitting a shared-statId hybrid).
+  if (shapeKey && classKey) {
     const shapeIdx = getNormalizedShapeIndex(table);
-    const shapeKey = normalizeShape(line);
     const fam = shapeIdx?.get(classKey)?.get(shapeKey);
     if (fam) return fam;
   }
 
-  // 3. Fallback to statId across any class (provides classWeight/tiers/isStepped when class is generic)
+  // 2. Symmetric cross-class normalized shape lookup when the mod line matches a canonical standalone shape
+  if (shapeKey) {
+    getNormalizedShapeIndex(table);
+    const fam = _modTableGlobalShapeIndex?.get(shapeKey);
+    if (fam) return fam;
+  }
+
+  // 3. Fallback by exact Trade stat ID inside itemClass (preferring standalone 1-stat families over multi-stat hybrids)
+  const classStatFam = resolveStandaloneStatEntry(table, classKey, statId);
+  if (classStatFam) return classStatFam;
+
+  // 4. Fallback to statId across any class (provides classWeight/tiers/isStepped when class is generic)
   if (statId && table.byStatId) {
     const baseStatId = statId.replace(/^(?:desecrated|fractured|crafted|sanctified)\./, 'explicit.');
-    const meta = table.byStatId[statId] || table.byStatId[baseStatId];
+    const sid = Object.hasOwn(table.byStatId, statId) ? statId : (Object.hasOwn(table.byStatId, baseStatId) ? baseStatId : '');
+    const meta = sid ? table.byStatId[sid] : null;
     if (meta?.classes) {
+      for (const cls of Object.keys(meta.classes)) {
+        const fam = resolveStandaloneStatEntry(table, cls, sid);
+        if (fam && (!Array.isArray(fam.statIds) || fam.statIds.length <= 1)) return fam;
+      }
       const firstClass = Object.keys(meta.classes)[0];
       const fam = firstClass ? table.classes[firstClass]?.families?.[meta.classes[firstClass]] : null;
       if (fam) return fam;
     }
-  }
-
-  // 4. Symmetric cross-class normalized shape fallback (guarantees target & fetched comparable score identically!)
-  if (line) {
-    getNormalizedShapeIndex(table);
-    const shapeKey = normalizeShape(line);
-    const fam = _modTableGlobalShapeIndex?.get(shapeKey);
-    if (fam) return fam;
   }
   return null;
 }

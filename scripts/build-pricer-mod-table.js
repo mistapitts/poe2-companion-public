@@ -562,9 +562,16 @@ function buildAll(opts) {
             classes: {},
           };
         }
-        // Keep highest class weight entry when multiple groups share a statId on one class
+        // Prefer standalone (1-stat) families over multi-stat hybrids; break ties by highest class weight
         const prevIdx = byStatId[sid].classes[cls];
-        if (prevIdx === undefined || families[prevIdx].classWeight < classWeight) {
+        const prevFam = prevIdx !== undefined ? families[prevIdx] : null;
+        const curIsSingle = statIds.length === 1;
+        const prevIsSingle = prevFam ? prevFam.statIds.length === 1 : false;
+        if (
+          prevIdx === undefined ||
+          (curIsSingle && !prevIsSingle) ||
+          (curIsSingle === prevIsSingle && prevFam.classWeight < classWeight)
+        ) {
           byStatId[sid].classes[cls] = famIndex;
         }
         if (classWeight > byStatId[sid].defaultWeight) byStatId[sid].defaultWeight = classWeight;
