@@ -303,4 +303,12 @@ test('short-history SPIKE keeps its 12h cooldown across subsequent flat hours an
   for(let i=0;i<doubleJump.length;i++)
     assert.equal(d.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,1000*doubleJump[i],league)]}),true);
   assert.equal(d.buildDigest(league,{now:(base+14*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
+  const flat38=new ExchangeArchive({now:()=>instant+40*H*1000});
+  for(let i=0;i<38;i++)
+    assert.equal(flat38.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,1000*(i<2?4:6),league)]}),true);
+  assert.equal(flat38.buildDigest(league,{now:(base+24*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,false);
+  const gap=new ExchangeArchive({now:()=>instant+6*H*1000});
+  for(const [i,p] of [[0,4],[1,4],[2,4],[4,6]])
+    assert.equal(gap.ingest({hour:base+i*H,markets:[pair('divine','exalted',100,35000,league),pair(item,'divine',1000,1000*p,league)]}),true);
+  assert.equal(gap.buildDigest(league,{now:(base+4*H+3600+60)*1000}).items.find(x=>x.id===item).spikeCooldownActive,true);
 });

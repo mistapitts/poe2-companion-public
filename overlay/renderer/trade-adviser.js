@@ -110,7 +110,7 @@
     function resetPane(){
       state.revision++;state.busy=false;state.exportText=null;
     }
-    async function request(method,input,{message='Checking...',error=true,exclusive=true}={}){
+    async function request(method,input,{message='Checking...',error=true,exclusive=true,keepOnSwitch=false}={}){
       if(!state.active||typeof api?.[method]!=='function'||exclusive&&state.busy)return null;
       if(!sameLeague(state.currentLeague,league())){void onLeagueChanged();return null;}
       const rev=state.revision,startLeague=league();
@@ -119,12 +119,13 @@
       try{
         const args=Array.isArray(input)?input:input===undefined?[]:[input];
         const reply=await api[method](...args);
-        if(!state.active||state.revision!==rev||league()!==startLeague)return null;
+        if(!keepOnSwitch&&(!state.active||state.revision!==rev||league()!==startLeague))return null;
         if(error&&!reply?.ok){
-          tell(text(reply?.error)||text(reply?.summary)||'No recent exchange data right now.');
+          if(state.active&&state.revision===rev&&league()===startLeague)
+            tell(text(reply?.error)||text(reply?.summary)||'No recent exchange data right now.');
           return null;
         }
-        if(message)tell('');
+        if(message&&state.active&&state.revision===rev)tell('');
         return reply??null;
       }catch{
         if(state.active&&state.revision===rev&&league()===startLeague)tell('Trade Adviser could not finish that request.');
@@ -151,20 +152,22 @@
       for(const k of ['currencyBudgetDiv','goldBudget'])
         if(Object.hasOwn(patch,k))patch[k]=parseNum(String(patch[k]??''));
       if(Object.hasOwn(patch,'customDigestUrl'))patch.customDigestUrl=text(patch.customDigestUrl).trim()||null;
-      const out=await request('savePrefs',patch,{message:'Saving on this PC...'});
+      const out=await request('savePrefs',patch,{message:'Saving on this PC...',keepOnSwitch:true});
       if(!out)return;
       for(const [key,value] of Object.entries(submitted))if(state.draft?.[key]===value)state.draftFields.delete(key);
       state.draftDirty=state.draftFields.size>0;
       acceptPrefs(out.prefs);state.catalog=[];state.market=null;
       clearPriceAdvice();
-      tell('Saved on this PC.');render();
+      if(state.active){tell('Saved on this PC.');render();}
     }
     async function pauseForPatch(){
-      const out=await request('savePrefs',{patchPausedUntilIso:new Date(now()+86400000).toISOString()},{message:'Saving on this PC...'});
+      const out=await request('savePrefs',{patchPausedUntilIso:new Date(now()+86400000).toISOString()},{message:'Saving on this PC...',keepOnSwitch:true});
       if(!out)return;
       acceptPrefs(out.prefs);clearPriceAdvice();
-      tell('Advice paused on this PC.');render();
-      if(state.view==='market')await openMarket();
+      if(state.active){
+        tell('Advice paused on this PC.');render();
+        if(state.view==='market')await openMarket();
+      }
     }
     const opt=(a,b,c,d)=>[[a,b],[c,d]];
     function settings(){
@@ -242,10 +245,11 @@
       resetResults();state.leagueComparison=null;render();
       const rawText=text(state.form.loot);
       if(!rawText.trim()){tell('Paste the items you want to check.');render();return;}
-      const reply=await request('adviseLootBatch',{league:league(),rawText});
+      const reply=await request('adviseLootBatch',{league:league(),rawText},{error:false});
       if(reply){
         syncDigest(Number.isSafeInteger(reply.checkedHour)?reply.checkedHour:null,
-          typeof reply.digestKey==='string'?reply.digestKey:null,false);
+          typeof reply.digestKey==='string'?reply.digestKey:null,!reply.ok);
+        if(!reply.ok){tell(text(reply.error)||'No recent exchange data right now.');render();return;}
         state.loot=reply;render();
       }
     }
@@ -312,8 +316,9 @@
       const strong=result.strong===true&&best&&fresh(result);
       const header=result.item?(result.side==='sell'?'SELL ':'BUY ')+result.requestedQty+' \u00d7 '+result.item.name:'Trade advice';
       const checks=list(result.warnings).map(w=>dom('li',w.text));
-      const goldTarget=result.side==='sell'?best?.currency:result.item?.id;
-      const fee=result.side==='sell'?best?.gold:result.itemGoldFee??best?.gold;
+      const blockedSell=result.side==='sell'&&!best?list(result.options).find(o=>o.overGoldBudget&&o.gold?.known&&(o.gold.source==='user'||o.gold.source==='fill')):null;
+      const goldTarget=result.side==='sell'?(best?.currency??blockedSell?.currency):result.item?.id;
+      const fee=result.side==='sell'?(best?.gold??blockedSell?.gold):result.itemGoldFee??best?.gold;
       const editable=fee?.known&&(fee.source==='user'||fee.source==='fill');
       const missing=strong&&!best.gold?.known||result.side==='buy'&&result.goldFeeMissing===true;
       const goldInput={gold:editable?String(fee.feePerUnit):''};

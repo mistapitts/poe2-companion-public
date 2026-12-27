@@ -468,4 +468,13 @@ test('fallback digest preserves active prior SPIKE hold, marketStats changes dig
   const closed=service.updateOrderStatus({id:logged.order.id,status:'cancelled',filledQty:0,manualAction:true});
   assert.equal(closed.ok,true);
   assert.equal(closed.order.status,'cancelled');
+  // Active SPIKE hold persists across source switch, restart, and an intermediate hour missing the item
+  const restarted=createTradeAdviserService({userData,now:()=>now,createClient:()=>({
+    getDigest:async()=>({ok:true,digest:{...show(),items:[{...item,spikeCooldownActive:false,spikeCooldownUntilIso:null}]}}),
+    close(){},
+  })});
+  t.after(()=>restarted.close());
+  const afterRestart=await restarted.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
+  assert.equal(afterRestart.strong,false);
+  assert.ok(afterRestart.warnings.some(w=>w.code==='SPIKE'));
 });

@@ -65,6 +65,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
   if(!path.isAbsolute(userData||'')||/^(?:\\\\|\/\/)/.test(userData))throw new TypeError('Choose a local Trade Adviser folder.');
   const prefsFile=path.join(userData,'trade-adviser-prefs.json');
   const holdingsFile=path.join(userData,'exchange-holdings.json');
+  const holdsFile=path.join(userData,'exchange-active-holds.json');
   const goldFees=createGoldFeeStore(path.join(userData,'exchange-gold-fees.json'),{now});
   const fillLog=createFillLog({userData,goldFees,now});
   const clients=new Map(),digests=new Map(),digestKeys=new Map(),explanations=new Map();
@@ -76,24 +77,52 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       leagueContext:d.leagueContext??null,items:d.items,fees:safeFeeList(),
     })).digest('hex').slice(0,16);
   }
-  function preserveActiveHolds(d,prior){
-    if(!prior)return d;
+  function loadHolds(){
+    try{
+      const raw=loadLocal(holdsFile,{});
+      return raw&&typeof raw.leagues==='object'&&!Array.isArray(raw.leagues)?raw.leagues:{};
+    }catch{return {};}
+  }
+  function saveHolds(leagues){
+    try{saveLocal(holdsFile,{leagues});}catch{}
+  }
+  function preserveActiveHolds(k,d,prior){
     const t=now();
-    const priorPatch=Date.parse(prior.patchGuard?.pausedUntilIso??'');
-    const nextPatch=Date.parse(d.patchGuard?.pausedUntilIso??'');
-    const patchGuard=Number.isFinite(priorPatch)&&priorPatch>t&&(!Number.isFinite(nextPatch)||priorPatch>nextPatch)
-      ?prior.patchGuard:d.patchGuard;
-    const priorById=new Map((prior.items||[]).map(x=>[x.id,x]));
+    const all=loadHolds();
+    const bucket=all[k]&&typeof all[k]==='object'?{...all[k]}:{patchGuard:null,spikes:{}};
+    const spikes=bucket.spikes&&typeof bucket.spikes==='object'?{...bucket.spikes}:{};
+    for(const [id,rec] of Object.entries(spikes)){
+      if(!Number.isFinite(Date.parse(rec?.until??''))||Date.parse(rec.until)<=t)delete spikes[id];
+    }
+    const absorb=(src)=>{
+      if(!src)return;
+      const pUntil=Date.parse(src.patchGuard?.pausedUntilIso??'');
+      const bUntil=Date.parse(bucket.patchGuard?.pausedUntilIso??'');
+      if(Number.isFinite(pUntil)&&pUntil>t&&(!Number.isFinite(bUntil)||pUntil>bUntil))bucket.patchGuard=src.patchGuard;
+      for(const it of (src.items||[])){
+        const u=Date.parse(it?.spikeCooldownUntilIso??'');
+        const cur=Date.parse(spikes[it?.id]?.until??'');
+        if(it?.id&&Number.isFinite(u)&&u>t&&(!Number.isFinite(cur)||u>cur))
+          spikes[it.id]={until:it.spikeCooldownUntilIso,direction:it.spikeDirection??null};
+      }
+    };
+    absorb(prior);absorb(d);
+    const bPatch=Date.parse(bucket.patchGuard?.pausedUntilIso??'');
+    const patchGuard=Number.isFinite(bPatch)&&bPatch>t?bucket.patchGuard:d.patchGuard;
+    if(!Number.isFinite(bPatch)||bPatch<=t)bucket.patchGuard=null;
     const items=(d.items||[]).map(item=>{
-      const prev=priorById.get(item.id);
-      const prevUntil=Date.parse(prev?.spikeCooldownUntilIso??'');
+      const saved=spikes[item?.id];
+      const savedUntil=Date.parse(saved?.until??'');
       const nextUntil=Date.parse(item?.spikeCooldownUntilIso??'');
-      if(Number.isFinite(prevUntil)&&prevUntil>t&&(!Number.isFinite(nextUntil)||prevUntil>nextUntil)){
-        return {...item,spikeCooldownActive:true,spikeCooldownUntilIso:prev.spikeCooldownUntilIso,
-          spikeDirection:prev.spikeDirection??item.spikeDirection??null};
+      if(Number.isFinite(savedUntil)&&savedUntil>t&&(!Number.isFinite(nextUntil)||savedUntil>nextUntil)){
+        return {...item,spikeCooldownActive:true,spikeCooldownUntilIso:saved.until,
+          spikeDirection:saved.direction??item.spikeDirection??null};
       }
       return item;
     });
+    bucket.spikes=spikes;
+    all[k]=bucket;
+    saveHolds(all);
     return {...d,patchGuard,items};
   }
   let closed=false,sourceRevision=0;
@@ -165,7 +194,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     if(leagueKey(receipt.digest.league)!==leagueKey(league))return null;
     const k=leagueKey(league);
     const prior=digests.get(k);
-    const d=preserveActiveHolds(withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p),prior);
+    const d=preserveActiveHolds(k,withPause({...receipt.digest,...(mode==='custom'?{operatorUnverified:true}:{})},p),prior);
     const staleReply=(now()/1000-(d.hour+3600))>7200;
     if(prior&&d.hour<prior.hour&&staleReply)return null;
     const nextKey=digestFingerprint(mode,d);
