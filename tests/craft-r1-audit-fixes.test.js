@@ -438,11 +438,11 @@ test('RC5 P1 regressions: user local weight preserved, compact Sanguar Oil upgra
   const mUser=buildModel({baseId:ringId,pool:rb.pool,itemLevel:82,goals:[{side:'prefix',families:['IncreasedLife'],minLevel:54}],basePrice:1,prices:{'Orb of Transmutation':.2}},{weightProvider:userWp});
   assert.equal(mUser.rows[mUser.byId.get('IncreasedLife8')].weight,1000);
 
-  // 2. Compact Upgrading Forgemark (Sanguar Oil) upgrades Hale Ruby Ring instead of Start over
+  // 2. Compact Upgrading Forgemark (Sanguar Oil) upgrades ilvl 12 Hale Ruby Ring instead of Start over
   const lowLifeId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedLife'&&pack.mods[id].level===1);
   const lm=pack.mods[lowLifeId];
-  const haleRaw=raw('Ruby Ring','Magic',[strata(lowLifeId,lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0])))]);
-  const upSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:82,item:pastedItem(haleRaw,ringId,rb.pool,pack),
+  const haleRaw=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Prefix Modifier "${lm.name}" (Modifier Level: ${lm.level}) }\n${lm.lines[0].replace(/\(\d+-\d+\)/,String(lm.rolls[0][0]))}`;
+  const upSol=solveCraft({baseId:ringId,pool:rb.pool,itemLevel:12,item:pastedItem(haleRaw,ringId,rb.pool,pack),
     goals:[{side:'prefix',families:['IncreasedLife'],minLevel:6}],basePrice:1,prices:{'Sanguar Oil':1,'Orb of Transmutation':1},manualAction:true});
   assert.equal(stepCard(upSol).click.use,'Sanguar Oil');
   assert.ok(stepCard(upSol).remaining.average<3);
@@ -473,4 +473,71 @@ test('RC5 P1 regressions: user local weight preserved, compact Sanguar Oil upgra
   assert.equal(pastedItem(catDec,ringId,rb.pool,pack).mods.length,1);
   const goalList=await craftMain().call('catalog-v2',{mode:'goals',baseId:ringId,query:'maximum quality'});
   assert.ok(goalList.rows.some(r=>r.modIds?.includes('EssenceBreach')));
+});
+
+test('RC6 P1 regressions: A->B->A step loop, Sanguar ilvl<=35 cap & Upgrading Forgemark bench step, Essence of the Breach fracture finish, marketGuards Exalt anchor', async t=>{
+  const [ringId,rb]=lookup('Ruby Ring');
+  const host=new CraftOptimizerHost();
+  t.after(()=>host.cancel());host.setSafeZone(true);
+  const runFull=(req)=>new Promise((resolve,reject)=>{
+    let done=false;
+    host.onProgress=ev=>{ if(ev.stage==='result'&&!done){ done=true; resolve(ev); } };
+    host.plan(req).then(first=>{ if(!first.ok&&!first.refining&&!done){ done=true; resolve(first); } }).catch(reject);
+  });
+
+  // 1. A -> B -> A: Normal -> unwanted Magic -> fresh Normal returns Orb of Transmutation
+  const normalRaw=raw('Ruby Ring','Normal',[]);
+  const lowFireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level===1);
+  const lfm=pack.mods[lowFireId];
+  const badMagicRaw=raw('Ruby Ring','Magic',[strata(lowFireId,lfm.lines[0].replace(/\(\d+-\d+\)/,String(lfm.rolls[0][0])))]);
+  const r1=await runFull({baseId:ringId,pool:rb.pool,itemLevel:82,rawText:normalRaw,
+    goals:[{side:'prefix',families:['IncreasedLife'],minLevel:54}],basePrice:1,prices:{'Orb of Transmutation':1},manualAction:true});
+  assert.equal(r1.step.click.use,'Orb of Transmutation');
+  const sB=await host.step({rawText:badMagicRaw});
+  assert.equal(sB.ok,true);assert.equal(sB.step.click.use,'Start over');
+  const sA2=await host.step({rawText:normalRaw});
+  assert.equal(sA2.ok,true);assert.equal(sA2.step.click.use,'Orb of Transmutation');
+
+  // 2. Sanguar Oil disallowed above ilvl 35, tracked seamlessly through Upgrading Forgemark at ilvl 12
+  const up82=actionsFor(buildModel({baseId:ringId,pool:rb.pool,itemLevel:82,goals:[{side:'suffix',families:['FireResistance'],minLevel:12}],basePrice:10,prices:{'Sanguar Oil':2,'Orb of Transmutation':.2}}),{prices:{'Sanguar Oil':2,'Orb of Transmutation':.2}});
+  assert.ok(up82.every(a=>a.name!=='Sanguar Oil'));
+  const lowFire12=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "${lfm.name}" (Modifier Level: ${lfm.level}) }\n${lfm.lines[0].replace(/\(\d+-\d+\)/,String(lfm.rolls[0][0]))}`;
+  const upPlan=await runFull({baseId:ringId,pool:rb.pool,itemLevel:12,rawText:lowFire12,
+    goals:[{side:'suffix',families:['FireResistance'],minLevel:12}],basePrice:10,prices:{'Sanguar Oil':2,'Orb of Transmutation':.2},manualAction:true});
+  assert.equal(upPlan.ok,true);assert.equal(upPlan.step.click.use,'Sanguar Oil');
+  const marked12=`Item Class: Rings\nRarity: Magic\nRuby Ring\n--------\nItem Level: 12\n--------\n{ Suffix Modifier "" (Tier: 1) }\nUpgrading Forgemark`;
+  const upStep=await host.step({rawText:marked12});
+  assert.equal(upStep.ok,true,JSON.stringify(upStep));
+  assert.equal(upStep.step.click.use,'Finish the marked modifier');
+  assert.throws(()=>solveCraft({baseId:ringId,pool:rb.pool,itemLevel:12,item:pastedItem(marked12,ringId,rb.pool,pack),
+    goals:[{side:'suffix',families:['FireResistance'],minLevel:12}],basePrice:10,prices:{'Sanguar Oil':2,'Orb of Transmutation':.2},manualAction:true}),{code:'UNVERIFIED_ITEM'});
+
+  // 3. Essence of the Breach fractured lock finishes cleanly via host.step()
+  const fireId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='FireResistance'&&pack.mods[id].level>=40);
+  const coldId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='ColdResistance'&&pack.mods[id].level>=40);
+  const strId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='Strength'&&pack.mods[id].level>=40);
+  const lifeId=pack.pools[rb.pool].find(id=>pack.mods[id].family==='IncreasedLife'&&pack.mods[id].level===1);
+  const bMod=pack.mods.EssenceBreach;
+  const rare4=raw('Ruby Ring','Rare',[
+    strata(lifeId,pack.mods[lifeId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[lifeId].rolls[0][0]))),
+    strata(fireId,pack.mods[fireId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[fireId].rolls[0][0]))),
+    strata(coldId,pack.mods[coldId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[coldId].rolls[0][0]))),
+    strata(strId,pack.mods[strId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[strId].rolls[0][0]))),
+  ]);
+  const bPlan=await runFull({baseId:ringId,pool:rb.pool,itemLevel:82,rawText:rare4,
+    goals:[{side:bMod.side,families:[bMod.family],modIds:['EssenceBreach'],minLevel:1}],basePrice:10,
+    prices:{'Essence of the Breach':1,'Orb of Transmutation':.2},manualAction:true});
+  assert.equal(bPlan.ok,true);assert.equal(bPlan.step.click.use,'Essence of the Breach');
+  const rareBreached=raw('Ruby Ring','Rare',[
+    strata('EssenceBreach',bMod.lines[0].replace(/\(\d+-\d+\)/,String(bMod.rolls[0][0]))+' (fractured)'),
+    strata(fireId,pack.mods[fireId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[fireId].rolls[0][0]))),
+    strata(coldId,pack.mods[coldId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[coldId].rolls[0][0]))),
+    strata(strId,pack.mods[strId].lines[0].replace(/\(\d+-\d+\)/,String(pack.mods[strId].rolls[0][0]))),
+  ]);
+  const bStep=await host.step({rawText:rareBreached});
+  assert.equal(bStep.ok,true,JSON.stringify(bStep));
+  assert.equal(bStep.step.click.use,'Finished');
+
+  const {marketGuards}=require('../overlay/craft/craft-variants');
+  assert.deepEqual(marketGuards({'Exalted Orb':{p90:50}},{'Exalted Orb':{buy:1,units:10}}),[]);
 });

@@ -25,7 +25,8 @@ function finiteBuy(q) {
 const budgetOrder=(a,b)=>{
   if(!a.risk||!b.risk)return 0;
   if(a.risk.insideBudgetPct!==null&&b.risk.insideBudgetPct!==null)return b.risk.insideBudgetPct-a.risk.insideBudgetPct;
-  return (a.risk.p95??Infinity)-(b.risk.p95??Infinity);
+  if(a.risk.p95!==null&&b.risk.p95!==null)return a.risk.p95-b.risk.p95;
+  return 0;
 };
 function poolVariants(best, request) {
   const result=[];
@@ -81,7 +82,7 @@ function rankedPlans(best,request,{solve=solveCraft,options={},trials=20000}={})
       if(row.type==='higher'&&cost<rows[0].cost*1.05) {nudges.push(row.tradeoff);continue;}
       const risk=withFixed(riskOf(calculated,{trials,tick:vTick}),row.fixed);
       if(row.type==='higher'&&risk.insideBudgetPct!==null&&risk.insideBudgetPct<25)continue;
-      if(row.type==='safe'&&budgetOrder({risk},rows[0])>=0)continue;
+      if(row.type==='safe'&&((risk.insideBudgetPct===null&&risk.p95===null)||budgetOrder({risk},rows[0])>=0))continue;
       candidates.push({...row,cost,risk,step:stepCard(calculated)});
     }catch(error){
       if(error.code==='CANCELLED'||error.code==='STEP_INTERRUPT') throw error;
@@ -121,9 +122,10 @@ function shorterShopping(best,request,counts,options={}){
 }
 function marketGuards(counts,prices){
   return Object.entries(counts||{}).flatMap(([name,count])=>{
+    if(name.toLowerCase()==='exalted orb')return [];
     const quote=prices?.[name], units=quote?.units;
     if(!Number.isFinite(units))return [];
-    const batch=count.p90>units*.05, thin=units<20;
+    const batch=(count.p90===null&&count.incomplete===true)||(Number.isFinite(count.p90)&&count.p90>units*.05), thin=units<20;
     return batch||thin?[{ name,batch,thin,stressMultiplier:thin?2:1,highPrice:finiteBuy(quote) }]:[];
   });
 }

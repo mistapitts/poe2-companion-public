@@ -120,7 +120,9 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     const replay=run(chosen,true);
     return { cost:replay.cost, steps:replay.trace, truncated:replay.trace.length===120 };
   };
-  const incompleteSim=finished<trials;
+  const truncatedTrials=trials-finished;
+  const completedShare=finished/trials;
+  const safePct=(arr,p)=>p<completedShare?percentile(arr,p):null;
   const materialCounts={};
   for(let mid=0;mid<matNames.length;mid++){
     const c=counts[mid];
@@ -128,15 +130,17 @@ function sampleRisk(solved,{ trials=20000,seed=262026,maxClicks=4500,tick=()=>{}
     let sum=0, used=0;
     for(let t=0;t<trials;t++){ const q=c[t]; sum+=q; if(q>0)used++; }
     c.sort();
-    materialCounts[matNames[mid]]=incompleteSim
-      ? {median:null,p90:null,average:null,usePct:100*used/trials,incomplete:true}
-      : {median:percentile(c,.5),p90:percentile(c,.9),average:sum/trials,usePct:100*used/trials};
+    const med=safePct(c,.5), p90m=safePct(c,.9);
+    materialCounts[matNames[mid]]={
+      median:med, p90:p90m, average:truncatedTrials===0?sum/trials:null,
+      usePct:100*used/trials, ...(truncatedTrials>0?{incomplete:true}:{}),
+    };
   }
   return {
-    trials,seed,finished,truncatedTrials:trials-finished,average:finished===trials?total/trials:null,
-    middle_half:incompleteSim?[null,null]:[percentile(sorted,.25),percentile(sorted,.75)],
-    half_below:incompleteSim?null:median,
-    one_in_ten_above:incompleteSim?null:p90,p95:incompleteSim?null:percentile(sorted,.95),
+    trials,seed,finished,truncatedTrials,average:finished===trials?total/trials:null,
+    middle_half:[safePct(sorted,.25),safePct(sorted,.75)],
+    half_below:safePct(sorted,.5),
+    one_in_ten_above:safePct(sorted,.9),p95:safePct(sorted,.95),
     insideBudgetPct:Number.isFinite(budget)&&truncatedUnderBudget===0?100*inside/trials:null,
     expectedBases:finished===trials?baseSum/trials:null,materialCounts,
     bestSoFar:{ atBudgetLeftPct:20, pctAtThreshold:lateSampleCount?100*bestAt20/lateSampleCount:null,

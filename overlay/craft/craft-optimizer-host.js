@@ -41,7 +41,7 @@ class CraftOptimizerHost {
     this.profile=allowedPath(userData)?userData:'';
     this.workerImpl=WorkerImpl;this.fs=fsImpl;this.onProgress=onProgress;
     this.getSlim=getSlim;
-    this.worker=null;this.ready=null;this.job=null;this.generation=0;this.seq=0;this.active=false;this.completed=false;
+    this.worker=null;this.ready=null;this.lastStep=null;this.job=null;this.generation=0;this.seq=0;this.active=false;this.completed=false;
     this.safe=false;this.waiters=new Map();this.terminating=Promise.resolve();
   }
   pack(){return this.data||=(require('../../hub/craft-data/craft-pack.json'));}
@@ -73,7 +73,7 @@ class CraftOptimizerHost {
   }
   async cancel(){
     this.generation++;
-    this.active=false;this.completed=false;this.job=null;this.ready=null;
+    this.active=false;this.completed=false;this.job=null;this.ready=null;this.lastStep=null;
     for(const {resolve} of this.waiters.values())resolve(canceled());
     this.waiters.clear();
     const worker=this.worker,signal=this.signal;
@@ -102,12 +102,12 @@ class CraftOptimizerHost {
     let request;
     try{request=normalizePlan(input,this.pack());}
     catch(error){await this.cancel();throw error;}
-    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r6',pack:this.pack().client,
+    const cacheKey=hash({request,revision:LEDGER.ruleVersion+'/planner-2-r7',pack:this.pack().client,
       weights:this.readWeightDoc()});
     if(this.worker&&this.completed&&this.waiters.size===0&&this.job?.request.planShape===request.planShape&&
         request.priceHour!==null&&request.priceHour>this.job.request.priceHour){
       this.job={request,cacheKey};
-      this.ready=null;this.completed=false;this.active=false;
+      this.ready=null;this.lastStep=null;this.completed=false;this.active=false;
       return this.call('plan',{request});
     }
     const stop=this.cancel(), token=this.generation;
@@ -135,7 +135,7 @@ class CraftOptimizerHost {
       if(this.worker!==worker||token!==this.generation||!msg||typeof msg.id!=='string')return;
       const {id,event,...result}=msg;
       if(event==='first'||event==='refined'||event==='result'){
-        if(result.step) this.ready=result.step;
+        if(result.step){ this.ready=result.step; this.lastStep=result.step; }
         if(result.step&&result.ok)this.active=true;
         this.onProgress({...result,stage:event});
         if(event==='result')this.completed=true;
@@ -146,7 +146,7 @@ class CraftOptimizerHost {
       if(event==='progress'){this.onProgress({...result,stage:event});}
       const waiter=this.waiters.get(id);
       if(waiter&&(event==='first'||event==='progress'||event==='result'||event==='reply')){
-        if(event==='reply'&&waiter.type==='step'&&result.ok&&result.step) this.ready=result.step;
+        if(event==='reply'&&waiter.type==='step'&&result.ok&&result.step) this.lastStep=result.step;
         this.waiters.delete(id);waiter.resolve(result);
       }
     });
@@ -167,8 +167,9 @@ class CraftOptimizerHost {
     const locksOf=x=>(x?.mods||[]).filter(m=>m.fractured).map(m=>m.id);
     const priorLocks=locksOf(prior), nextLocks=new Set(locksOf(item));
     const lostExistingLock=prior&&priorLocks.some(id=>!nextLocks.has(id));
+    const lastClick=this.lastStep?.click?.use||this.ready?.click?.use||'';
     const addedUnexpectedLock=prior&&nextLocks.size>priorLocks.length&&
-      !prior.mods?.some(m=>m.mark)&&!/Fracturing|Finish the marked|Varric|bench|Bloodvial/i.test(this.ready?.click?.use||'');
+      !prior.mods?.some(m=>m.mark)&&!/Fracturing|Finish the marked|Varric|bench|Bloodvial|Essence/i.test(lastClick);
     if(item.itemLevel!==this.job.request.itemLevel || lostExistingLock || addedUnexpectedLock) {
       await this.cancel();
       return {ok:false,code:'REPLAN_REQUIRED',error:'This item has a different level or locked modifiers. Make a new plan.'};

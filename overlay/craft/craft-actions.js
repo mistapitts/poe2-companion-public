@@ -120,6 +120,7 @@ function actionsFor(model, req, { coarse=false, fastStarter=false, prune=Infinit
       ['Sovereign Iron','Undying Hide','Eternal Gold'],['Sanguar Resin','Sanguar Thread','Sanguar Oil']];
     if (group>=0) for (const [i,flag] of [0,MG,MP,UP].entries()) {
       if (i===0&&model.itemLevel>64) continue;
+      if (i===3&&model.itemLevel>35) continue;
       add('mark',marks[i][group],{flag,floor:[0,35,50,0][i],check:['U13','U15']});
     }
     if (/jewels/i.test(cls)) add('mark','Raw Bloodstone',{flag:0,check:['U13','U15']});

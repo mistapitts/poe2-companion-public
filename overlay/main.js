@@ -1257,14 +1257,17 @@ async function triggerCraftCapture({ fromHotkey = false, expectedIdentity = '' }
       return;
     }
     const craftHotkey = activeKeys?.craftCapture || 'F3';
-    const { text: itemText, status: copyStatus } = identity
+    const captureRes = identity
       ? await captureItemFromCursor('craft', identity, craftHotkey)
       : { text: '', status: 'not-focused' };
+    const { text: itemText, status: copyStatus } = captureRes;
     if (shutdownInProgress) return;
+    if (fromHotkey && !itemText && identity && await winInput.getForegroundPoe2Identity() !== identity) return;
     if (fromHotkey && identity) trayOpenedOutsideGame = false;
     dispatchToRenderer('overlay:open-craft-capture', {
       itemText: itemText || '',
       copyStatus: copyStatus || 'empty',
+      clipboardRestoreFailed: Boolean(captureRes.clipboardRestoreFailed),
       fromHotkey: Boolean(fromHotkey),
       hotkey: craftHotkey,
     });

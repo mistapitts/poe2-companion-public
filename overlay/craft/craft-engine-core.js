@@ -92,6 +92,9 @@ function makeBudget({ slim=false, check=()=>{}, maxWork=slim?18e6:90e6, maxMs=sl
 function createProblem(request, options={}) {
   const model=buildModel(request,options);
   const root=rootState(model, request.item);
+  if (root.slots.some(s => (s & MARK) && (s & UP) && model.rows[s & ID]?.virtual)) {
+    fail('UNVERIFIED_ITEM', 'Paste the item before applying an Upgrading Forgemark so the original modifier tier is known.');
+  }
   const base=number(request.basePrice,0,1e9,'the cost of one base');
   const buy=request.finishedPrice==null ? Infinity : number(request.finishedPrice,0,1e9,'the finished price');
   const cap=request.budget==null ? Infinity : number(request.budget,0,1e12,'the crafting budget');

@@ -209,15 +209,12 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const exactFamilyKeep = new Set([...activeMaterialRules.map(m=>m.row.family)]);
   const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
   const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
-  const upMarkPriced = ['Sanguar Resin','Sanguar Thread','Sanguar Oil'].some(name =>
+  const upMarkPriced = itemLevel <= 35 && ['Sanguar Resin','Sanguar Thread','Sanguar Oil'].some(name =>
     !bannedKeys.has(key(name)) && (!pricedKeys || pricedKeys.has(key(name))));
   const keepConcreteIds = new Set();
-  if (compact && upMarkPriced && Array.isArray(request.item?.mods)) {
-    for (const m of request.item.mods) {
-      if (!m?.id || m.fractured || m.unrevealed || m.mark) continue;
-      const rIdx = byId.get(m.id);
-      const r = rIdx ? rows[rIdx] : null;
-      if (r && !r.virtual && r.level <= 35 && goalFamilies.has(r.family) &&
+  if (compact && upMarkPriced) {
+    for (const r of regular) {
+      if (!r.virtual && r.level <= 35 &&
           regular.some(o => o.family === r.family && o.side === r.side && o.level > r.level && o.level <= itemLevel)) {
         keepConcreteIds.add(r.id);
       }
@@ -277,7 +274,7 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   return { pack, base, pool:request.pool, goals, limits, baseLimits, hasExtraLimits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
     bloodforgedRules, compact,collapse,canonical,junkFamilyCount,keepFamilies,catalystRules,
     hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
-    ruleVersion: LEDGER.ruleVersion + '/planner-2-r6' };
+    ruleVersion: LEDGER.ruleVersion + '/planner-2-r7' };
 }
 
 function hitMask(model, slots) {
@@ -308,7 +305,10 @@ function rootState(model, item) {
       const lordBit = ({ ulaman: 1 << 24, amanamu: 1 << 25, kurgal: 1 << 26 })[m?.lord] || 0;
       return model.hidden[side] | lordBit;
     }
-    if (flagMark && side >= 0) i ||= model.hidden[side] & ID;
+    if (flagMark && side >= 0) {
+      if ((flagMark & UP) && !i && m?.upgradedFromId) i = model.byId.get(m.upgradedFromId);
+      i ||= model.hidden[side] & ID;
+    }
     const row = model.rows[i];
     if (!row || row.side !== side || (row.virtual && !flagMark) || (m.mark && !flagMark) ||
         (!row.virtual && !flagMark && families.has(row.family))) fail('UNVERIFIED_ITEM','A pasted modifier could not be safely matched to this pool.');

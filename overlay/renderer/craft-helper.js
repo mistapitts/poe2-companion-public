@@ -21,9 +21,10 @@ function readCraftClipboardOnce(readClipboard) {
     'Perfect Regal Orb','Exalted Orb','Greater Exalted Orb','Perfect Exalted Orb','Orb of Alchemy','Chaos Orb',
     'Greater Chaos Orb','Perfect Chaos Orb','Orb of Annulment','Fracturing Orb','Crimson Iron','Sanguine Iron',
     'Sovereign Iron','Scarlet Hide','Incurable Hide','Undying Hide','Vermilion Gold','Auric Gold','Eternal Gold',
+    'Sanguar Resin','Sanguar Thread','Sanguar Oil',
     'Preserved Jawbone','Preserved Rib','Preserved Collarbone','Preserved Cranium',
     'Greater Essence of the Body','Greater Essence of Insulation','Greater Essence of Thawing','Greater Essence of Grounding',
-    'Greater Essence of Haste','Essence of the Breach','Essence of Horror','Essence of Insanity',
+    'Greater Essence of Haste','Essence of the Breach','Essence of Horror','Essence of Insanity','Bloodbound Essence','Essence of the Sanguar',
     'Flesh Catalyst','Neural Catalyst','Carapace Catalyst',"Xoph's Catalyst","Tul's Catalyst","Esh's Catalyst",
     "Chayula's Catalyst","Uul-Netol's Catalyst",'Reaver Catalyst','Sibilant Catalyst','Skittering Catalyst','Adaptive Catalyst',
     'Bloodvial of Komaki','Bloodvial of Eldra','Bloodvial of Rithva','Bloodvial of Sevira',
@@ -31,6 +32,7 @@ function readCraftClipboardOnce(readClipboard) {
     'Omen of Catalysing Exaltation','Omen of Sinistral Necromancy','Omen of Dextral Necromancy','Omen of Abyssal Echoes',
     'Omen of the Sovereign','Omen of the Liege','Omen of the Blackblooded','Omen of Light',
     'Omen of Sinistral Annulment','Omen of Dextral Annulment','Omen of Sinistral Erasure','Omen of Dextral Erasure',
+    'Omen of Sinistral Crystallisation','Omen of Dextral Crystallisation',
     'Divine Orb','Vaal Orb',"Hinekora's Lock",'Mirror of Kalandra'];
   const special = new Set(["Hinekora's Lock",'Mirror of Kalandra']);
   const WORDS = Object.freeze({
@@ -267,7 +269,7 @@ function readCraftClipboardOnce(readClipboard) {
       if(before.baseId!==after.baseId||before.itemLevel!==after.itemLevel)return false;
       if(before.ownerKey===after.ownerKey)return true;
       if(hadReset&&after.rarity==='Normal'&&!list(after.observed).length)return true;
-      const benchOrFracture=/Fracturing|Finish the marked|Varric|bench|Bloodvial/i.test(cut)||list(before.observed).some(x=>x.mark);
+      const benchOrFracture=/Fracturing|Finish the marked|Varric|bench|Bloodvial|Essence/i.test(cut)||list(before.observed).some(x=>x.mark);
       if(!benchOrFracture)return false;
       const prevLocks=String(before.ownerKey||'').split(';').filter(Boolean);
       const nextLocks=new Set(String(after.ownerKey||'').split(';').filter(Boolean));
@@ -624,19 +626,23 @@ function readCraftClipboardOnce(readClipboard) {
         button('Find a plan',()=>submit(),{primary:true,id:'craft-v2-find'})];
     }
 
-    const riskLines = r => !r?[]:[
-      number(r.middle_half?.[0])&&number(r.middle_half?.[1])?
-        note('Usually '+fmt(r.middle_half[0])+' to '+fmt(r.middle_half[1])+' Ex.'):null,
-      number(r.one_in_ten_above)?note('1 in 10 costs over '+cost(r.one_in_ten_above)+'.'):null,
-      number(r.insideBudgetPct)&&number(state.budget)?note('Inside '+cost(state.budget)+': '+fmt(r.insideBudgetPct)+'%.'):null,
-      r.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Use the average cost estimate.'):null,
-    ];
+    const riskLines = (r, step=state.step) => {
+      if(!r)return [];
+      const noPct=step?.chance?.equalNoPercent===true||list(step?.flags).includes('U14');
+      return [
+        number(r.middle_half?.[0])&&number(r.middle_half?.[1])?
+          note('Usually '+fmt(r.middle_half[0])+' to '+fmt(r.middle_half[1])+' Ex.'):null,
+        number(r.one_in_ten_above)?note('1 in 10 costs over '+cost(r.one_in_ten_above)+'.'):null,
+        !noPct&&number(r.insideBudgetPct)&&number(state.budget)?note('Inside '+cost(state.budget)+': '+fmt(r.insideBudgetPct)+'%.'):null,
+        r.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Estimated average: '+cost(step?.remaining?.average)+'.'):null,
+      ];
+    };
     function plansScreen(){
       const rows=state.plans;
       return [header('Choose a plan',()=>show('limits')),
         ...(rows.length?rows.map(p=>el('section',null,{class:'craft-v2-panel'},[
           el('h4',p.kind==='safe'&&number(state.budget)?p.title.replace('your budget',cost(state.budget)):p.title),
-          ...riskLines(p.risk),p.step?.budgetWarning?note('Direction only. No reliable price for this many goals.'):null,
+          ...riskLines(p.risk, p.step),p.step?.budgetWarning?note('Direction only. No reliable price for this many goals.'):null,
           p.kind==='overall'?button('Start',()=>{state.choice=p;state.step=p.step;state.risk=p.risk||state.risk;show('step');},
             {primary:true,id:'craft-v2-start-plan'}):
             button('Adjust goals for this plan',()=>{notify(p.title+'. Choose the change on the next screen.');show('goals');}),
@@ -780,10 +786,10 @@ function readCraftClipboardOnce(readClipboard) {
       const rows=Object.entries(risk?.materialCounts||{}).filter(([name])=>name.length<=110).slice(0,100);
       const regex=list(state.ranking?.stashRegex).filter(x=>typeof x==='string'&&x.length>0&&x.length<=250);
       return [header('What to buy',()=>show(state.choice?'step':'plans')),
-        risk?.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Use the average cost estimate.'):null,
+        risk?.truncatedTrials>0?note('Some simulated runs were too long to measure exact quantities. Estimated average: '+cost(state.step?.remaining?.average)+'.'):null,
         ...(rows.length?rows.map(([material,v])=>el('section',null,{class:'craft-v2-panel'},[
-          el('h4',material),note('Buy first (enough half the time): '+(v.incomplete?'not measured (long craft)':number(v.usePct)&&v.usePct>=50&&number(v.median)?fmt(v.median):'buy only when needed')),
-          note('1 in 10 needs more than: '+(!v.incomplete&&number(v.p90)?fmt(v.p90):'not measured')),
+          el('h4',material),note('Buy first (enough half the time): '+(number(v.median)?(number(v.usePct)&&v.usePct>=50?fmt(v.median):'buy only when needed'):v.incomplete?'not measured (long craft)':'buy only when needed')),
+          note('1 in 10 needs more than: '+(number(v.p90)?fmt(v.p90):'not measured')),
           button('Copy name',()=>safeCopy(material)),
         ])):[note('There is no checked shopping list yet.')]),
         number(state.gold?.knownGold)?note((state.gold.complete?'Needs about ':'Known fees are at least ')+fmt(state.gold.knownGold)+' Gold. This is separate from Exalted Orbs.'):
@@ -885,8 +891,10 @@ function readCraftClipboardOnce(readClipboard) {
       if(typeof payload?.hotkey==='string'&&payload.hotkey.trim())state.captureKey=payload.hotkey.trim();
       const raw=typeof payload?.itemText==='string'?payload.itemText:'';
       if(!raw.trim()){
-        notify(payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press '+state.captureKey+'.':
-          payload?.copyStatus==='clipboard-recovery-pending'?'Your previous clipboard is still being restored. Wait a moment, then try again.':WORDS.NO_ITEM);
+        const msg=payload?.clipboardRestoreFailed?'No item found, and your previous clipboard could not be restored.':
+          payload?.copyStatus==='not-focused'?'Focus Path of Exile 2, hover an item, and press '+state.captureKey+'.':
+          payload?.copyStatus==='clipboard-recovery-pending'?'Your previous clipboard is still being restored. Wait a moment, then try again.':WORDS.NO_ITEM;
+        notify(msg);
         render(false);
         return;
       }

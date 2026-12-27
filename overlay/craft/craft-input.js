@@ -129,6 +129,12 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
     const wantSide = lordHint.side === 0 ? 'prefix' : lordHint.side === 1 ? 'suffix' : null;
     item = { ...item, mods: item.mods.map(m => m.unrevealed && !m.lord && (!wantSide || m.side === wantSide) ? { ...m, lord: lordHint.lord } : m) };
   }
+  const upgradeHint = input.upgradeHint && typeof input.upgradeHint === 'object' && text(input.upgradeHint.id, 240)
+      ? { side: input.upgradeHint.side === 'prefix' || input.upgradeHint.side === 'suffix' ? input.upgradeHint.side : null, id: text(input.upgradeHint.id, 240) }
+      : null;
+  if (item && upgradeHint && item.mods?.some(m => m.mark === 'upgrading' && !m.upgradedFromId)) {
+    item = { ...item, mods: item.mods.map(m => m.mark === 'upgrading' && !m.upgradedFromId && (!upgradeHint.side || m.side === upgradeHint.side) ? { ...m, upgradedFromId: upgradeHint.id } : m) };
+  }
   const itemLevel=item?.itemLevel??input.itemLevel;
   if(!Number.isInteger(itemLevel)||itemLevel<base.level||itemLevel>100)fail('INPUT','Check the item level.');
   if(item&&item.itemLevel!==input.itemLevel&&input.itemLevel!=null)fail('INPUT','The item level no longer matches the plan.');
@@ -147,6 +153,7 @@ function normalizePlan(input,pack=require('../../hub/craft-data/craft-pack.json'
   const request={ pool,baseId,itemLevel,goals,basePrice:input.basePrice,finishedPrice:input.finishedPrice,budget:input.budget,
     item,bans,limits:item?.limits,prices:sortObject(Object.fromEntries(outPrices)),saleValues,
     ...(lordHint?{lordHint}:{}),
+    ...(upgradeHint?{upgradeHint}:{}),
     ...(halfDone.length?{halfDone}:{}),preferFewerClicks:input.preferFewerClicks===true,
     priceHour:priceHour??null };
   request.planShape=hash({ pool,baseId,itemLevel,goals,bans,item,limits:request.limits });

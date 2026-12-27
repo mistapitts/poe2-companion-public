@@ -16,7 +16,7 @@ function errorReceipt(error) {
 function startWorker(port,meta) {
   const signal=new Int32Array(meta.signal);
   const weights=createCraftWeights({userData:meta.userData});
-  let active=null, request=null, fastPrevious=null, recentCounts=null, pendingLord=null;
+  let active=null, request=null, fastPrevious=null, recentCounts=null, pendingLord=null, pendingUpgrade=null, lastItem=null;
   const emit=(id,event,body)=>port.postMessage({id,event,...body});
   function checkpoint(refining){
     const t=performance.now();
@@ -46,16 +46,28 @@ function startWorker(port,meta) {
       if(!q||typeof q!=='object'||!(q.thin===true || (Number.isFinite(q.units)&&q.units<20)))return [name,q];
       return [name,{...q,buy:Math.max(q.buy*2,q.high||0),thin:true}];
     }));
-    const applyPendingLord = (itemObj) => {
-      if (!itemObj?.mods?.some(m => m.unrevealed && !m.lord)) return itemObj;
-      const hint = request.lordHint || (pendingLord && pendingLord.baseId === request.baseId && pendingLord.itemLevel === request.itemLevel ? pendingLord : null);
-      if (!hint) return itemObj;
-      const wantSide = hint.side === 0 ? 'prefix' : hint.side === 1 ? 'suffix' : null;
-      return { ...itemObj, mods: itemObj.mods.map(m => m.unrevealed && !m.lord && (!wantSide || m.side === wantSide) ? { ...m, lord: hint.lord } : m) };
+    const applyPendingHints = (itemObj) => {
+      if (!itemObj?.mods?.length) return itemObj;
+      let mods = itemObj.mods;
+      if (mods.some(m => m.unrevealed && !m.lord)) {
+        const hint = request.lordHint || (pendingLord && pendingLord.baseId === request.baseId && pendingLord.itemLevel === request.itemLevel ? pendingLord : null);
+        if (hint) {
+          const wantSide = hint.side === 0 ? 'prefix' : hint.side === 1 ? 'suffix' : null;
+          mods = mods.map(m => m.unrevealed && !m.lord && (!wantSide || m.side === wantSide) ? { ...m, lord: hint.lord } : m);
+        }
+      }
+      if (mods.some(m => m.mark === 'upgrading' && !m.upgradedFromId)) {
+        const uh = request.upgradeHint || (pendingUpgrade && pendingUpgrade.baseId === request.baseId && pendingUpgrade.itemLevel === request.itemLevel ? pendingUpgrade : null);
+        if (uh) {
+          mods = mods.map(m => m.mark === 'upgrading' && !m.upgradedFromId && (!uh.side || m.side === uh.side) ? { ...m, upgradedFromId: uh.id } : m);
+        }
+      }
+      return mods === itemObj.mods ? itemObj : { ...itemObj, mods };
     };
-    const effectiveItem = applyPendingLord(request.item);
+    const effectiveItem = applyPendingHints(request.item);
     const effective={...request,item:effectiveItem,prices:effectivePrices};
-    const preserveLord = (card, itemObj) => {
+    lastItem = effectiveItem;
+    const preserveHints = (card, itemObj) => {
       if (card?.click?.lord) {
         pendingLord = { baseId: request.baseId, itemLevel: request.itemLevel, side: card.click.side, lord: card.click.lord };
       } else if (itemObj?.mods?.some(m => m.unrevealed)) {
@@ -64,6 +76,17 @@ function startWorker(port,meta) {
         else if (pendingLord && (pendingLord.baseId !== request.baseId || pendingLord.itemLevel !== request.itemLevel)) pendingLord = null;
       } else {
         pendingLord = null;
+      }
+      if (/^Sanguar (?:Resin|Thread|Oil)$/i.test(card?.click?.use || '') && itemObj?.mods?.length) {
+        const eligible = itemObj.mods.filter(m => m.id && !m.fractured && !m.unrevealed && !m.mark);
+        if (eligible.length === 1) {
+          pendingUpgrade = { baseId: request.baseId, itemLevel: request.itemLevel, side: eligible[0].side, id: eligible[0].id };
+        }
+      } else if (itemObj?.mods?.some(m => m.mark === 'upgrading' && m.upgradedFromId)) {
+        const um = itemObj.mods.find(m => m.mark === 'upgrading' && m.upgradedFromId);
+        pendingUpgrade = { baseId: request.baseId, itemLevel: request.itemLevel, side: um.side, id: um.upgradedFromId };
+      } else if (!itemObj?.mods?.some(m => m.mark === 'upgrading')) {
+        pendingUpgrade = null;
       }
     };
     let fast;
@@ -78,7 +101,7 @@ function startWorker(port,meta) {
       fastPrevious={policy:fast.policy,coarse:true,request:fast.request};
       active=fast;
       const firstCard=stepCard(fast);
-      preserveLord(firstCard, effectiveItem);
+      preserveHints(firstCard, effectiveItem);
       emit(id,'first',{ok:true,refining:true,message:'Still working out the best price', step:firstCard});
     }catch(error){
       if (!['OVER_BUDGET','UNREACHABLE','NO_CONVERGENCE'].includes(error.code))throw error;
@@ -99,7 +122,7 @@ function startWorker(port,meta) {
       refined=solveCraft(effective,{...settings(true),coarseX:fast?.hasWhite?fast.X:undefined});
       active=refined;
       const refCard=stepCard(refined);
-      preserveLord(refCard, effectiveItem);
+      preserveHints(refCard, effectiveItem);
       emit(id,'refined',{ok:true,refining:true,step:refCard,stats:refined.stats});
     }catch(error){
       if(error.code==='STEP_INTERRUPT'&&fast){
@@ -134,7 +157,7 @@ function startWorker(port,meta) {
       }
       recentCounts=saved.materialCounts;
       const card=stepCard(active);
-      preserveLord(card, effectiveItem);
+      preserveHints(card, effectiveItem);
       emit(id,'result',{ok:true,refining:false,step:card,risk:card.budgetWarning?null:saved,marketNotes:notes,
         stats:options.tick.stats(),partial:false});
     }catch(error){
@@ -160,11 +183,30 @@ function startWorker(port,meta) {
             const wantSide=pendingLord.side===0?'prefix':pendingLord.side===1?'suffix':null;
             stepItem={...stepItem,mods:stepItem.mods.map(m=>m.unrevealed&&!m.lord&&(!wantSide||m.side===wantSide)?{...m,lord:pendingLord.lord}:m)};
           }
+          if(stepItem?.mods?.some(m=>m.mark==='upgrading'&&!m.upgradedFromId)) {
+            let inferred=pendingUpgrade;
+            if(!inferred&&lastItem?.mods?.length) {
+              const curIds=new Set(stepItem.mods.filter(m=>m.id).map(m=>m.id));
+              const gone=lastItem.mods.filter(m=>m.id&&!m.fractured&&!m.mark&&!curIds.has(m.id));
+              if(gone.length===1) inferred={baseId:request?.baseId,itemLevel:request?.itemLevel,side:gone[0].side,id:gone[0].id};
+            }
+            if(inferred) {
+              stepItem={...stepItem,mods:stepItem.mods.map(m=>m.mark==='upgrading'&&!m.upgradedFromId&&(!inferred.side||m.side===inferred.side)?{...m,upgradedFromId:inferred.id}:m)};
+              pendingUpgrade=inferred;
+            }
+          }
           const nextCard=stepCard(active,stepItem);
+          lastItem=stepItem;
           if(nextCard.click?.lord) {
             pendingLord={baseId:request?.baseId,itemLevel:request?.itemLevel,side:nextCard.click.side,lord:nextCard.click.lord};
           } else if(!stepItem?.mods?.some(m=>m.unrevealed)) {
             pendingLord=null;
+          }
+          if(/^Sanguar (?:Resin|Thread|Oil)$/i.test(nextCard.click?.use||'')&&stepItem?.mods?.length) {
+            const eligible=stepItem.mods.filter(m=>m.id&&!m.fractured&&!m.unrevealed&&!m.mark);
+            if(eligible.length===1) pendingUpgrade={baseId:request?.baseId,itemLevel:request?.itemLevel,side:eligible[0].side,id:eligible[0].id};
+          } else if(!stepItem?.mods?.some(m=>m.mark==='upgrading')) {
+            pendingUpgrade=null;
           }
           emit(msg.id,'reply',{ok:true,step:nextCard}); break;
         }
@@ -179,7 +221,7 @@ function startWorker(port,meta) {
             emit(msg.id,'reply',{ok:true,result});
           } catch (error) {
             if(error.code==='STEP_INTERRUPT') {
-              Atomics.store(signal,STEP_REQ,0);
+              // Keep STEP_REQ armed until the queued step message actually runs so back-to-back comparisons all yield.
               emit(msg.id,'reply',{ok:false,code:'CANCELLED',error:'A pasted item check took priority.'});
               break;
             }
@@ -188,7 +230,7 @@ function startWorker(port,meta) {
           break;
         }
         case 'cancel':
-          active=null;request=null;pendingLord=null;port.close();break;
+          active=null;request=null;pendingLord=null;pendingUpgrade=null;lastItem=null;port.close();break;
         default: break;
       }
     } catch(error) {
