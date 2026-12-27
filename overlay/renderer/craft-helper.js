@@ -243,17 +243,18 @@ function readCraftClipboardOnce(readClipboard) {
       state.goals=state.goals.filter(x=>goalId(x)!==goalId(g));saveProject();render(false);
     }
     const fingerprint = row=>[row.side,row.id||row.group||row.label,row.hidden||false,row.mark||''].join('|');
-    function sameOrFractured(before,after){
+    function sameOrFractured(before,after,cut=''){
       if(!before||!after)return false;
       if(before.baseId!==after.baseId||before.itemLevel!==after.itemLevel)return false;
       if(before.ownerKey===after.ownerKey)return true;
+      if(!/Fracturing/i.test(cut))return false;
       const prevLocks=String(before.ownerKey||'').split(';').filter(Boolean);
       const nextLocks=new Set(String(after.ownerKey||'').split(';').filter(Boolean));
       return nextLocks.size>=prevLocks.length&&prevLocks.every(k=>nextLocks.has(k));
     }
     function diffPastes(before,after,cut){
       if(!before)return {kind:'first',message:''};
-      if(!sameOrFractured(before,after))return {kind:'other',message:'This looks like a different item. Track it instead?'};
+      if(!sameOrFractured(before,after,cut))return {kind:'other',message:'This looks like a different item. Track it instead?'};
       const prior=new Map(list(before.observed).map(x=>[fingerprint(x),x]));
       const later=new Map(list(after.observed).map(x=>[fingerprint(x),x]));
       const added=[...later].filter(([k])=>!prior.has(k)).map(([,x])=>x);
@@ -331,7 +332,7 @@ function readCraftClipboardOnce(readClipboard) {
     async function acceptPaste(item,raw,diff={kind:'first',message:''}){
       state.confirming=null;
       const epoch=state.pasteRev;
-      const same=state.item?sameOrFractured(state.item,item):
+      const same=state.item?sameOrFractured(state.item,item,state.step?.click?.use||''):
         state.base?.id===item.baseId&&state.level===item.itemLevel;
       const hasPlan=Boolean(state.step||state.stepAwaiting);
       const consumed=state.step?.click?.cost;

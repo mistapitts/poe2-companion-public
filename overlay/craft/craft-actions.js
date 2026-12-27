@@ -39,7 +39,7 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
       cost += price*m.count;
     }
     if (cost > prune) return;
-    actions.push({ kind, name, side, omens, floor, cost, check, thin, materials, ...extra,
+    actions.push({ kind, name, side, omens, items, floor, cost, check, thin, materials, ...extra,
       id:[kind,name,side,...omens,...items.map(x=>x.name)].join('|') });
   }
   for (const [i,band] of bands.entries()) {
@@ -75,7 +75,7 @@ function actionsFor(model, req, { coarse=false, prune=Infinity } = {}) {
   for (const side of [0,1]) add('annul',TITLES.annul,{ side, omens:[omen(sid(side)+' Annulment')] });
   add('annul',TITLES.annul,{ light:true, omens:[omen('Light')] });
   for (const spec of model.materialRules) {
-    if (spec.row.goal < 0) continue;
+    if (model.compact && spec.row.goal < 0) continue;
     const simple = ['lesser','normal','greater'].includes(spec.grade);
     add(simple?'essence-add':'essence-swap',spec.material,{ guarantee:spec.row.index,fractured:spec.fractured,check:['U9','U29'] });
     if (!simple) for (const side of [0,1]) add('essence-swap',spec.material,{

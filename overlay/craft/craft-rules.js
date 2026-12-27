@@ -165,17 +165,21 @@ function buildModel(request, { pack, weightProvider, exact=false } = {}) {
   const compact = !exact && regular.length > 20;
   const collapse = new Map(), buckets = new Map();
   const goalFamilies = new Set(goals.flatMap(g=>g.families));
-  const keepFamilies = new Set([...goalFamilies,...materialRules.map(m=>m.row.family),
+  const pricedKeys = request.prices && typeof request.prices === 'object' ? new Set(Object.keys(request.prices).map(key)) : null;
+  const bannedKeys = new Set((Array.isArray(request.bans) ? request.bans : []).map(key));
+  const activeMaterialRules = materialRules.filter(m => m.row.goal >= 0 &&
+    !bannedKeys.has(key(m.material)) && (!pricedKeys || pricedKeys.has(key(m.material))));
+  const keepFamilies = new Set([...goalFamilies,...activeMaterialRules.map(m=>m.row.family),
     ...revealRows.flat().filter(x=>goalFamilies.has(x.row.family)).map(x=>x.row.family),
     ...bloodforgedRules.flatMap(x=>x.rows).filter(r=>goalFamilies.has(r.family)).map(r=>r.family)]);
-  const exactFamilyKeep = new Set([...materialRules.map(m=>m.row.family)]);
+  const exactFamilyKeep = new Set([...activeMaterialRules.map(m=>m.row.family)]);
   const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
   const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
   if (compact) for (const row of rows.slice(1)) {
     if (row.virtual) continue;
     const preserveFamily=keepFamilies.has(row.family);
     // Guaranteed modifiers keep their precise level for blocked-family and floor validation.
-    if (materialRules.some(m=>m.row===row)) continue;
+    if (activeMaterialRules.some(m=>m.row===row)) continue;
     if (row.from !== 'roll' && preserveFamily) continue;
     const goalGroup = goals.findIndex(g => g.side === row.side && g.families.includes(row.family));
     const useFlexGroup = goalGroup >= 0 && goals[goalGroup].families.length > 1 && !exactFamilyKeep.has(row.family);

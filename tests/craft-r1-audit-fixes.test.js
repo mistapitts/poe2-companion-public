@@ -220,8 +220,8 @@ test('P1-9: worker shopping list and cost begin with the same real pasted click 
     const complete=new Promise(resolve=>{settle=resolve;});
     const host=new CraftOptimizerHost({onProgress:p=>{ if(p.stage==='result')settle(p); }});
     t.after(()=>host.cancel());host.setSafeZone(true);
-    const req={...make('Ruby Ring','IncreasedMana',54,{'Orb of Transmutation':.2,'Exalted Orb':1,
-      'Omen of Greater Exaltation':.4}),basePrice:10};
+    const req={...make('Ruby Ring','IncreasedMana',54,{'Orb of Transmutation':.2,'Exalted Orb':20,
+      'Omen of Greater Exaltation':1,'Omen of Sinistral Exaltation':1}),basePrice:10};
     const rawText=raw('Ruby Ring','Rare',[strata('IncreasedLife8','+128 to maximum Life')]);
     const initial=await host.plan({...req,rawText});
     assert.equal(initial.ok,true,JSON.stringify(initial));
