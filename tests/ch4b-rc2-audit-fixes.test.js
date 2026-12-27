@@ -726,6 +726,84 @@ test('RC7 shared-IP Trade headroom holds when a concurrent response stays pendin
   assert.equal(settled.filter((v) => v === 429).length, 2);
 });
 
+test('RC8 failed ENOTFOUND dispatches never erase shared-IP external headroom', async (t) => {
+  let now = 8_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  const burstGate = deferred();
+  let hits = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const id = ++hits;
+    const makeResp = (curHits) => Response.json({ id: 'dns' + id, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '8:60:60',
+        'x-rate-limit-ip-state': `${curHits}:60:0`,
+      },
+    });
+    if (id === 1) return makeResp(1); // 0s success
+    if (id === 2) throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) }); // 0.2s DNS failure
+    if (id === 3) return makeResp(3); // 59.8s success: 0s local + 59s external + this request
+    await burstGate.promise;
+    return makeResp(5);
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 200;
+  await assert.rejects(() => client._fetchJson(url, { method: 'POST', body: '{}' }));
+  now += 59_600; // 59.8s
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 410; // 60.21s -> 0s and 0.2s expired; 59s external + 59.8s local = 2 live -> at most 3 more fit
+  const burst = [1, 2, 3, 4].map(() =>
+    client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  burstGate.set();
+  const settled = await Promise.all(burst);
+  assert.equal(settled.filter((v) => v === 'ok').length, 3, 'failed DNS request did not mask external hit -> total 5 <= 5');
+  assert.equal(settled.filter((v) => v === 429).length, 1);
+});
+
+test('RC8 network latency never expires local published rate-limit reservations prematurely', async (t) => {
+  let now = 9_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  const burstGate = deferred();
+  let hits = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const id = ++hits;
+    const makeResp = (curHits) => Response.json({ id: 'lat' + id, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '8:60:60',
+        'x-rate-limit-ip-state': `${curHits}:60:0`,
+      },
+    });
+    if (id === 1) return makeResp(1); // 0s arrival & response
+    if (id === 2) {
+      now += 1_000; // Dispatched at 0.2s, reaches server and responds at 1.2s
+      return makeResp(2);
+    }
+    await burstGate.promise;
+    return makeResp(5);
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 200; // 0.2s dispatch -> responds at 1.2s
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now = 9_000_000 + 60_210; // 60.21s -> 0s expired, but 1.2s arrival is still live until 61.2s
+  const burst = [1, 2, 3, 4, 5].map(() =>
+    client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  burstGate.set();
+  const settled = await Promise.all(burst);
+  assert.equal(settled.filter((v) => v === 'ok').length, 4, 'at most 4 admitted alongside 1.2s hit -> total 5 <= 5 (never 6)');
+  assert.equal(settled.filter((v) => v === 429).length, 1);
+});
+
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
   const { openHero } = require('./helpers/renderer-page');
   const seenUrls = [];
