@@ -43,7 +43,8 @@ test('the guided first-screen text uses plain English and only renders strings a
 test('GGG 1: F3 Craft Capture is focus-scoped, single-flight, and sends at most one Ctrl+C copy per manual press',()=>{
   assert.match(main,/craftCapture:\s*'F3'/);
   assert.match(main,/id:\s*'craftCapture',\s*name:\s*'Craft Capture'/);
-  const fn=main.slice(main.indexOf('async function triggerCraftCapture('),main.indexOf('function registerHotkeyHandlers') > 0 ? main.indexOf('function registerHotkeyHandlers') : main.indexOf('const shortcuts ='));
+  const start=main.indexOf('async function triggerCraftCapture(');
+  const fn=main.slice(start,main.indexOf('\n}\n',start)+2);
   assert.ok(fn.length>100);
   assert.match(fn,/craftCaptureInFlight/);
   assert.equal((fn.match(/captureItemFromCursor\('craft'/g)||[]).length,1);
@@ -71,7 +72,7 @@ test('GGG 4: no Craft handler opens a game file',()=>{
   const branch=main.slice(main.indexOf('  const initCraftRoutes ='),main.indexOf('  initCraftRoutes();'));
   assert.ok(branch.length>500);
   assert.doesNotMatch(branch,/\breadFile(?:Sync)?\b|\bClient\.txt\b|\bgetGameInstallPath\b/);
-  assert.match(main,/event\.sender\s*===\s*mainWindow\.webContents/);
+  assert.match(main,/event\??\.sender\s*===\s*mainWindow\.webContents/);
   assert.match(main,/event\.senderFrame\s*===\s*mainWindow\.webContents\.mainFrame/);
 });
 
