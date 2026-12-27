@@ -647,11 +647,8 @@ class Poe2TradeClient {
             if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
             for (const ts of stamps) if (now - ts < durationMs) localInWindow += 1;
           }
-          const externalAt = Array.isArray(previous?.externalAt)
-            ? previous.externalAt.filter((ts) => now - ts < durationMs)
-            : [];
-          const missingExternal = Math.max(0, curHits - (localInWindow + externalAt.length));
-          for (let i = 0; i < missingExternal; i += 1) externalAt.push(now);
+          const observedExternal = Math.max(0, curHits - localInWindow);
+          const externalAt = Array.from({ length: observedExternal }, () => now);
           windows.set(key, {
             count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs, externalAt,
           });
@@ -858,8 +855,9 @@ class Poe2TradeClient {
    * download. It ends when nobody wants it any more, but a request that only ran out of time leaves it running for a
    * while, so that the next request finds the list.
    */
-  isCatalogRateLimited() {
+  isCatalogRateLimited(name = null) {
     const now = Date.now();
+    if (name) return now < (this.catalogBlockedUntil.get(name) || 0);
     for (const until of this.catalogBlockedUntil.values()) {
       if (now < until) return true;
     }

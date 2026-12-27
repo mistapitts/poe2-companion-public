@@ -573,3 +573,60 @@ test('RC4 wrong-fracture listings on a different base never determine thin-marke
   assert.equal(out.bounds?.atLeastEx ?? null, null);
   assert.equal(out.bounds?.atMostEx ?? null, null);
 });
+
+test('RC5 rotating shared-IP external hits cannot exceed 2/3 published headroom across window rollover', async (t) => {
+  let now = 4_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const client = new Poe2TradeClient(folder());
+  let hits = 0;
+  let releasePending;
+  const gate = new Promise((r) => { releasePending = r; });
+  t.mock.method(globalThis, 'fetch', async () => {
+    hits += 1;
+    // Hit 1 at 0s -> external at -40s so server reports 2; Hit 2 at 30s -> -40s expired & new external at 29s so server reports 3!
+    const reportedCount = hits === 1 ? 2 : 3;
+    if (hits >= 3) await gate;
+    return Response.json({ id: 'r' + hits, total: 0, result: [] }, {
+      status: 200,
+      headers: {
+        'x-rate-limit-policy': 'trade-search-request-limit',
+        'x-rate-limit-rules': 'Ip',
+        'x-rate-limit-ip': '6:60:60',
+        'x-rate-limit-ip-state': `${reportedCount}:60:0`,
+      },
+    });
+  });
+  const url = `${TRADE}/search/poe2/Standard`;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 30_000;
+  await client._fetchJson(url, { method: 'POST', body: '{}' });
+  now += 30_001;
+  const burst = [1, 2, 3].map(() => client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+  await new Promise((r) => setImmediate(r));
+  releasePending();
+  const settled = await Promise.all(burst);
+  assert.equal(settled.filter((v) => v === 'ok').length, 2, 'rotating external hit at 29s is conserved -> at most 2 fit at 60.001s');
+  assert.equal(settled.filter((v) => v === 429).length, 1);
+  assert.equal(hits, 4);
+});
+
+test('RC5 GGG Currency Exchange History respects HTTP 429 Retry-After with zero immediate retries', async () => {
+  const { createExchangeHistory } = require('../hub/ggg-exchange-history');
+  let now = 1_800_000_000_000;
+  let fetches = 0;
+  const exchange = createExchangeHistory({
+    now: () => now,
+    fetchImpl: async () => {
+      fetches += 1;
+      return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+    },
+  });
+  await assert.rejects(() => exchange('Standard'), (err) => err.status === 429);
+  assert.equal(fetches, 1);
+  now += 50;
+  await assert.rejects(() => exchange('Standard'), (err) => err.status === 429);
+  assert.equal(fetches, 1, '429 Retry-After blocks follow-up refresh with zero HTTP retries');
+  now += 59_000;
+  await assert.rejects(() => exchange('Standard'), (err) => err.status === 429);
+  assert.equal(fetches, 1, 'still blocked until full 60s Retry-After expires');
+});

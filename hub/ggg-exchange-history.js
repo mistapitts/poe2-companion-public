@@ -160,7 +160,16 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     try { return await Promise.race([Promise.resolve().then(work),abort]); }
     finally { clearTimeout(timer); }
   }
-  let saved=null, inFlight=null, unpublished=null;
+  let saved=null, inFlight=null, unpublished=null, rateLimitUntil=0;
+  function parseRetryAfterMs(headerVal) {
+    if (!headerVal) return 60_000;
+    const raw = String(headerVal).trim();
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 0) return Math.max(15_000, Math.round(secs * 1000));
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return Math.max(15_000, parsed - now());
+    return 60_000;
+  }
   const freshFor=(snapshot,hour)=>Boolean(snapshot && snapshot.hour<=hour && hour-snapshot.hour<=MAX_FALLBACK_HOURS*HOUR);
   function unpublishedHour(hour) {
     if (freshFor(saved,finishedHour(now()))) {
@@ -175,6 +184,12 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
     possiblyTruncated:snapshot.markets.length>=5000});
   return async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
+    if (now() < rateLimitUntil) {
+      if (freshFor(saved,hour)) return output(saved,league,true);
+      const err=new Error('Exchange history is rate limited; try again shortly.');
+      err.status=429; err.retryAfterMs=Math.max(0, rateLimitUntil-now());
+      throw err;
+    }
     if (unpublished?.hour===hour && now()<unpublished.retryAt) {
       if (freshFor(saved,hour)) return output(saved,league,true);
       throw new Error('That finished exchange hour has not been published yet.');
@@ -187,6 +202,14 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
           const response=await deadline(() => fetchImpl(exchangeUrl(hour,now()),
             {headers:{'User-Agent':USER_AGENT,Accept:'application/json'},redirect:'error',cache:'no-store',signal:control.signal}),answerTimeoutMs,control);
           if (response.status===404) return unpublishedHour(hour);
+          if (response.status===429) {
+            const waitMs=parseRetryAfterMs(response.headers?.get?.('retry-after'));
+            rateLimitUntil=Math.max(rateLimitUntil, now()+waitMs);
+            if (freshFor(saved,finishedHour(now()))) return {snapshot:saved,cached:true};
+            const err=new Error('Exchange history is rate limited; try again shortly.');
+            err.status=429; err.retryAfterMs=waitMs;
+            throw err;
+          }
           if (!response.ok) throw new Error('Exchange history is temporarily unavailable.');
           const body=await deadline(() => response.json(),downloadTimeoutMs,control);
           if(!Array.isArray(body?.markets)||body.markets.length>10000)throw new Error('Exchange history format was not recognized.');

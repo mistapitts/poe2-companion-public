@@ -1421,7 +1421,7 @@ function createLocalHubServer({
       const matched = await withinTime(() => trade.matchItemMods(parsed, { signal, maxWaitMs: ITEM_DATA_WAIT_MS }), ITEM_DATA_WAIT_MS);
       signal.throwIfAborted();
       const enriched = matched || parsed;
-      const tradeRateLimited = Boolean(trade?.isCatalogRateLimited?.());
+      const tradeRateLimited = Boolean(trade?.isCatalogRateLimited?.('stats'));
       const tradeDataPending = (!matched || matched.tradeDataPending === true) && !tradeRateLimited;
       let ninjaUnavailable = false;
       const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
@@ -2403,7 +2403,7 @@ function createLocalHubServer({
             continue;
           }
           const burstAvail = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
-          const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + (inFlightShopperCards * 2);
+          const reservedBurstNeeded = MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2);
           if (tradeCalls >= MAX_SHOPPER_LIVE_CARDS || burstAvail < reservedBurstNeeded) {
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
@@ -2424,7 +2424,7 @@ function createLocalHubServer({
           if (tradeCalls > 0) await sleep(450, undefined, { signal });
           signal.throwIfAborted();
           const postSleepBurst = typeof trade?.getBurstState === 'function' ? trade.getBurstState().tokens : 99;
-          if (postSleepBurst < MIN_PRICE_CHECK_BURST_RESERVE + (inFlightShopperCards * 2)) {
+          if (postSleepBurst < MIN_PRICE_CHECK_BURST_RESERVE + ((inFlightShopperCards + 1) * 2)) {
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
             if (baseNote) item.baseTypeWarning = baseNote;
