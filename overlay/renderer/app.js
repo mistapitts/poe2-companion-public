@@ -7466,15 +7466,19 @@ async function init() {
   }));
   if (typeof window.createGuidedCraftHelper === 'function') {
     window.POE2_CRAFT_HELPER = window.createGuidedCraftHelper({ document, craftApi:window.poe2Craft,
-      readClipboard: () => api.readClipboard(), copyClipboard: text => api.copyClipboard(text), storage:window.localStorage,
+      readClipboard: () => api.readClipboard(),
+      copyClipboard: async text => (await api.copyClipboard(text)) === false ? false : true,
+      storage:window.localStorage,
       getLeague: () => state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
       getCraftPriceSnapshot: ({ league, manualAction }) => window.poe2Craft?.ratesV2?.({ league, manualAction }),
     });
     window.POE2_CRAFT_HELPER.init();
-    window.poe2Craft?.onHotkeyCapture?.(payload => {
-      openModal('craft');
-      window.POE2_CRAFT_HELPER?.onHotkeyCapture?.(payload);
-    });
+    if (typeof window !== 'undefined') {
+      window.poe2Craft?.onHotkeyCapture?.(payload => {
+        openModal('craft');
+        window.POE2_CRAFT_HELPER?.onHotkeyCapture?.(payload);
+      });
+    }
   }
   if (typeof window.createBuildAdvisor === 'function') {
     buildAdvisor = window.createBuildAdvisor({
