@@ -211,3 +211,19 @@ test('holdings skip an unknown liquidity average and use the live league floor w
   assert.deepEqual(check(digest({}, {totalHourlyDivVol12h:110,totalHourlyDivVol24h:115})),['EXPIRED']);
   assert.deepEqual(check(digest(late,{totalHourlyDivVol12h:110,totalHourlyDivVol24h:115})),['THIN','EXPIRED']);
 });
+test('large stacks of cheap items step down directly to the largest fitting whole-unit lot',()=>{
+  const cheap=digest({},{
+    totalHourlyDivVol12h:100,totalHourlyDivVol24h:100,
+    pairs:{divine:{price:0.05,units:2000,hourlyDivVol:100}},
+  });
+  for(const qty of [60,74,75,100,500]){
+    const r=ask(cheap,null,{qty,settings:{risk:'careful'}});
+    assert.equal(r.best.ratio,'60 for 3 Divine');
+  }
+  const exItem=digest({divineRates:{exPerDiv:350,chaosPerDiv:25}},{
+    id:'exalted',name:'Exalted Orb',totalHourlyDivVol12h:50000,totalHourlyDivVol24h:50000,
+    pairs:{divine:{price:1/350,units:2000000,hourlyDivVol:50000}},
+  });
+  const exSell=adviseTrade({digest:exItem,item:'exalted',qty:3500,side:'sell',now,settings:{risk:'balanced',currencyBudgetDiv:9.5}});
+  assert.equal(exSell.best.ratio,'3150 for 9 Divine');
+});

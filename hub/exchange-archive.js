@@ -53,7 +53,7 @@ function filteredSeries(hours,league) {
         const idKey=id+'|'+against;
         const earlier=(priors.get(idKey)||[]).filter(row=>hour-row.hour<=24*HOUR);
         const reference=earlier.length>=3?median(earlier.map(row=>row.price)):null;
-        if(reference!==null&&(price>reference*5||price*5<reference-1e-12))continue;
+        if(reference!==null&&(price>reference*5+1e-12||price*5<reference-1e-12))continue;
         earlier.push({hour,price});priors.set(idKey,earlier);
         pairs[against]={price,units,quoteUnits};
       }
@@ -85,7 +85,7 @@ function aggregateVolume(series,history,hour,span){
   const covered=snapshots.filter(row=>!row.possiblyTruncated||series.has(row.hour));
   // Missing data on an incomplete feed is not a zero-trade hour and
   // must not let one observed market qualify as an entire history.
-  if(snapshots.length>=6&&covered.length<snapshots.length&&covered.length<Math.ceil(span*.5))return null;
+  if(snapshots.length>=6&&covered.length<snapshots.length&&covered.length<Math.ceil(snapshots.length*.5))return null;
   let total=0,seen=0;
   for(const snap of covered){
     const quote=series.get(snap.hour);
@@ -112,9 +112,10 @@ function seriesItem(item,history,latest,now){
     if(swing!==null&&Math.abs(swing)>=25&&(previous===null||Math.abs(previous)<25||Math.sign(previous)!==Math.sign(swing)))
       spike={hour:at.hour,direction:swing>0?'up':'down'};
   }
-  const move24=by(24);
-  // If older samples were cut off, don't let a known 24-hour jump evade the hold.
-  if(!spike&&move24!==null&&Math.abs(move24)>=25)spike={hour:latest,direction:move24>0?'up':'down'};
+  const move24=by(24),move6=by(6),move1=by(1);
+  // If older samples were cut off or history is under 24h, hold on a sharp recent jump too.
+  const recentJump=move24!==null?move24:(move6!==null&&Math.abs(move6)>=25?move6:(move1!==null&&Math.abs(move1)>=25?move1:null));
+  if(!spike&&recentJump!==null&&Math.abs(recentJump)>=25)spike={hour:latest,direction:recentJump>0?'up':'down'};
   const until=spike?spike.hour+13*HOUR:null; // 12 hours from publication boundary
   const {id,name,category}=item;
   const vol24=aggregateVolume(rows,history,latest,24);

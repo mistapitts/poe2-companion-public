@@ -22,7 +22,7 @@
       catalog:[],prefs:{...DEFAULT},draft:null,form:{},lootMode:false,watch:[],alerts:[],orders:[],stats:null,
       orderDraft:null,explanations:Object.create(null),exportText:null,message:'',currentLeague:null,
       completedLimit:200,marketItem:null,comparison:null,leagueComparison:null,recheck:null,refreshLeague:false,
-      draftDirty:false,draftFields:new Set(),priceHour:null};
+      draftDirty:false,draftFields:new Set(),priceHour:null,priceKey:null};
     let fieldCount=0,ageTimer=null;
     const league=()=>text(getLeague()).trim()||'Conquerors of Wraeclast';
     const sameLeague=(a,b)=>text(a).trim().toLowerCase()===text(b).trim().toLowerCase();
@@ -186,19 +186,24 @@
     function clearPriceAdvice(){
       const had=!!(state.advice||state.loot||state.orderDraft?.callId);
       resetResults();state.leagueComparison=null;state.comparison=null;
-      if(state.orderDraft?.callId)state.orderDraft=null;
+      if(state.orderDraft?.callId){
+        state.orderDraft={...state.orderDraft,callId:null,checkedHour:null,digestKey:null,advisedCurrency:null,advisedRatio:null};
+      }
       return had;
     }
     function applyPriceReceipt(reply){
       const hour=Number.isSafeInteger(reply?.hour)?reply.hour:null;
+      const key=typeof reply?.digestKey==='string'?reply.digestKey:null;
       const had=state.advice?.checkedHour??state.loot?.checkedHour??state.orderDraft?.checkedHour??state.priceHour;
-      const changed=reply?.ok!==true||hour!==null&&had!==null&&hour!==had;
+      const hadKey=state.advice?.digestKey??state.loot?.digestKey??state.orderDraft?.digestKey??state.priceKey;
+      const changed=reply?.ok!==true||(hour!==null&&had!==null&&hour!==had)||(key!==null&&hadKey!==null&&key!==hadKey);
       const cleared=changed&&clearPriceAdvice();
       if(reply?.ok){
         if(hour!==null)state.priceHour=hour;
+        if(key!==null)state.priceKey=key;
         state.catalog=list(reply.catalog);
       }else{
-        state.catalog=[];state.priceHour=null;
+        state.catalog=[];state.priceHour=null;state.priceKey=null;
       }
       if(cleared)tell('Prices updated — click Check to refresh your recommendation.');
       else if(!reply?.ok)tell(text(reply?.error)||'No recent exchange data right now.');
@@ -226,6 +231,7 @@
       if(!reply)return;
       state.advice=reply;
       if(Number.isSafeInteger(reply.checkedHour))state.priceHour=reply.checkedHour;
+      if(typeof reply.digestKey==='string')state.priceKey=reply.digestKey;
       if(!reply.ok&&!reply.strong)tell(text(reply.error)||text(reply.summary)||'No recent exchange data right now.');
       render();
     }

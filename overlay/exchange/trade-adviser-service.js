@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs');
 const path=require('node:path');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {createExchangeClient,customDigestUrl}=require('./exchange-client');
 const {createGoldFeeStore,goldItemId}=require('./gold-fees');
 const {createFillLog}=require('./fill-log');
@@ -67,14 +67,20 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
   const holdingsFile=path.join(userData,'exchange-holdings.json');
   const goldFees=createGoldFeeStore(path.join(userData,'exchange-gold-fees.json'),{now});
   const fillLog=createFillLog({userData,goldFees,now});
-  const clients=new Map(),digests=new Map(),explanations=new Map();
+  const clients=new Map(),digests=new Map(),digestKeys=new Map(),explanations=new Map();
+  function digestFingerprint(mode,d){
+    return createHash('sha256').update(JSON.stringify({
+      mode,hour:d.hour,possiblyTruncated:d.possiblyTruncated===true,
+      patchGuard:d.patchGuard??null,leagueContext:d.leagueContext??null,items:d.items,
+    })).digest('hex').slice(0,16);
+  }
   let closed=false,sourceRevision=0;
   const prefs=()=>normalizedPrefs(loadLocal(prefsFile,{}).prefs);
   function getPrefs(){return {ok:true,prefs:prefs()};}
   function closeClients(){
     sourceRevision++;
     for(const v of clients.values())v.client.close?.();
-    clients.clear();digests.clear();explanations.clear();
+    clients.clear();digests.clear();digestKeys.clear();explanations.clear();
   }
   function savePrefs(input={}){
     manual(input);
@@ -122,7 +128,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
   }
   function invalidateLeague(key){
     if(!key)return;
-    digests.delete(key);
+    digests.delete(key);digestKeys.delete(key);
     for(const [id,row] of explanations)if(leagueKey(row.league)===key)explanations.delete(id);
   }
   async function getChecked(input={}){
@@ -139,10 +145,11 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
     const k=leagueKey(league);
     const prior=digests.get(k);
     if(prior&&d.hour<prior.hour)return null;
-    if(prior&&d.hour!==prior.hour)invalidateLeague(k);
-    digests.delete(k);digests.set(k,d);
+    const nextKey=digestFingerprint(mode,d);
+    if(prior&&(d.hour!==prior.hour||digestKeys.get(k)!==nextKey))invalidateLeague(k);
+    digests.delete(k);digests.set(k,d);digestKeys.set(k,nextKey);
     if(digests.size>5)invalidateLeague(digests.keys().next().value);
-    return {digest:d,mode,cached:receipt.cached===true};
+    return {digest:d,digestKey:nextKey,mode,cached:receipt.cached===true};
   }
   async function getDigest(input){
     const key=leagueKey(input?.league??LC),revision=sourceRevision;
@@ -153,7 +160,7 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       return failed();
     }
     const d=out.digest;
-    return {ok:true,mode:out.mode,cached:out.cached,hour:d.hour,hourIso:d.hourIso,dataAgeHours:d.dataAgeHours,
+    return {ok:true,mode:out.mode,cached:out.cached,hour:d.hour,digestKey:out.digestKey,hourIso:d.hourIso,dataAgeHours:d.dataAgeHours,
       league:d.league,marketStats:d.marketStats,leagueContext:d.leagueContext,
       possiblyTruncated:d.possiblyTruncated,catalog:d.items.map(({id,name})=>({id,name}))};
   }
@@ -193,11 +200,11 @@ function createTradeAdviserService({userData,networkAllowed=()=>true,createClien
       const row=adviseTrade({...defaults,side:input.side,item:input.item,qty:input.qty});
       const result=input.priceCheckOnly===true?{...row,strong:false,best:null,
         summary:row.item?'Checked past prices, not an order.':row.summary}:rememberCall(row,digest);
-      return {...result,checkedHour:digest.hour,hourIso:digest.hourIso,league:digest.league,sourceMode:reply.mode};
+      return {...result,checkedHour:digest.hour,digestKey:reply.digestKey,hourIso:digest.hourIso,league:digest.league,sourceMode:reply.mode};
     }
     const rows=adviseLootBatch({...defaults,rawText:input.rawText});
     const issued=rows.listable.map(row=>({...rememberCall(row,digest),hourIso:digest.hourIso,league:digest.league}));
-    return {ok:true,...rows,checkedHour:digest.hour,hourIso:digest.hourIso,league:digest.league,
+    return {ok:true,...rows,checkedHour:digest.hour,digestKey:reply.digestKey,hourIso:digest.hourIso,league:digest.league,
       listable:issued.filter(row=>row.strong),notWorthListing:[
       ...rows.notWorthListing,...issued.filter(row=>!row.strong).map(row=>({item:row.item,qty:row.requestedQty,reason:row.summary,warnings:row.warnings})),
     ]};

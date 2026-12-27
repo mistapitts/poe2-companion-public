@@ -55,7 +55,7 @@ function marketWarnings(digest,row,{now=Date.now()}={}){
   if(spike>now||row?.spikeCooldownActive===true&&!f(spike))add('SPIKE','Already moved. Wait for the prices to settle.');
   const floor=digest?.marketStats?.lateLeagueShrinkActive===true?150:100;
   const observed=row?.hoursObserved;
-  if(Number.isSafeInteger(observed)&&observed>0&&observed<3)
+  if(Number.isSafeInteger(observed)&&observed>0&&observed<24)
     add('COLLECTING_HISTORY','Based on '+observed+' finished '+(observed===1?'hour':'hours')+
       ' stored so far; wait and trend checks get sharper as more hours are collected.',false);
   const v12=row?.totalHourlyDivVol12h,v24=row?.totalHourlyDivVol24h;
@@ -115,10 +115,18 @@ function adviseTrade({digest,goldFees,side,item,qty,settings={},now=Date.now()}=
         within:dive!==null&&dive<=limit+1e-10};
     }
     let evaluated=quoteFor(executableQty);
-    // Rounding a near-cap sale up can cross the limit; try one fewer
-    // item and then run every eligibility check against that actual lot.
-    if(evaluated.dive!==null&&!evaluated.within&&executableQty>1){
-      executableQty--;evaluated=quoteFor(executableQty);
+    // Rounding a near-cap sale up can cross the limit; step directly to the
+    // largest lot whose whole-unit total still fits the cap.
+    if(evaluated.dive!==null&&!evaluated.within&&executableQty>1&&side==='sell'){
+      const maxCurrency=Math.floor(limit*against+1e-10);
+      const mult=today?.95:1;
+      const fitted=maxCurrency>=1?Math.floor(maxCurrency/(pair.price*mult)+1e-10):0;
+      if(fitted>=1&&fitted<executableQty){
+        executableQty=fitted;evaluated=quoteFor(executableQty);
+      }
+      if(evaluated.dive!==null&&!evaluated.within&&executableQty>1){
+        executableQty--;evaluated=quoteFor(executableQty);
+      }
     }
     const {average,faster,exactCurrencyAmount,amount,roundingTooCoarse,dive,within}=evaluated;
     const exactDivineUnit=pair.price/against;

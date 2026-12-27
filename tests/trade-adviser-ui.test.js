@@ -421,3 +421,19 @@ test('natural holdings questions keep the checked item, quantity and low-Gold ad
   assert.doesNotMatch(ui.screen.textContent,/Log this order/);
   assert.equal(fs.existsSync(path.join(userData,'exchange-call-audit.jsonl')),false);
 });
+test('same-hour digest update with new SPIKE hold clears stale advice and invalidates prior callId',async t=>{
+  const {service,set}=profile(t);
+  const ui=fixtureUi({...service,adviseTrade:input=>service.adviseTrade({...input,manualAction:true}),
+    logOrder:input=>service.logOrder({...input,manualAction:true})});
+  await ui.controller.onTabOpened();
+  await typed(ui);await ui.submit('Check sale');
+  assert.match(ui.screen.textContent,/Log this order/);
+  const prior=await service.adviseTrade({league:lg,side:'sell',item:omen,qty:5,manualAction:true});
+  assert.ok(prior.callId);
+  set({...show(),items:[{...item,spikeCooldownActive:true,spikeCooldownUntilIso:iso(now+3600000)}]});
+  await ui.click('Check prices again');
+  assert.doesNotMatch(ui.screen.textContent,/Log this order/);
+  assert.match(ui.msg.textContent,/Prices updated/);
+  const blocked=service.logOrder({...sale,league:lg,callId:prior.callId,manualAction:true});
+  assert.equal(blocked.ok,false);
+});
