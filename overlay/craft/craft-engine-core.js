@@ -13,6 +13,8 @@ const EPS=1e-10;
 class StateTable {
   constructor(max, slots) {
     this.max=max; this.width=slots+1; this.size=0;
+    const maxHashCap=2**Math.ceil(Math.log2(Math.max(8,max*2)));
+    if (max*(this.width*4+48)+maxHashCap*4+MARGIN >= MEMORY_LIMIT) fail('OVER_BUDGET','Try dropping or loosening one goal.');
     this.cap=Math.min(max, 2048);
     const hashCap=2**Math.ceil(Math.log2(Math.max(8,this.cap*2)));
     this.data=new Int32Array(this.cap*this.width);
@@ -137,7 +139,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
     if(done(s)){ rank[i]=1; policy[i]=FINISHED; }
     else if(Number.isFinite(buy)){ rank[i]=1;policy[i]=BUY; }
   }
-  const EDGE_CAP=180000;
+  const EDGE_CAP=80000;
   const edgeCache=new Map();
   let cachedEdges=0;
   function getActionEdges(i,j,scoreFn) {
@@ -160,7 +162,7 @@ function solvePolicy(problem,{ maxRounds=55, evaluatePasses=6000, warmPolicy }={
       for(const [k,p] of dest){ to[idx]=k; prob[idx]=p; idx++; }
       entry={ cost:act.cost+clicked, invStay:1/(1-stay), to, prob };
     }
-    if(cacheable&&cachedEdges+(entry?entry.to.length:0)<=EDGE_CAP&&edgeCache.size<120000) {
+    if(cacheable&&cachedEdges+(entry?entry.to.length:0)<=EDGE_CAP&&edgeCache.size<25000) {
       edgeCache.set(key,entry);
       if(entry) cachedEdges+=entry.to.length;
     }
