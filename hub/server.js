@@ -2417,8 +2417,10 @@ function createLocalHubServer({
           if (browserOnly) {
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
+            if (baseNote) item.baseTypeWarning = baseNote;
             item.tradeSearchNote = 'Browser-only Trade is enabled. Open Trade to see listings.'
-              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '');
+              + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '')
+              + (baseNote ? ` ${baseNote}` : '');
             continue;
           }
           if (livePausedForBudget) {
@@ -2606,6 +2608,7 @@ function createLocalHubServer({
         divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
         currencyRatesMap,
         tradeMode,
+        minBurstTokens: 5, // Preserve >= 4 burst tokens for Price Checks after this 1-token fetch
         signal,
       });
       if (out?.ok === false) {

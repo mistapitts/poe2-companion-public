@@ -991,6 +991,59 @@ test('RC11 concurrent Price Check draining burst reserve during pacing aborts Sh
   assert.equal(norm.baseType, 'Sapphire Ring');
 });
 
+test('RC12 Shopper pagination (/api/trade/fetch-more) preserves the 4-token Price Check burst reserve', async (t) => {
+  const trade = new Poe2TradeClient(folder(), { burstCapacity: 6, burstRefillPerMin: 2 });
+  trade.statsIndex = new Map();
+  const fakePlan = {
+    summary: '1-card pagination plan',
+    recommendedOption: 'A',
+    shoppingOptions: {
+      A: {
+        title: 'Option A',
+        items: [{
+          slot: 'Amulet',
+          kind: 'Unique',
+          uniqueName: 'Astramentis',
+          title: 'Astramentis',
+          estimatedCost: '10 ex',
+          targetStats: [],
+        }],
+      },
+    },
+  };
+  let fetchCalls = 0;
+  const pageIds = Array.from({ length: 14 }, (_, i) => `aabbccdd${String(i).padStart(4, '0')}`);
+  const { call } = await hubFixture(t, async (url) => {
+    if (url.includes('openrouter.ai')) {
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(fakePlan) } }] });
+    }
+    if (url.includes('/search/')) return reply({ id: 'pagq1', total: 14, result: pageIds });
+    if (url.includes('/fetch/')) {
+      fetchCalls += 1;
+      const requested = url.split('/fetch/')[1].split('?')[0].split(',');
+      return reply({ result: requested.map((id) => draftListing(id, { frameType: 3, rarity: 'Unique', name: 'Astramentis', typeLine: 'Stellar Amulet' }, 10)) });
+    }
+    return null;
+  }, { tradeClient: trade });
+  assert.equal((await call('/api/settings', { aiMode: 'api', aiProvider: 'openrouter', apiKey: 'fixture-key', poe2League: MOCK_LEAGUE })).status, 200);
+  const res = await call('/api/build/advise', { build: BUILD, budget: '50 ex', league: MOCK_LEAGUE });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const card = res.body.plan.shoppingOptions.A.items[0];
+  assert.equal(card.liveQueryId, 'pagq1');
+  assert.ok(card.extraListingIds.length > 0);
+  assert.equal(fetchCalls, 1);
+  // 6 starting tokens - 2 (search + fetch) = ~4 left -> pagination must reject with 429 and preserve the 4-token Price Check reserve!
+  const more = await call('/api/trade/fetch-more', {
+    queryId: card.liveQueryId,
+    ids: card.extraListingIds.slice(0, 4),
+    continuationToken: card.continuationToken,
+    league: MOCK_LEAGUE,
+  });
+  assert.equal(more.status, 429, JSON.stringify(more.body));
+  assert.equal(fetchCalls, 1, 'pagination blocked before sending /fetch');
+  assert.ok(trade.getBurstState().tokens >= 4, '4-token Price Check burst reserve intact');
+});
+
 test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
   const { openHero } = require('./helpers/renderer-page');
   const seenUrls = [];

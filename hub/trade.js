@@ -926,7 +926,8 @@ class Poe2TradeClient {
     const cached = this._readCache(name);
     if (cached) return build(cached);
     if (Date.now() < (this.catalogBlockedUntil.get(name) || 0)) return build([]);
-    let load = this.catalogLoads.get(name);
+    const existing = this.catalogLoads.get(name);
+    let load = existing && existing.minBurstTokens <= minBurstTokens ? existing : null;
     if (!load) {
       if (minBurstTokens > 0) {
         this._refillBurstTokens(Date.now());
@@ -938,6 +939,7 @@ class Poe2TradeClient {
         if (this.catalogLoads.get(name) === load) this.catalogLoads.delete(name);
       };
       load = {
+        minBurstTokens,
         waiting: 0,
         deadline: null,
         stop() { forget(); controller.abort(); },
@@ -955,7 +957,7 @@ class Poe2TradeClient {
         }
         return build([]);
       }).finally(forget);
-      this.catalogLoads.set(name, load);
+      if (!existing || existing.minBurstTokens > minBurstTokens) this.catalogLoads.set(name, load);
     }
     load.waiting += 1;
     try {
@@ -2600,6 +2602,7 @@ class Poe2TradeClient {
     currencyRatesMap = null,
     tradeMode = 'both',
     ninjaAnchorEx = null,
+    minBurstTokens = 0,
     signal,
   } = {}) {
     const cleanQid = String(queryId || '').trim();
@@ -2645,7 +2648,7 @@ class Poe2TradeClient {
     const actualSearchUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(effLeague)}/${encodeURIComponent(cleanQid)}`;
     const fetchUrl = `${POE2_TRADE_API}/fetch/${cleanIds.join(',')}?query=${encodeURIComponent(cleanQid)}&realm=poe2`;
     try {
-      const fetchRes = await this._fetchJson(fetchUrl, { signal });
+      const fetchRes = await this._fetchJson(fetchUrl, { signal }, { minBurstTokens });
       if (!Array.isArray(fetchRes?.result)) throw new Error('PoE 2 Trade sent an invalid listing response. Try again later.');
       const selected = new Set(cleanIds);
       let listings = this._mapFetchedUpgradeEntries(fetchRes.result.filter(entry => selected.delete(entry?.id)), {
