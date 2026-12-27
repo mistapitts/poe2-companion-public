@@ -285,3 +285,75 @@ test('Deliverable 6: opt-in local sale log endpoints store zero PII, enforce ±1
   const savedText = fs.readFileSync(path.join(dir, 'price_sale_log.json'), 'utf8');
   assert.doesNotMatch(savedText, /MUST_NOT_BE_SAVED|PII_STRIPPED/);
 });
+
+test('Fix #7: expired Look wider cache runs at most 1 search + 1 fetch (never chains baseline + wider) and browser-only search makes 0 HTTP calls', async (t) => {
+  const client = makeClient(t);
+  let searchCalls = 0;
+  let fetchCalls = 0;
+  let dataCalls = 0;
+  client._fetchJson = async (url) => {
+    if (url.includes('/data/')) {
+      dataCalls += 1;
+      return { result: [] };
+    }
+    if (url.includes('/search/')) {
+      searchCalls += 1;
+      return { id: 'q-baseline', total: 40, result: ['id1', 'id2', 'id3', 'id4', 'id5'] };
+    }
+    if (url.includes('/fetch/')) {
+      fetchCalls += 1;
+      return {
+        result: ['id1', 'id2', 'id3', 'id4', 'id5'].map((id, i) => ({
+          id,
+          listing: {
+            indexed: new Date(Date.now() - 3 * 3600e3).toISOString(),
+            account: { name: `seller_${i}` },
+            price: { amount: 20 + i * 2, currency: 'exalted' },
+            fee: 100,
+          },
+          item: {
+            rarity: 'Rare',
+            name: 'Test Ring',
+            baseType: 'Sapphire Ring',
+            typeLine: 'Sapphire Ring',
+            ilvl: 82,
+            explicitMods: ['+80 to maximum Life', '+40% to Cold Resistance'],
+          },
+        })),
+      };
+    }
+    return {};
+  };
+
+  const ring = parsePoe2Item([
+    'Item Class: Rings',
+    'Rarity: Rare',
+    'Cold Band',
+    'Sapphire Ring',
+    '--------',
+    'Item Level: 82',
+    '--------',
+    '+80 to maximum Life',
+    '+40% to Cold Resistance',
+  ].join('\n'));
+
+  // 1. Browser-only manual search must make ZERO HTTP calls (even before base catalog resolution)
+  const browserRes = await client.search({
+    league: 'Conquerors of Wraeclast',
+    parsedItem: ring,
+    selectedMods: [],
+    options: { tradeBrowserOnlyMode: true },
+  });
+  assert.equal(browserRes.browserOnly, true);
+  assert.equal(searchCalls, 0);
+  assert.equal(fetchCalls, 0);
+  assert.equal(dataCalls, 0);
+  assert.match(browserRes.tradeUrl, /^https:\/\/www\.pathofexile\.com\/trade2\/search\/poe2\//);
+
+  // 2. Look wider with empty/expired cache must refresh baseline ONCE and return (strictly <= 1 search + 1 fetch!)
+  const rates = { exaltedConversionVerified: true, divineExaltedRate: 350, rates: [{ name: 'Divine Orb', exaltedValue: 350 }] };
+  const widerRes = await client.lookWiderAutoPrice(ring, { league: 'Conquerors of Wraeclast', currencyRates: rates });
+  assert.equal(widerRes.widerAction, 'baseline-refreshed');
+  assert.equal(searchCalls, 1);
+  assert.equal(fetchCalls, 1);
+});

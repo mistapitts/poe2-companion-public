@@ -1172,9 +1172,10 @@ class Poe2TradeClient {
     const isUniqueQuery = String(parsedItem?.rarity || '').toLowerCase() === 'unique';
     let baseTypeBroadened = false;
     let warning = null;
+    const browserOnly = Boolean(options.tradeBrowserOnlyMode || this.tradeBrowserOnlyMode);
     const category = itemClassToTradeCategory(parsedItem?.itemClass, parsedItem?.baseType);
     if (category && !(isUniqueQuery && parsedItem.name)) effectiveOptions.fallbackCategory = category;
-    if (parsedItem?.baseType) {
+    if (!browserOnly && parsedItem?.baseType) {
       const resolvedBase = await this.resolveCanonicalBaseType(parsedItem, { signal });
       if (resolvedBase.matched) {
         effectiveItem = { ...parsedItem, baseType: resolvedBase.baseType };
@@ -1204,7 +1205,6 @@ class Poe2TradeClient {
       selectedMods,
       statsIndex: this.statsIndex,
     });
-    const browserOnly = Boolean(options.tradeBrowserOnlyMode || this.tradeBrowserOnlyMode);
     if (browserOnly) {
       return {
         league,
@@ -1860,9 +1860,9 @@ class Poe2TradeClient {
    * - Else -> advance widerStep via buildLookWiderQuery -> 1 search + 1 fetch (<=10 IDs),
    *   enforcing 10x match-explosion stop rule and non-replacement rule!
    */
-  async lookWiderAutoPrice(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices, uniqueCeilingIndex, signal } = {}) {
+  async lookWiderAutoPrice(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices, uniqueCeilingIndex, tradeBrowserOnlyMode, signal } = {}) {
     const {
-      isAutoPriceEligible, autoPriceSignature, buildLookWiderQuery,
+      isAutoPriceEligible, autoPriceSignature, buildAutoPricePlan, buildLookWiderQuery,
       describeAutoPriceSearch, selectMarketDepthIds, debiasAndPriceComparables, mergeCurrencyRates,
     } = require('./rare-auto-pricer');
     throwIfAborted(signal);
@@ -1871,13 +1871,27 @@ class Poe2TradeClient {
       error.status = 400;
       throw error;
     }
+    const browserOnly = Boolean(tradeBrowserOnlyMode ?? this.tradeBrowserOnlyMode);
+    if (browserOnly) {
+      const plan = buildAutoPricePlan(parsedItem, { statsIndex: this.statsIndex });
+      const tradeUrl = plan?.payload ? buildZeroApiTradeUrl(league, plan.payload) : null;
+      return {
+        available: false,
+        browserOnly: true,
+        queryMeta: { probesUsed: 0, totalFound: 0, tradeUrl, fromCache: false },
+        widerDescription: 'Trade browser-only mode is enabled — open on Trade to inspect wider listings.',
+      };
+    }
     const signature = autoPriceSignature(parsedItem, league);
-    let cached = this.autoPriceCache.get(signature);
+    const cached = this.autoPriceCache.get(signature);
     if (!cached || Date.now() - cached.savedAt >= AUTO_PRICE_TTL_MS) {
-      // Establish baseline first if cache expired
-      await this.autoPriceItem(parsedItem, { league, currencyRates, uniquePrices, uniqueCeilingIndex, signal });
-      cached = this.autoPriceCache.get(signature);
-      if (!cached) throw new Error('Could not establish baseline search for Look wider.');
+      // Strictly 1 search + 1 fetch per click even if cache expired: refresh baseline and stop here.
+      const baseline = await this.autoPriceItem(parsedItem, { league, currencyRates, uniquePrices, uniqueCeilingIndex, tradeBrowserOnlyMode: false, signal });
+      return {
+        ...baseline,
+        widerAction: 'baseline-refreshed',
+        widerDescription: 'Original search expired; refreshed baseline search (1 search + 1 fetch). Click Look wider again to broaden.',
+      };
     }
     const rates = mergeCurrencyRates(currencyRates, cached.rates);
     cached.rates = rates;
@@ -2015,7 +2029,7 @@ class Poe2TradeClient {
    * Fix #15: Explicit `Check this anoint` — strictly 1 search + 1 fetch (<=10 IDs).
    * Applies result ONLY if >= 8 good listings match.
    */
-  async checkAnointAutoPrice(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices, uniqueCeilingIndex, notable = '', signal } = {}) {
+  async checkAnointAutoPrice(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices, uniqueCeilingIndex, notable = '', tradeBrowserOnlyMode, signal } = {}) {
     const {
       isAutoPriceEligible, buildAutoPricePlan, resolveAnointment, resolveAnointRecipeCost,
       describeAutoPriceSearch, selectMarketDepthIds, debiasAndPriceComparables,
@@ -2025,6 +2039,18 @@ class Poe2TradeClient {
       const error = new Error('This item is not supported by anoint price checking.');
       error.status = 400;
       throw error;
+    }
+    const browserOnly = Boolean(tradeBrowserOnlyMode ?? this.tradeBrowserOnlyMode);
+    if (browserOnly) {
+      const plan = buildAutoPricePlan(parsedItem, { statsIndex: this.statsIndex });
+      const tradeUrl = plan?.payload ? buildZeroApiTradeUrl(league, plan.payload) : null;
+      return {
+        applied: false,
+        browserOnly: true,
+        notable: notable || '',
+        reason: 'Trade browser-only mode is enabled — open on Trade to inspect anointed listings.',
+        tradeUrl,
+      };
     }
     const [index, resolvedBase] = await Promise.all([this._ensureStatsIndex({ signal }), this.resolveCanonicalBaseType(parsedItem, { signal })]);
     const matchedItem = this._matchItemModsUsingIndex({ ...parsedItem, mods: parsedItem.mods || [] }, index, resolvedBase);

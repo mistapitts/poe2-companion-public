@@ -32,6 +32,48 @@ Upstream MIT and component license notices: https://github.com/PathOfBuildingCom
 
 This release also includes overlay/pob-headless/coach_pob2_fixes.lua (applied strictly in memory without modifying the user's installed Path of Building 2 folder), which contains small derivative portions of Path of Building Community under the MIT License (full copy also shipped at overlay/pob-headless/LICENSE_PathOfBuilding.txt):
 
+Path of Building Community:
+
+*******************************************************************************
+
+Copyright (c) 2016 David Gowor
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===== RePoE PoE 2 Export (repoe-fork/poe2, MIT License) =====
+Derived modifier tier, roll range, item-level gate, and anoint recipe tables in hub/pricer-data/pricer-mod-table.json and hub/pricer-data/anoint-recipes.json are compiled from the MIT-licensed RePoE PoE 2 export (https://github.com/repoe-fork/poe2; full provenance in hub/pricer-data/pricer-mod-table.provenance.json, license text at hub/pricer-data/LICENSE_RePoE.txt):
+
+Copyright <YEAR> <COPYRIGHT HOLDER>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+===== Sidekick PoE 2 Trade Stats (Sidekick-Poe/Sidekick, MIT License) =====
+Trade stat ID mappings and anoint recipe references in hub/pricer-data/pricer-mod-table.json and hub/pricer-data/anoint-recipes.json use the MIT-licensed Sidekick PoE 2 stat lists (https://github.com/Sidekick-Poe/Sidekick; full provenance in hub/pricer-data/pricer-mod-table.provenance.json, license text at hub/pricer-data/LICENSE_Sidekick.txt):
+
+MIT License
+
+Copyright (c) 2020 Dominique Alexandre
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

@@ -8512,7 +8512,8 @@ async function init() {
         + (leagueErr ? ' Trade settings update failed. ' + leagueErr : ''));
     } else if (leagueErr) {
       flashButtonFeedback($('save-client-settings-btn'), 'Saved (League Warn)', { isError: true });
-      showToast('Settings Saved (Trade Warning)', `Local settings saved, but Trade settings update returned: ${leagueErr}`);
+      const warnTitle = league ? 'Settings Saved (League Warning)' : 'Settings Saved (Trade Warning)';
+      showToast(warnTitle, `Local settings saved, but ${league ? 'league' : 'Trade settings'} update returned: ${leagueErr}`);
     } else {
       flashButtonFeedback($('save-client-settings-btn'), '✓ Settings Saved!');
       showToast('Settings Saved!', state.clientConfig.hotkeyErrors?.length

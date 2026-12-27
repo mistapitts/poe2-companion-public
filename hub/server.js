@@ -1541,15 +1541,16 @@ function createLocalHubServer({
       if (!parsedItem) {
         return res.status(400).json({ error: 'Parsed item payload is required.' });
       }
-      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      const browserOnly = Boolean(options.tradeBrowserOnlyMode ?? cfg.tradeBrowserOnlyMode);
+      const currencyRatesMap = browserOnly ? null : await loadVerifiedRates(league, 2500);
       signal.throwIfAborted();
       const result = await trade.search({
         league,
         parsedItem,
         selectedMods,
-        options: { tradeBrowserOnlyMode: Boolean(cfg.tradeBrowserOnlyMode), ...options },
+        options: { ...options, tradeBrowserOnlyMode: browserOnly },
         currencyRatesMap,
-        divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
+        divineExaltedRate: currencyRatesMap ? exaltedRateFromMap(currencyRatesMap, 'divine') : null,
         signal,
       });
       res.json({ ok: true, ...result });
@@ -1644,13 +1645,15 @@ function createLocalHubServer({
         return res.status(400).json({ ok: false, error: validated.error, rateLimit: trade.getAutoPriceRateLimit() });
       }
       const { item, selectedLeague } = validated;
-      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
-      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
+      const browserOnly = Boolean(cfg.tradeBrowserOnlyMode);
+      const currencyRates = browserOnly ? null : await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = browserOnly ? null : (typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null);
       signal.throwIfAborted();
       const autoPrice = await trade.lookWiderAutoPrice(item, {
         league: selectedLeague,
         currencyRates,
         uniqueCeilingIndex,
+        tradeBrowserOnlyMode: browserOnly,
         signal,
       });
       res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
@@ -1676,14 +1679,16 @@ function createLocalHubServer({
       }
       const { item, selectedLeague } = validated;
       const notable = typeof req.body?.notable === 'string' ? req.body.notable.trim().slice(0, 100) : '';
-      const currencyRates = await loadAutoPriceRatesSnapshot(selectedLeague, item);
-      const uniqueCeilingIndex = typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null;
+      const browserOnly = Boolean(cfg.tradeBrowserOnlyMode);
+      const currencyRates = browserOnly ? null : await loadAutoPriceRatesSnapshot(selectedLeague, item);
+      const uniqueCeilingIndex = browserOnly ? null : (typeof currency.getUniqueCeilingIndex === 'function' ? currency.getUniqueCeilingIndex(selectedLeague) : null);
       signal.throwIfAborted();
       const result = await trade.checkAnointAutoPrice(item, {
         league: selectedLeague,
         currencyRates,
         uniqueCeilingIndex,
         notable,
+        tradeBrowserOnlyMode: browserOnly,
         signal,
       });
       res.json({ ok: true, item, anointCheck: result, rateLimit: trade.getAutoPriceRateLimit() });
