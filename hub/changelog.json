@@ -1,6 +1,15 @@
 {
-  "latestVersion": "1.3.41",
+  "latestVersion": "1.3.42",
   "releases": [
+    {
+      "version": "1.3.42",
+      "date": "2026-12-27",
+      "changes": [
+        "Click the panel backdrop over Path of Exile 2 to return to the game in one click. Snipping outside the overlay or clicking another app keeps your panel open.",
+        "AI chats now open scrolled down to the newest reply automatically.",
+        "Settings use clearer plain-English labels, Build Coach has one Edit Goals button, and Sol no longer offers an effort it cannot use."
+      ]
+    },
     {
       "version": "1.3.41",
       "date": "2026-12-27",

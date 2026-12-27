@@ -1,0 +1,70 @@
+'use strict';
+require('./helpers/isolated-env');
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const read = (...parts) => fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
+const html = read('overlay','renderer','index.html');
+const app = read('overlay','renderer','app.js').replace(/\r\n/g, '\n');
+const css = read('overlay','renderer','styles.css');
+
+test('only the main Edit Goals control remains; settings use two columns and a responsive single-column fallback', () => {
+  assert.equal((html.match(/id="build-coach-goals-btn"/g) || []).length, 1);
+  assert.doesNotMatch(html, /id="build-(?:goal|intake)-edit-btn"/);
+  assert.match(html, /Your PC Only/);
+  assert.match(css, /\.settings-scope-grid\s*\{[^}]*grid-template-columns:repeat\(2,/);
+  assert.match(css, /@media \(max-width:850px\).*settings-scope-grid\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+});
+
+test('release version agrees across package, lockfile, app footer and top changelog entry', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const lock = JSON.parse(read('package-lock.json'));
+  const release = JSON.parse(read('hub','changelog.json')).releases[0];
+  assert.equal(pkg.version, '1.3.42');
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(release.version, pkg.version);
+  assert.ok(html.includes('v' + pkg.version));
+});
+
+const { normalizeModelCouncil, resolveFeatureAi } = require('../hub/config');
+
+test('retired Sol Max becomes Extra High in both Council and feature routing; other valid Max survives', () => {
+  const slots = normalizeModelCouncil({ slots: [
+    { provider:'openai', model:'gpt-6.2-sol', effort:'max' },
+    { provider:'openai', model:'gpt-6.3-astra', effort:'max' },
+  ] }).slots;
+  assert.equal(slots[0].effort, 'xhigh');
+  assert.equal(slots[1].effort, 'max');
+  const base = { aiProvider:'openai', aiDefaultEffort:'max', aiModels:{ openai:'gpt-6.2-sol' } };
+  assert.equal(resolveFeatureAi(base).reasoningEffort, 'xhigh');
+  assert.equal(resolveFeatureAi({ ...base, aiModels:{ openai:'gpt-6.3-astra' } }).reasoningEffort, 'max');
+});
+
+test('effort menus immediately hide Max when selecting Sol and restore the option for other models', () => {
+  const body = /^function syncEffortLimit\([^\n]*\) \{[\s\S]*?^\}/m.exec(app)?.[0];
+  assert.ok(body);
+  const option = { hidden:false, disabled:false };
+  const field = { value:'max', querySelector:selector => selector === 'option[value="max"]' ? option : null };
+  const context = vm.createContext({ field });
+  vm.runInContext(body + "\nsyncEffortLimit(field, 'gpt-6.2-sol');", context);
+  assert.deepEqual(option, { hidden:true, disabled:true });
+  assert.equal(field.value, 'xhigh');
+  vm.runInContext("syncEffortLimit(field, 'gpt-6.3-astra');", context);
+  assert.deepEqual(option, { hidden:false, disabled:false });
+  assert.equal(field.value, 'xhigh');
+});
+
+test('Public keeps local AI setup and does not introduce shared host controls or a new Ask model bar', () => {
+  assert.match(html, /id="ai-setup-panel"|id="ai-mode-agent"/);
+  assert.doesNotMatch(html, /id="(?:ask-model-selector-wrap|settings-squad-controls|host-admin-server-status)"/);
+});
+
+test('the shared focus amendment adds no Squad policy, auth panels or per-server override controls to Public', () => {
+  assert.doesNotMatch(html, /id="(?:settings-server-admin-section|settings-admin-overrides-section|squad-model-policy-matrix|unlock-admin-btn)"/);
+  assert.doesNotMatch(app, /\b(?:userCoachPreferences|adminPersonalOverride|askAiAllowedModels|coachAllowedModels)\b/);
+  assert.match(html, /Your PC Only/);
+});

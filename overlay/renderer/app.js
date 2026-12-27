@@ -4792,6 +4792,23 @@ function selectedAiModel() {
     || (state.hubSettings?.aiProvider === provider && state.hubSettings.aiModel) || state.providers.find((p) => p.id === provider)?.defaultModel || '';
 }
 
+function syncEffortLimit(select, model) {
+  const maximum = select?.querySelector?.('option[value="max"]');
+  if (!maximum) return;
+  const isSol = /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '').trim());
+  maximum.disabled = isSol;
+  maximum.hidden = isSol;
+  if (isSol && select.value === 'max') select.value = 'xhigh';
+}
+
+function syncAiEffortLimits() {
+  const model = selectedAiModel();
+  syncEffortLimit($('ai-default-effort'), model);
+  for (const key of AI_FEATURES) {
+    syncEffortLimit($('ai-ov-' + key + '-effort'), $('ai-ov-' + key + '-model')?.value || model);
+  }
+}
+
 function renderModelDropdown() {
   const select = $('ai-model-select');
   const filter = ($('ai-model-filter').value || '').trim().toLowerCase();
@@ -4822,6 +4839,7 @@ function renderModelDropdown() {
     select.appendChild(opt);
   }
   select.value = currentModel;
+  syncAiEffortLimits();
 }
 
 function updateKeyStorageNotice() {
@@ -5181,7 +5199,9 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     const mSel = $(`ai-council-slot-${i}-model`);
     const mCust = $(`ai-council-slot-${i}-model-custom`);
     const eSel = $(`ai-council-slot-${i}-effort`);
+    syncEffortLimit(eSel, slot.model);
     const syncSlotModel = (val) => {
+      syncEffortLimit(eSel, val);
       state._draftCouncilSlots[i] = { provider: pSel.value, model: val, effort: eSel ? eSel.value : '' };
       aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${val || 'default'})`;
     };
@@ -5272,9 +5292,11 @@ function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
       pickersWrap.appendChild(row);
       const mEl = $(`build-council-slot-${i}-model`);
       const eEl = $(`build-council-slot-${i}-effort`);
+      syncEffortLimit(eEl, s.model);
       mEl?.addEventListener('change', () => {
         const [prov, ...rest] = String(mEl.value || '').split('::');
         const mod = rest.join('::');
+        syncEffortLimit(eEl, mod || s.model);
         state._inlineCouncilSlots[i] = { provider: prov || s.provider, model: mod || s.model, effort: eEl?.value || '' };
         opt.textContent = `Slot ${i + 1}: ${state._inlineCouncilSlots[i].provider} · ${(state._inlineCouncilSlots[i].model || 'default').slice(0, 22)}`;
         if (i === Number(arbSel.value)) arbSel.dataset.inlineEdited = '1';
@@ -7582,7 +7604,7 @@ async function init() {
   }
 
   $('modal-shell').addEventListener('mousedown', (e) => {
-    if (e.target !== $('modal-shell')) return;
+    if (e.target !== $('modal-shell') || e.button !== 0) return;
     const vTabEl = $('zone-vertical-tab');
     if (vTabEl && !vTabEl.classList.contains('hidden')) {
       const vr = $('widget-zoneGuide')?.getBoundingClientRect();
@@ -7614,7 +7636,8 @@ async function init() {
     // The document-level transparent-window failsafe must not send a second
     // dismissal and invalidate this click's pending focus return.
     e.stopPropagation();
-    closeModal(false, true);
+    e.preventDefault();
+    if (e.isTrusted && state.modalOpen) void api.dismissBackdrop?.().catch(() => {});
   });
   $('tutorial-shell').addEventListener('mousedown', (e) => { if (e.target === $('tutorial-shell')) closeTutorial(true); });
 
@@ -8252,7 +8275,11 @@ async function init() {
     renderModelDropdown();
   });
   $('ai-api-key-input').addEventListener('input', () => { $('ai-setup-status').textContent = ''; });
-  $('ai-model-select').addEventListener('change', () => { $('ai-setup-status').textContent = ''; });
+  $('ai-model-select').addEventListener('change', () => {
+    $('ai-setup-status').textContent = '';
+    syncAiEffortLimits();
+  });
+  for (const key of AI_FEATURES) $('ai-ov-' + key + '-model')?.addEventListener('input', syncAiEffortLimits);
   $('ai-test-btn').addEventListener('click', async () => {
     $('ai-test-btn').disabled = true;
     $('ai-setup-status').textContent = 'Testing connection...';
@@ -8824,9 +8851,9 @@ async function init() {
       }
     }
   });
-  api.onForceCloseModal?.(() => {
+  api.onForceCloseModal?.((why) => {
     closeFeedbackReviewModal();
-    if (state.modalOpen) closeModal(false, false);
+    if (state.modalOpen) closeModal(why?.mainHandled === true, false);
     if (state.hudEditMode) setHudEditMode(false);
     if (state.tutorialOpen) interruptTutorial();
   });

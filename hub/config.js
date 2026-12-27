@@ -136,6 +136,10 @@ function getDefaultModelCouncil() {
   };
 }
 
+function normalizePublicModelEffort(model, effort) {
+  return /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '')) && effort === 'max' ? 'xhigh' : effort;
+}
+
 function normalizeModelCouncil(raw, fallbackCfg = null) {
   const defaults = getDefaultModelCouncil();
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -158,7 +162,7 @@ function normalizeModelCouncil(raw, fallbackCfg = null) {
       : '';
     const model = rawIncomingModel || defaultModelForProvider;
     const effortRaw = typeof incoming.effort === 'string' ? incoming.effort.trim().toLowerCase() : base.effort;
-    const effort = VALID_EFFORTS.has(effortRaw) ? (effortRaw === 'default' ? '' : effortRaw) : base.effort;
+    const effort = normalizePublicModelEffort(model, VALID_EFFORTS.has(effortRaw) ? (effortRaw === 'default' ? '' : effortRaw) : base.effort);
     slots.push({ provider, model, effort });
   }
   return {
@@ -668,7 +672,7 @@ function resolveFeatureAi(cfg, featureKey = 'askAi') {
     : '';
   const model = usableOverrideModel || defaultModel;
   const effortRaw = String(override.effort || '').trim() || String(cfg.aiDefaultEffort || 'medium').trim();
-  const reasoningEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effortRaw) ? effortRaw : '';
+  const reasoningEffort = normalizePublicModelEffort(model, ['low', 'medium', 'high', 'xhigh', 'max'].includes(effortRaw) ? effortRaw : '');
   const baseUrl = provider === 'ollama' ? (cfg.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
   return { provider, apiKey, model, reasoningEffort, baseUrl };
 }

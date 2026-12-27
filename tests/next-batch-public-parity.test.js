@@ -127,7 +127,7 @@ test('per-character storage retains 400 unclipped archive entries, intake, decis
 });
 
 test('Public intake controls are unique, local, connected to character memory, and match Build Guidance dropdowns', () => {
-  for (const id of ['build-coach-intake-card', 'build-intake-skip-btn', 'build-intake-goal', 'build-intake-buttons', 'build-intake-planned', 'build-intake-style', 'build-intake-economy', 'build-intake-must-keep', 'build-intake-save-btn', 'build-coach-intake-summary', 'build-intake-edit-btn']) {
+  for (const id of ['build-coach-intake-card', 'build-intake-skip-btn', 'build-intake-goal', 'build-intake-buttons', 'build-intake-planned', 'build-intake-style', 'build-intake-economy', 'build-intake-must-keep', 'build-intake-save-btn', 'build-coach-intake-summary', 'build-coach-goals-btn']) {
     assert.equal(html.match(new RegExp(`id="${id}"`, 'g'))?.length, 1, id);
     assert.ok(advisor.includes(id), `${id} renderer wiring`);
   }

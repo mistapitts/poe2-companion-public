@@ -1061,6 +1061,55 @@ namespace Poe2WinHelper
 
         // The monitor a window is on, in real pixels ("left,top,width,height"). This process normally sees pixels
         // scaled by the Windows display setting, so it asks this one question without that scaling.
+        // Read-only query: an exact game window in physical pixels, never its monitor.
+        private static string DescribePoe2Window()
+        {
+            var hwnd = GetVerifiedPoe2ForegroundWindow();
+            if (hwnd == IntPtr.Zero)
+            {
+                using (var game = FindPoe2Process())
+                {
+                    if (game == null) return "not-found";
+                    hwnd = game.MainWindowHandle;
+                }
+            }
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || !Native.IsWindowVisible(hwnd)) return "not-found";
+            if (Native.IsIconic(hwnd)) return "minimized";
+            uint pid;
+            if (Native.GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0) return "not-found";
+            try
+            {
+                using (var owner = Process.GetProcessById((int)pid))
+                {
+                    if (!IsPoeClientName(owner.ProcessName) || owner.MainWindowHandle != hwnd ||
+                        !string.Equals(GetWindowTitle(hwnd), "Path of Exile 2", StringComparison.OrdinalIgnoreCase) ||
+                        IsOutOfReach((int)pid)) return "not-found";
+                }
+            }
+            catch { return "not-found"; }
+
+            IntPtr before;
+            try { before = Native.SetThreadDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2); }
+            catch (EntryPointNotFoundException) { return "not-found"; }
+            if (before == IntPtr.Zero) return "not-found";
+            try
+            {
+                Native.RECT rect;
+                uint checkedPid;
+                if (!Native.GetWindowRect(hwnd, out rect) || Native.IsIconic(hwnd) || !Native.IsWindowVisible(hwnd) ||
+                    Native.GetWindowThreadProcessId(hwnd, out checkedPid) == 0 || checkedPid != pid) return "not-found";
+                long width = (long)rect.Right - rect.Left;
+                long height = (long)rect.Bottom - rect.Top;
+                if (width <= 0 || height <= 0 || width > int.MaxValue || height > int.MaxValue) return "not-found";
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4}",
+                    rect.Left, rect.Top, width, height, Native.GetForegroundWindow() == hwnd ? "1" : "0");
+            }
+            finally
+            {
+                Native.SetThreadDpiAwarenessContext(before);
+            }
+        }
+
         private static string GetMonitorArea(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero || Native.IsIconic(hwnd)) return "minimized";
@@ -2761,6 +2810,10 @@ namespace Poe2WinHelper
                                 GetVerifiedPoe2ForegroundWindow(out outOfReach);
                                 if (outOfReach) val = "runs-as-admin";
                             }
+                            break;
+
+                        case "POE_WINDOW":
+                            val = DescribePoe2Window();
                             break;
 
                         case "POE_MONITOR":

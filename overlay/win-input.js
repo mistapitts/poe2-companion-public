@@ -507,6 +507,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return res.ok && /^\d+:\d+$/.test(res.value) ? res.value : null;
   }
 
+  /** The verified game window itself, in physical screen pixels, or null. */
+  async getPoe2WindowBounds() {
+    if (!this.usingNativeHelper || this.stopping) return null;
+    const res = await this._send('POE_WINDOW', '', 800);
+    const match = res.ok && /^(-?\d{1,10}),(-?\d{1,10}),(\d{1,10}),(\d{1,10}),([01])$/.exec(res.value);
+    if (!match) return null;
+    const [x, y, width, height] = match.slice(1, 5).map(Number);
+    const min = -2147483648;
+    const max = 2147483647;
+    if (x < min || x > max || y < min || y > max || width <= 0 || height <= 0 ||
+        width > max || height > max || x + width > max || y + height > max) return null;
+    return { x, y, width, height, focused: match[5] === '1' };
+  }
+
   /** The monitor the game is on, in real pixels (not scaled by the Windows display setting), or null. */
   async getPoe2MonitorArea() {
     const res = await this._send('POE_MONITOR', '', 800);

@@ -767,6 +767,72 @@ function isPoe2GameTitle(title) {
 
 const isOverlayTitle = (title) => OVERLAY_TITLE_RE.test(String(title || '').trim());
 
+const { pointInGameWindow, canCloseToGame } = require('./modal-focus-policy');
+let externalAppBackgrounded = false;
+
+function modalFocusAuxiliaryBusy() {
+  return snipInProgress || dialogOpen || contextMenuOpen || externalTradeHandoff
+    || tradeBrowser.isTradeWindowFocused();
+}
+function suspendOverlayEscape() {
+  // This edition handles Escape only in its focused renderer.
+}
+function keepModalForOtherApp(snipper = false) {
+  if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
+  returnFocusToPoe2OnClose = false;
+  externalSnipActive = snipper;
+  suspendOverlayEscape();
+  if (!externalAppBackgrounded) {
+    externalAppBackgrounded = true;
+    mainWindow.setAlwaysOnTop(false);
+  }
+  if (!mainWindow.isVisible()) mainWindow.showInactive();
+}
+function restoreFocusedModal() {
+  if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
+  if (externalAppBackgrounded || externalSnipActive) {
+    externalAppBackgrounded = false;
+    externalSnipActive = false;
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  }
+  hasOverlayBeenInFront = true;
+}
+function closeWhenGameAlreadyFocused(generation, verifiedGame) {
+  if (generation !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() ||
+      !canCloseToGame({ active: modalOrEditInteractive, auxiliary: modalFocusAuxiliaryBusy(),
+        insideGrace: Date.now() < suppressBlurCloseUntil, overlayFocused: mainWindow.isFocused(), verifiedGame })) return false;
+  returnFocusToPoe2OnClose = false;
+  lastPoe2Focused = true;
+  sendToRenderer('overlay:force-close-modal', { mainHandled: true, returnedToPoe2: true });
+  setOverlayInteractive(false, false, false);
+  return true;
+}
+
+let backdropPending = false;
+async function dismissOverlayBackdrop() {
+  const current = mainWindow;
+  if (backdropPending || !modalOrEditInteractive || !current || current.isDestroyed() ||
+      !current.isFocused() || modalFocusAuxiliaryBusy() || typeof winInput.getPoe2WindowBounds !== 'function') return { ok: false };
+  const generation = focusCheckGen;
+  const cursor = screen.getCursorScreenPoint();
+  backdropPending = true;
+  try {
+    const bounds = await winInput.getPoe2WindowBounds();
+    if (mainWindow !== current || current.isDestroyed() || !current.isFocused() ||
+        generation !== focusCheckGen || modalFocusAuxiliaryBusy() || !modalOrEditInteractive || !bounds) return { ok: false };
+    const { x, y, width, height } = bounds;
+    const dipRect = screen.screenToDipRect(null, { x, y, width, height });
+    if (!pointInGameWindow(cursor, dipRect)) return { ok: false };
+    sendToRenderer('overlay:force-close-modal', { mainHandled: true, backdrop: true });
+    setOverlayInteractive(false, false, true);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  } finally {
+    backdropPending = false;
+  }
+}
+
 function isExternalSnipToolTitle(title) {
   const clean = String(title || '').trim();
   if (!clean) return false;
@@ -787,13 +853,12 @@ async function isExternalSnipToolFocused(title, { allowProcessProbe = false } = 
   return false;
 }
 
-function setOverlayInteractive(interactive, dismissToGame = false) {
+function setOverlayInteractive(interactive, _dismissToGame = false, verifiedBackdrop = false) {
   const nextInteractive = Boolean(interactive);
   if (legalWelcomeActive || !acceptedServicesStarted) return;
   if (nextInteractive && !rendererReady) {
     return;
   }
-  const wasInteractive = modalOrEditInteractive;
   modalOrEditInteractive = nextInteractive;
   lastHoverAllowClick = false;
   focusCheckGen += 1;
@@ -806,6 +871,7 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
     hasOverlayBeenInFront = false;
     externalTradeHandoff = false;
     externalSnipActive = false;
+    externalAppBackgrounded = false;
     suppressBlurCloseUntil = Math.max(suppressBlurCloseUntil, Date.now() + 1500);
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setFocusable(true);
@@ -816,13 +882,14 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
       observedOverlayFocus: typeof mainWindow.isFocused === 'function' ? Boolean(mainWindow.isFocused()) : true,
     });
   } else {
-    const wasExternalSnip = externalSnipActive;
+    const wasExternalSnip = externalSnipActive || externalAppBackgrounded;
+    externalAppBackgrounded = false;
     externalTradeHandoff = false;
     externalSnipActive = false;
     if (wasExternalSnip) {
       try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
     }
-    const shouldRefocusPoe2 = !trayOpenedOutsideGame && (returnFocusToPoe2OnClose || (wasInteractive && dismissToGame));
+    const shouldRefocusPoe2 = verifiedBackdrop || (!trayOpenedOutsideGame && returnFocusToPoe2OnClose);
     trayOpenedOutsideGame = false;
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
@@ -839,6 +906,24 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
         if (owner !== 'shell' && owner !== String(process.pid)) return null;
         return winInput.focusPoe2(opGen);
       };
+      if (verifiedBackdrop) {
+        // Admission has independently verified the focused overlay and exact game rectangle.
+        // Attempt one native handoff from that foreground, without a second click.
+        const attempt = mainWindow.isFocused() && current() ? winInput.focusPoe2(opGen) : Promise.resolve(false);
+        void Promise.resolve(attempt).catch(() => false).then(async () => {
+          if (!current()) return;
+          const focused = Boolean(await winInput.getForegroundPoe2Identity().catch(() => null));
+          if (!current()) return;
+          lastPoe2Focused = focused;
+          mainWindow.setFocusable(false);
+          if (focused || cfg.onlyShowInPoe2 === false) {
+            mainWindow.setAlwaysOnTop(true, 'screen-saver');
+            mainWindow.showInactive();
+          } else hideOverlayCompletely();
+          recordFocusBreadcrumb('focus:return-to-game', { focusedPoe2: focused });
+        });
+        return;
+      }
       // Hand over before giving up foreground privilege. Verify again after
       // hiding because Windows can briefly select the desktop during a blur.
       handoff().catch(() => null).then((first) => {
@@ -1184,10 +1269,7 @@ async function captureScreenSnipFromUser() {
           if (wasInteractive && !switchedAwayOnCancel) {
             setOverlayInteractive(true);
           } else if (switchedAwayOnCancel) {
-            returnFocusToPoe2OnClose = false;
-            lastPoe2Focused = false;
-            sendToRenderer('overlay:force-close-modal', {});
-            setOverlayInteractive(false);
+            keepModalForOtherApp(isExternalSnipToolTitle(fgAfter));
           } else {
             mainWindow.showInactive();
             mainWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -1682,12 +1764,13 @@ async function checkFrontWindow() {
   }
 
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin });
+  if (openedAt === focusCheckGen) showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin,
+    verifiedGame: Boolean(identity && identity !== 'timeout'), observedGeneration: openedAt });
   showUnseenToasts();
   reportHotkeyProblems();
 }
 
-function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }) {
+function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, verifiedGame, observedGeneration }) {
   const inPob = /path of building/i.test(title);
   if (inPob && !modalOrEditInteractive) {
     hideOverlayCompletely();
@@ -1696,20 +1779,9 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
   if (snipInProgress) {
     return;
   }
-  const inExternalSnip = !inPoe2 && !inOverlay && isExternalSnipToolTitle(title);
-  if (inExternalSnip) {
-    // External screen snipper (Snipping Tool, Adobe Express, ShareX, etc.):
-    // Keep the overlay OPEN & VISIBLE so the user can snip it freely — ONLY in-overlay snip buttons hide the overlay!
-    if (modalOrEditInteractive && !externalSnipActive) {
-      externalSnipActive = true;
-      try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
-    }
-    if (modalOrEditInteractive && !mainWindow.isVisible()) mainWindow.showInactive();
+  if (modalOrEditInteractive && !inPoe2 && !inOverlay && isExternalSnipToolTitle(title) && !modalFocusAuxiliaryBusy()) {
+    keepModalForOtherApp(true);
     return;
-  }
-  if (externalSnipActive) {
-    externalSnipActive = false;
-    try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
   }
   // The browser needs a moment to open its window. Until then the overlay is still in front, but nobody came back to it.
   if (modalOrEditInteractive && externalTradeHandoff && (inPoe2 || (inOverlay && Date.now() >= suppressBlurCloseUntil))) {
@@ -1717,7 +1789,7 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setIgnoreMouseEvents(false);
   }
-  if (cfg.onlyShowInPoe2 === false) {
+  if (cfg.onlyShowInPoe2 === false && !modalOrEditInteractive) {
     if (!mainWindow.isVisible()) {
       mainWindow.setAlwaysOnTop(true, 'screen-saver');
       mainWindow.showInactive();
@@ -1743,23 +1815,14 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
       }
       if (title && title === openingBrowserTitle) return;
     }
-    const inTransientShell = isTransientWindowsShellTitle(title);
-    if (
-      !dialogOpen &&
-      title &&
-      !inOverlay &&
-      !inPoe2 &&
-      !inTradeWin &&
-      !inTransientShell &&
-      ((externalTradeHandoff && openingBrowserTitle === null) || Date.now() >= suppressBlurCloseUntil)
-    ) {
-      returnFocusToPoe2OnClose = false;
-      lastPoe2Focused = false;
-      sendToRenderer('overlay:force-close-modal', {});
-      setOverlayInteractive(false);
+    if (modalFocusAuxiliaryBusy()) return;
+    if (inOverlay && mainWindow.isFocused()) restoreFocusedModal();
+    else if (inPoe2 && closeWhenGameAlreadyFocused(observedGeneration, verifiedGame === true)) return;
+    else if (!inPoe2 && !inOverlay && !inTradeWin && !mainWindow.isFocused() && title) {
+      keepModalForOtherApp();
       return;
     }
-    if (!mainWindow.isVisible()) mainWindow.show();
+    if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;
   }
 
@@ -1834,7 +1897,7 @@ function createWindow() {
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  // Guard against Windows 11 DWM white caption bar on blur, AND auto-close overlay cleanly if user Alt+Tabs to another app!
+  // Keep the existing passive-window frame guard; an open panel is kept when another app takes focus.
   mainWindow.on('blur', () => {
     if (legalWelcomeActive || !acceptedServicesStarted) return;
     if (contextMenuOpen || isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
@@ -1850,55 +1913,31 @@ function createWindow() {
       return;
     }
 
+    suspendOverlayEscape();
+    // Do not hand focus back to the game during the period before the
+    // foreground probe resolves. A verified backdrop click owns its own handoff.
+    if (!modalFocusAuxiliaryBusy()) returnFocusToPoe2OnClose = false;
     const blurGen = focusCheckGen;
-    if (!snipInProgress && !dialogOpen && !externalTradeHandoff && Date.now() >= suppressBlurCloseUntil && !tradeBrowser.isTradeWindowFocused()) {
-      // Immediately disarm PoE2 focus return on blur — if they clicked out after Alt+Tabbing, NEVER yank them back to PoE 2!
-      returnFocusToPoe2OnClose = false;
-    }
     setTimeout(async () => {
-      if (blurGen !== focusCheckGen || !modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
-      if (snipInProgress || dialogOpen || externalTradeHandoff || Date.now() < suppressBlurCloseUntil || tradeBrowser.isTradeWindowFocused()) {
+      const current = () => blurGen === focusCheckGen && modalOrEditInteractive &&
+        mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() && !modalFocusAuxiliaryBusy();
+      if (!current()) return;
+      const title = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
+      if (!current()) return;
+      if (isPoe2GameTitle(title)) {
+        if (Date.now() < suppressBlurCloseUntil || typeof winInput.getForegroundPoe2Identity !== 'function') return;
+        const verified = Boolean(await winInput.getForegroundPoe2Identity().catch(() => null));
+        if (current()) closeWhenGameAlreadyFocused(blurGen, verified);
         return;
       }
-      const fgTitle = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
-      if (blurGen !== focusCheckGen || !modalOrEditInteractive || dialogOpen || snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil) {
-        return;
-      }
-      const inOverlay = isOverlayTitle(fgTitle);
-      const inPoe2 = isPoe2GameTitle(fgTitle);
-      const inTradeWindow = /poe2 trade/i.test(fgTitle);
-      const inTransientShell = isTransientWindowsShellTitle(fgTitle);
-      const inExternalSnip = !inPoe2 && !inOverlay && await isExternalSnipToolFocused(fgTitle, { allowProcessProbe: true });
-      if (blurGen !== focusCheckGen || !modalOrEditInteractive || dialogOpen || snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil) {
-        return;
-      }
-      if (inExternalSnip) {
-        if (isExternalSnipToolTitle(fgTitle) && !externalSnipActive) {
-          externalSnipActive = true;
-          try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
-        }
-        return;
-      }
-      if (inPoe2) {
-        returnFocusToPoe2OnClose = true;
-        overlayPausedGame &&= 'maybe';
-        return;
-      }
-      if (!inOverlay && !inTradeWindow && !inTransientShell && fgTitle) {
-        returnFocusToPoe2OnClose = false;
-        lastPoe2Focused = false;
-        sendToRenderer('overlay:force-close-modal', {});
-        setOverlayInteractive(false);
-      }
+      if (isOverlayTitle(title) || /poe2 trade/i.test(title)) return;
+      const snipper = await isExternalSnipToolFocused(title, { allowProcessProbe: true });
+      if (current() && (snipper || title)) keepModalForOtherApp(snipper);
     }, 110);
   });
 
   mainWindow.on('focus', () => {
-    hasOverlayBeenInFront = true;
-    if (externalSnipActive && mainWindow && !mainWindow.isDestroyed()) {
-      externalSnipActive = false;
-      try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
-    }
+    restoreFocusedModal();
   });
 
   mainWindow.webContents.on('render-process-gone', (_event, { reason }) => recoverPage(reason));
@@ -2650,6 +2689,7 @@ function registerAcceptedRuntimeIpc() {
     if (!focusPollTimer) armFocusPoll(cfg);
   });
   ipcMain.on('overlay:set-interactive', (_e, interactive, dismissToGame) => setOverlayInteractive(interactive, dismissToGame === true));
+  ipcMain.handle('overlay:backdrop-click', (event) => trustedCraft(event) ? dismissOverlayBackdrop() : { ok: false });
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
   ipcMain.on('overlay:log-action', (_e, payload) => {
     if (!payload || !diagLog) return;

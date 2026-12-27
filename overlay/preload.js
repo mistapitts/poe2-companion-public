@@ -11,6 +11,7 @@ async function invoke(channel, ...args) {
 
 contextBridge.exposeInMainWorld('poe2Overlay', {
   setInteractive: (interactive, dismissToGame = false) => ipcRenderer.send('overlay:set-interactive', Boolean(interactive), dismissToGame),
+  dismissBackdrop: () => ipcRenderer.invoke('overlay:backdrop-click'),
   setHoverPassthrough: (allowClick) => ipcRenderer.send('overlay:hover-passthrough', Boolean(allowClick)),
   notifyRendererReady: () => ipcRenderer.send('overlay:renderer-ready'),
   getAppVersion: () => invoke('overlay:get-app-version'),
@@ -62,7 +63,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   pobExportBuildPlanner: (payload) => invoke('pob:export-build-planner', payload),
 
   onOpenAsk: (cb) => ipcRenderer.on('overlay:open-ask', (_e, data) => cb(data)),
-  onForceCloseModal: (cb) => ipcRenderer.on('overlay:force-close-modal', () => cb()),
+  onForceCloseModal: (cb) => ipcRenderer.on('overlay:force-close-modal', (_e, why) => cb(why)),
   onPobImported: (cb) => ipcRenderer.on('overlay:pob-imported', (_e, data) => cb(data)),
   onPobInstallProgress: (cb) => ipcRenderer.on('overlay:pob-install-progress', (_e, data) => cb(data)),
   onOpenPriceCheck: (cb) => ipcRenderer.on('overlay:open-price-check', (_e, data) => cb(data)),

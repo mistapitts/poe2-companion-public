@@ -3553,3 +3553,13 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
 .quest-drop.permanent strong { color: #ffdc8b; }
 .quest-drop.done { opacity: .58; }
 .quest-drop.done strong { color: #a8daba; }
+
+/* Chapter 9 settings: each column can stack cards at its own pace. */
+#tab-settings .settings-scope-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:start; }
+#tab-settings .settings-scope-column { display:flex; flex-direction:column; gap:12px; min-width:0; }
+#tab-settings .settings-scope-column .settings-card { min-width:0; }
+#tab-settings .settings-scope-badge { align-self:flex-start; display:inline-block; width:fit-content; border:1px solid currentColor; border-radius:999px; padding:2px 8px; font-size:11px; }
+#tab-settings label.checkbox-inline { display:flex; flex-direction:row; justify-content:flex-start; align-items:baseline; gap:8px; text-align:left; }
+#tab-settings label.checkbox-inline input[type="checkbox"] { width:auto; flex:0 0 auto; margin:0; }
+#tab-settings .chapter9-model-pair > label { flex:1; min-width:0; }
+@media (max-width:850px) { #tab-settings .settings-scope-grid { grid-template-columns:minmax(0,1fr); } }

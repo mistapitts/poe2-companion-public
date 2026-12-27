@@ -554,7 +554,6 @@
                 <div><strong class="gold-text">Character goals updated</strong><span id="build-coach-goal-update-summary" class="small"></span></div>
                 <div class="form-actions">
                   <button type="button" id="build-goal-undo-btn" class="btn btn-secondary btn-sm">↩ Undo</button>
-                  <button type="button" id="build-goal-edit-btn" class="btn btn-secondary btn-sm">🎯 Edit Goals</button>
                 </div>
               </div>
               <section id="build-coach-intake-card" class="build-coach-intake-card hidden" aria-labelledby="build-intake-title">
@@ -602,7 +601,6 @@
               </section>
               <div id="build-coach-intake-summary" class="build-coach-intake-summary hidden">
                 <span id="build-intake-summary-text" class="small"></span>
-                <button type="button" id="build-intake-edit-btn" class="btn btn-secondary btn-sm">Edit Goals</button>
               </div>
               <div id="build-coach-thread" class="build-coach-thread"></div>
               <div id="build-coach-live-trace" class="status-line hidden"></div>
@@ -1160,8 +1158,12 @@
 
       <!-- TAB 7: SETTINGS -->
       <section id="tab-settings" class="tab-view hidden">
-        <div id="settings-form" class="settings-grid" data-edit-form>
+        <h2>Your Personal Settings (Only Affects Your PC)</h2>
+        <p class="small muted">These choices are saved on this PC. Set up AI separately in the AI Setup tab.</p>
+        <div id="settings-form" class="settings-grid settings-scope-grid" data-edit-form>
+          <div class="settings-scope-column">
           <div class="settings-card">
+            <span class="settings-scope-badge">Your PC Only</span>
             <h3>Character &amp; Game Settings</h3>
             <div id="settings-auto-char" class="auto-char-strip">Auto-tracking character name, class, level &amp; furthest act from PoE2...</div>
             <label>Optional Main Skill / Build Note (auto-sent with AI questions)
@@ -1170,7 +1172,7 @@
             <label>Default Trade League
               <input id="set-poe2-league" type="text" placeholder="Conquerors of Wraeclast" />
             </label>
-            <label>Custom PoE2 Client.txt Path (leave blank to auto-detect from running PoE2)
+            <label>Game log location (leave blank to find it automatically)
               <input id="set-client-log" type="text" placeholder="Auto-detect" />
             </label>
 
@@ -1189,8 +1191,8 @@
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-trade-autoclose" checked /> Auto-close Trade popup right after teleporting to Hideout or sending whisper</label>
-            <label class="checkbox-inline"><input type="checkbox" id="set-trade-browser-only" /> Trade browser-only mode (open searches on the trade site instead of live API price checks)</label>
-            <label style="margin-top:4px;">Build Lab Auto-Recalculation
+            <label class="checkbox-inline"><input type="checkbox" id="set-trade-browser-only" /> Use the trade website only on this PC (do not fetch live prices here)</label>
+            <label style="margin-top:4px;">When to refresh build calculations
               <select id="set-pob-lab-mode">
                 <option value="town">Only in Town / Hideout (Recommended — never runs mid-fight)</option>
                 <option value="periodic">Periodically for detectable changes like level-ups &amp; new imports</option>
@@ -1198,7 +1200,7 @@
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-autoclose-pob" /> Automatically close Path of Building 2 after importing my character (only closes PoB2 if PoE2 Companion opened it)</label>
-            <label class="checkbox-inline"><input type="checkbox" id="set-slim-mode" /> ⚡ Slim Mode — For older / 16 GB PCs: disables blur/animations, sets Build Lab to Manual Only, skips Auto-Pause OCR</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-slim-mode" /> Slim Mode: use less memory, remove visual effects, and refresh build calculations only when asked</label>
             <details id="settings-spec-sheet" class="pc-spec-sheet">
               <summary>💻 PC Requirements &amp; Slim Mode Spec Sheet</summary>
               <dl>
@@ -1215,6 +1217,37 @@
                 <option value="esc">Esc — Pause Menu</option>
               </select>
             </label>
+          </div>
+          <div class="settings-card">
+            <span class="settings-scope-badge">Your PC Only</span>
+            <h3 style="margin-top:10px;">Legal, Privacy &amp; Third-Party Licenses</h3>
+            <div class="legal-doc-links">
+              <button type="button" class="legal-doc-link" data-legal-doc="terms">Read Full Terms of Use</button>
+              <button type="button" class="legal-doc-link" data-legal-doc="privacy">Read Privacy &amp; Data Notice</button>
+              <button type="button" class="legal-doc-link" data-legal-doc="licenses">Read Third-Party Licenses</button>
+            </div>
+            <label class="checkbox-inline"><input type="checkbox" id="set-auto-check-updates-and-guides" /> Auto-check for updates &amp; live guide patches</label>
+            <button type="button" id="check-updates-now-btn" class="btn btn-secondary btn-sm">Check for Updates Now</button>
+            <button type="button" id="revert-public-release-btn" class="btn btn-secondary btn-sm">Revert to Previous Version...</button>
+
+            <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
+            <p class="muted small">Export a sanitized diagnostic summary (allowlisted settings, build stats summary &amp; recent actions — API keys, passwords, tokens, notes &amp; personal paths omitted). Click <strong>Preview Log</strong> to review before sharing in a public GitHub issue.</p>
+            <div class="diag-log-box">
+              <div class="diag-log-top">
+                <div class="form-actions">
+                  <button id="settings-diag-copy-btn" type="button" class="btn btn-secondary btn-sm">📋 Copy Sanitized Log</button>
+                  <button id="settings-diag-preview-btn" type="button" class="btn btn-secondary btn-sm">👁 Preview Log</button>
+                  <button id="settings-report-bug-btn" type="button" class="btn btn-secondary btn-sm">🐛 Open GitHub Issues ↗</button>
+                </div>
+              </div>
+              <pre id="settings-diag-preview" class="diag-log-preview hidden"></pre>
+            </div>
+          </div>
+          </div>
+          <div class="settings-scope-column">
+          <div class="settings-card">
+            <span class="settings-scope-badge">Your PC Only</span>
+            <h3>Shortcuts and Game Hints</h3>
             <label style="margin-top:4px;">Price Check &amp; Quick Open Hotkey
               <select id="set-price-check-hotkey">
                 <option value="F2">F2 (Recommended for WASD movement)</option>
@@ -1250,8 +1283,8 @@
             <label class="checkbox-inline"><input type="checkbox" id="set-whisper-trade-only" /> Only show Trade Whispers (ignore normal chat)</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-voice-tldr" /> Automatically read AI answers out loud (short summary)</label>
           </div>
-
           <div class="settings-card">
+            <span class="settings-scope-badge">Your PC Only</span>
             <h3>Quick PoE2 Chat Hotkeys <span class="muted small">(Only active inside PoE2)</span></h3>
             <div id="quick-hotkeys-editor" class="mini-editor-list" data-edit-group></div>
 
@@ -1259,38 +1292,16 @@
             <p class="muted small">Use <code>{sender}</code> for the buyer's name.</p>
             <div id="whisper-replies-editor" class="mini-editor-list" data-edit-group></div>
 
-            <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
+            <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Personal Settings</button>
             <div id="settings-form-unsaved" class="unsaved-note hidden" role="status">You have unsaved changes. <button type="button" class="btn btn-secondary btn-sm" data-discard="settings-form">Discard Changes</button></div>
-
-            <h3 style="margin-top:10px;">Legal, Privacy &amp; Third-Party Licenses</h3>
-            <div class="legal-doc-links">
-              <button type="button" class="legal-doc-link" data-legal-doc="terms">Read Full Terms of Use</button>
-              <button type="button" class="legal-doc-link" data-legal-doc="privacy">Read Privacy &amp; Data Notice</button>
-              <button type="button" class="legal-doc-link" data-legal-doc="licenses">Read Third-Party Licenses</button>
-            </div>
-            <label class="checkbox-inline"><input type="checkbox" id="set-auto-check-updates-and-guides" /> Auto-check for updates &amp; live guide patches</label>
-            <button type="button" id="check-updates-now-btn" class="btn btn-secondary btn-sm">Check for Updates Now</button>
-            <button type="button" id="revert-public-release-btn" class="btn btn-secondary btn-sm">Revert to Previous Version...</button>
-
-            <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
-            <p class="muted small">Export a sanitized diagnostic summary (allowlisted settings, build stats summary &amp; recent actions — API keys, passwords, tokens, notes &amp; personal paths omitted). Click <strong>Preview Log</strong> to review before sharing in a public GitHub issue.</p>
-            <div class="diag-log-box">
-              <div class="diag-log-top">
-                <div class="form-actions">
-                  <button id="settings-diag-copy-btn" type="button" class="btn btn-secondary btn-sm">📋 Copy Sanitized Log</button>
-                  <button id="settings-diag-preview-btn" type="button" class="btn btn-secondary btn-sm">👁 Preview Log</button>
-                  <button id="settings-report-bug-btn" type="button" class="btn btn-secondary btn-sm">🐛 Open GitHub Issues ↗</button>
-                </div>
-              </div>
-              <pre id="settings-diag-preview" class="diag-log-preview hidden"></pre>
-            </div>
+          </div>
           </div>
         </div>
       </section>
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.41</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.42</span>
       </div>
     </div>
   </div>

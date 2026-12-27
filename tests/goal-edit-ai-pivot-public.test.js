@@ -321,7 +321,7 @@ test('editable Public goals, Undo banner and dominant Coach chat are wired witho
   const html = read('overlay/renderer/index.html');
   const css = read('overlay/renderer/styles.css');
   const js = read('overlay/renderer/build-advisor.js');
-  for (const id of ['build-coach-goals-btn', 'build-coach-goal-update-banner', 'build-coach-goal-update-summary', 'build-goal-undo-btn', 'build-goal-edit-btn', 'build-intake-save-btn', 'build-intake-goal', 'build-intake-buttons', 'build-intake-feel', 'build-coach-thread']) {
+  for (const id of ['build-coach-goals-btn', 'build-coach-goal-update-banner', 'build-coach-goal-update-summary', 'build-goal-undo-btn', 'build-intake-save-btn', 'build-intake-goal', 'build-intake-buttons', 'build-intake-feel', 'build-coach-thread']) {
     assert.equal(html.match(new RegExp(`id="${id}"`, 'g'))?.length, 1, id);
   }
   assert.match(html, /class="build-coach-topbar"[^>]*>[\s\S]{0,220}id="build-coach-goals-btn"/);

@@ -102,6 +102,7 @@ function createFakeHelper(clipboard) {
     procs: [],
     foreground: 'Path of Exile 2',
     monitor: '0,0,1920,1080',
+    gameWindow: '100,100,1280,720',
     // command -> answer, or a function of its argument. `undefined` means the helper never answers.
     replies: {
       TITLE: () => helper.foreground,
@@ -109,6 +110,8 @@ function createFakeHelper(clipboard) {
       POE_RUNNING: '1',
       POE_PATH: '',
       POE_MONITOR: () => (helper.foreground === 'Path of Exile 2' ? helper.monitor : 'not-found'),
+      POE_WINDOW: () => helper.gameWindow
+        ? helper.gameWindow + (helper.foreground === 'Path of Exile 2' ? ',1' : ',0') : 'not-found',
       POB_WINDOW: 'not-found',
       CLIP_SEQ: () => String(clipboard.state.sequence),
       CLIP_STATE: () => `${clipboard.state.sequence},0,0`,
