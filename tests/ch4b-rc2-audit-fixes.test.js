@@ -630,3 +630,114 @@ test('RC5 GGG Currency Exchange History respects HTTP 429 Retry-After with zero 
   await assert.rejects(() => exchange('Standard'), (err) => err.status === 429);
   assert.equal(fetches, 1, 'still blocked until full 60s Retry-After expires');
 });
+
+test('RC6 out-of-order concurrent Trade responses never erase shared-IP external hits (8:60:60 and 9:60:60)', async (t) => {
+  let now = 5_000_000;
+  let onFetch;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', (...args) => onFetch(...args));
+  for (const [limit, effectiveMax] of [[8, 5], [9, 6]]) {
+    now = 5_000_000 + limit * 100_000;
+    const client = new Poe2TradeClient(folder());
+    const firstConcurrent = deferred();
+    const secondConcurrent = deferred();
+    const burstGate = deferred();
+    let hits = 0;
+    onFetch = async () => {
+      const id = ++hits;
+      const makeResp = (curHits) => Response.json({ id: 'ooo' + id, total: 0, result: [] }, {
+        status: 200,
+        headers: {
+          'x-rate-limit-policy': 'trade-search-request-limit',
+          'x-rate-limit-rules': 'Ip',
+          'x-rate-limit-ip': `${limit}:60:60`,
+          'x-rate-limit-ip-state': `${curHits}:60:0`,
+        },
+      });
+      if (id === 1) return makeResp(1);
+      if (id === 2) { await firstConcurrent.promise; return makeResp(3); } // Late older reply
+      if (id === 3) { await secondConcurrent.promise; return makeResp(4); } // Earlier newer reply with external hit
+      await burstGate.promise;
+      return makeResp(effectiveMax);
+    };
+    const url = `${TRADE}/search/poe2/Standard`;
+    await client._fetchJson(url, { method: 'POST', body: '{}' });
+    now += 30_000;
+    const p2 = client._fetchJson(url, { method: 'POST', body: '{}' });
+    const p3 = client._fetchJson(url, { method: 'POST', body: '{}' });
+    await new Promise((r) => setImmediate(r));
+    // Deliver curHits=4 BEFORE late curHits=3
+    secondConcurrent.set();
+    await p3;
+    firstConcurrent.set();
+    await p2;
+    now += 30_001;
+    // At 60.001s: our 2 hits at 30s + 1 external hit at 29s = 3 hits live; at most (effectiveMax - 3) more fit.
+    const burst = Array.from({ length: effectiveMax - 1 }, () =>
+      client._fetchJson(url, { method: 'POST', body: '{}' }).then(() => 'ok', (e) => e.status || e.message));
+    await new Promise((r) => setImmediate(r));
+    burstGate.set();
+    const settled = await Promise.all(burst);
+    assert.equal(settled.filter((v) => v === 'ok').length, effectiveMax - 3, `${limit}:60:60 keeps total <= ${effectiveMax}`);
+    assert.equal(settled.filter((v) => v === 429).length, 2);
+  }
+});
+
+test('RC6 inline Slot 1 local Ollama model edit sets inlineEdited and routes solo Coach to 127.0.0.1', async (t) => {
+  const { openHero } = require('./helpers/renderer-page');
+  const seenUrls = [];
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const s = String(url);
+    if (s.startsWith('http://127.0.0.1:11434/')) {
+      seenUrls.push(s);
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ answer: 'Local Ollama answered directly.', simRequests: [] }) } }] });
+    }
+    if (s.includes('anthropic.com')) {
+      seenUrls.push(s);
+      throw new Error('Unexpected cloud AI request: ' + s);
+    }
+    return baseFetch(url, init);
+  };
+  t.after(() => { globalThis.fetch = baseFetch; });
+  const page = await openHero(t, {
+    subTab: 'coach',
+    settings: {
+      aiMode: 'api',
+      aiProvider: 'anthropic',
+      aiModel: 'claude-sonnet-4-5',
+      apiKey: 'fixture-anthropic-key',
+      ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
+      ollamaModelsUrl: 'http://127.0.0.1:11434/v1',
+      ollamaModels: ['fixture-local'],
+      modelCouncil: {
+        configured: false,
+        slotCount: 2,
+        arbiterSlotIndex: 0,
+        slots: [
+          { provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high' },
+          { provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high' },
+        ],
+      },
+    },
+  });
+
+  // Council stays unchecked and Slot 1 stays selected as Coach / Arbiter; user edits Slot 1 model to Ollama.
+  assert.equal(page.el('build-council-enabled-chk').checked, false);
+  assert.equal(page.el('build-council-arbiter-select').value, '0');
+  assert.notEqual(page.el('build-council-arbiter-select').dataset.inlineEdited, '1');
+  await page.choose('build-council-slot-0-model', 'ollama::fixture-local');
+  assert.equal(page.el('build-council-arbiter-select').dataset.inlineEdited, '1');
+
+  await page.type('build-ask-input', 'Should I upgrade my boots?');
+  await page.click('build-ask-send-btn');
+  const chatCalls = page.sent('POST /api/build/chat');
+  assert.equal(chatCalls.length, 1);
+  assert.equal(chatCalls[0].useCouncil, false);
+  assert.equal(chatCalls[0].councilArbiterSlotIndex, 0);
+  assert.equal(chatCalls[0].councilSlots?.[0]?.provider, 'ollama');
+  assert.equal(chatCalls[0].councilSlots?.[0]?.model, 'fixture-local');
+  assert.match(page.text('build-coach-thread'), /Local Ollama answered directly\./);
+  assert.ok(seenUrls.some((u) => u.startsWith('http://127.0.0.1:11434/')), 'routed to 127.0.0.1 Ollama');
+  assert.ok(!seenUrls.some((u) => u.includes('anthropic.com')), 'never leaked to api.anthropic.com');
+});

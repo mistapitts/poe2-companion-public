@@ -647,8 +647,17 @@ class Poe2TradeClient {
             if ((this.policyNames[requestKind] || requestKind) !== policy) continue;
             for (const ts of stamps) if (now - ts < durationMs) localInWindow += 1;
           }
+          const prevExternal = Array.isArray(previous?.externalAt)
+            ? previous.externalAt.filter((ts) => now - ts < durationMs).sort((a, b) => a - b)
+            : [];
           const observedExternal = Math.max(0, curHits - localInWindow);
-          const externalAt = Array.from({ length: observedExternal }, () => now);
+          // Stamp every currently observed external hit at `now` (handling rotating external hits
+          // whose arrival time is unknown) while keeping any additional unexpired prior entries so
+          // out-of-order or in-flight-diluted replies never erase known shared-IP traffic.
+          const externalAt = [
+            ...prevExternal.slice(observedExternal),
+            ...Array.from({ length: observedExternal }, () => now),
+          ];
           windows.set(key, {
             count, effectiveMax, durationMs, expiresAt: active ? previous.expiresAt : now + durationMs, externalAt,
           });

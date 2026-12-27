@@ -5640,7 +5640,11 @@
           ? Number(hasChosenArbiter ? arbSelectEl.value : (state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0))
           : null;
         const councilSlotsNow = (useCouncilNow || hasChosenArbiter) ? getLiveCouncilSlots() : null;
-        if (state.hubSettings?.aiMode === 'api' && useCouncilNow && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
+        const activeSoloSlot = !useCouncilNow && hasChosenArbiter ? councilSlotsNow?.[councilArbiterNow] : null;
+        if (state.hubSettings?.aiMode === 'api' && (
+          (useCouncilNow && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) ||
+          (activeSoloSlot?.provider === 'ollama' && !localModelAvailable(activeSoloSlot.model))
+        )) {
           throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
             + ' Choose another Council model or refresh models in AI Setup.');
         }

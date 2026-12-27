@@ -5261,9 +5261,11 @@ function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
         const mod = rest.join('::');
         state._inlineCouncilSlots[i] = { provider: prov || s.provider, model: mod || s.model, effort: eEl?.value || '' };
         opt.textContent = `Slot ${i + 1}: ${state._inlineCouncilSlots[i].provider} · ${(state._inlineCouncilSlots[i].model || 'default').slice(0, 22)}`;
+        if (i === Number(arbSel.value)) arbSel.dataset.inlineEdited = '1';
       });
       eEl?.addEventListener('change', () => {
         state._inlineCouncilSlots[i] = { ...(state._inlineCouncilSlots[i] || s), effort: eEl.value };
+        if (i === Number(arbSel.value)) arbSel.dataset.inlineEdited = '1';
       });
     }
   }

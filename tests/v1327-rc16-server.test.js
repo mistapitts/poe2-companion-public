@@ -1560,28 +1560,30 @@ test('An inclusive anointment quote can buy the finished amulet, while an exclud
 });
 
 test('Finished amulet caps include the recipe once in either currency and Save Up', async t => {
-  const { net, call } = await startHub(t, WITH_AI);
   const text = 'Allocates Shattering Daze';
-  net.trade = (url, init) => {
-    if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
-    if (url.includes('/search/')) return json({ id: 'exact', total: 1, result: ['finished1'] });
-    const { option, max } = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
-    return json({ result: [{ id: 'finished1', item: { frameType: 2, enchantMods: [text] },
-      listing: { price: { currency: option, amount: max * 0.9 } } }] });
-  };
-  for (const [estimatedCost, budget, max, key = 'A'] of [
-    ['40 ex (30 ex anoint included)', '20 ex', 20], ['2 div (1 div anoint included)', '2 div', 2],
-    ['25 ex + 15 ex for anoint', '40 ex', 40], ['75 ex (30 ex anoint included)', '40 ex', 75, 'C'],
-    ['40 ex (15 ex anoint included, 10 ex catalysts extra)', '45 ex', 35],
-  ]) for (const kind of ['Rare', 'Unique']) {
-    const item = { slot: 'Amulet', kind, estimatedCost, targetStats: [text], ...(kind === 'Unique' && { uniqueName: 'Astramentis' }) };
-    net.ai = aiJson(planWith([], { shoppingOptions: { [key]: { items: [item] } } }));
-    const plan = await instantPlan(call, { budget });
-    const card = plan.shoppingOptions[key].items[0];
-    assert.equal(card.liveListings[0]?.id, 'finished1', estimatedCost + ' ' + card.tradeSearchNote);
-    const price = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
-    assert.equal(price.max, max, estimatedCost);
-    assert.equal(price.option, budget.includes('div') ? 'divine' : 'exalted');
-    if (key === 'C') assert.equal(price.min, 50);
+  for (const kind of ['Rare', 'Unique']) {
+    const { net, call } = await startHub(t, WITH_AI);
+    net.trade = (url, init) => {
+      if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
+      if (url.includes('/search/')) return json({ id: 'exact', total: 1, result: ['finished1'] });
+      const { option, max } = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
+      return json({ result: [{ id: 'finished1', item: { frameType: 2, enchantMods: [text] },
+        listing: { price: { currency: option, amount: max * 0.9 } } }] });
+    };
+    for (const [estimatedCost, budget, max, key = 'A'] of [
+      ['40 ex (30 ex anoint included)', '20 ex', 20], ['2 div (1 div anoint included)', '2 div', 2],
+      ['25 ex + 15 ex for anoint', '40 ex', 40], ['75 ex (30 ex anoint included)', '40 ex', 75, 'C'],
+      ['40 ex (15 ex anoint included, 10 ex catalysts extra)', '45 ex', 35],
+    ]) {
+      const item = { slot: 'Amulet', kind, estimatedCost, targetStats: [text], ...(kind === 'Unique' && { uniqueName: 'Astramentis' }) };
+      net.ai = aiJson(planWith([], { shoppingOptions: { [key]: { items: [item] } } }));
+      const plan = await instantPlan(call, { budget });
+      const card = plan.shoppingOptions[key].items[0];
+      assert.equal(card.liveListings[0]?.id, 'finished1', estimatedCost + ' ' + card.tradeSearchNote);
+      const price = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
+      assert.equal(price.max, max, estimatedCost);
+      assert.equal(price.option, budget.includes('div') ? 'divine' : 'exalted');
+      if (key === 'C') assert.equal(price.min, 50);
+    }
   }
 });
