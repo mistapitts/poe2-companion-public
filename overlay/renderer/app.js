@@ -74,6 +74,11 @@ const state = {
   priceAutoEligible: false,
   priceManualTouched: false,
   priceAutoTradeUrl: null,
+  priceAutoResult: null,
+  priceAutoAction: null,
+  priceRawText: '',
+  priceSaleEntries: new Map(),
+  priceSaleSummary: null,
   ninjaSearchResults: null,
   ninjaSearchTimer: null,
   lastAskQA: null,
@@ -542,6 +547,7 @@ async function localFetch(endpoint, opts = {}) {
     error.status = res.status;
     error.code = data.code || '';
     error.rateLimit = data.rateLimit;
+    error.tradeUrl = data.tradeUrl;
     throw error;
   }
   return data;
@@ -644,7 +650,18 @@ function applyHubSettings({ settings, agentInboxWarnings = [] } = {}) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
   const warnings = Array.isArray(agentInboxWarnings) ? agentInboxWarnings : [];
   const previousLeague = state.hubSettings?.poe2League;
+  const wasBrowserOnly = state.hubSettings?.tradeBrowserOnlyMode === true;
   state.hubSettings = settings;
+  fillField('set-trade-browser-only', settings.tradeBrowserOnlyMode === true);
+  updatePriceBrowserModeControls();
+  if (wasBrowserOnly !== (settings.tradeBrowserOnlyMode === true) && state.parsedItem) {
+    startPriceLookup();
+    clearAutoPriceCard();
+    clearTradeResults();
+    if ($('price-search-btn')) $('price-search-btn').disabled = false;
+    if ($('price-search-status')) $('price-search-status').textContent = settings.tradeBrowserOnlyMode === true
+      ? 'Browser-only mode is on. Select Search PoE2 Trade to prepare an official link.' : '';
+  }
   followSettingsLeague();
   if (previousLeague && previousLeague !== settings.poe2League) {
     buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league: settings.poe2League });
@@ -2671,6 +2688,7 @@ function applyInitialPauseBanner(openGen, fallbackInfo) {
 }
 
 function closeModal(keepInteractive = false, dismissToGame = true) {
+  closePriceItemPreview();
   closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
   $('voice-dictation-notice').classList.add('hidden');
@@ -2689,6 +2707,7 @@ function closeModal(keepInteractive = false, dismissToGame = true) {
 }
 
 function switchTab(tab) {
+  if (tab !== 'price') closePriceItemPreview();
   if (tab !== 'build') buildAdvisor?.onHidden?.();
   if (tab !== 'ask') {
     $('voice-dictation-notice').classList.add('hidden');
@@ -4254,7 +4273,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     if (nm.includes(ql) && ql.length >= 4) return lineIdx * 10 + 3;
     return null;
   };
-  const versionWordRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/gi;
+  const versionWordRe = /\b(?:runemastered|runeforged|cultivated|reliquary|foil|replica)\b/gi;
   const findVersionWords = (text) => String(text || '').toLowerCase().match(versionWordRe) || [];
   // A version word in an item's own name says nothing about its version: "Wandering Reliquary" is an ordinary unique.
   const findVersionWordsBesidesName = (text, m) => {
@@ -5628,9 +5647,9 @@ function safeOfficialPriceTradeUrl(raw) {
   if (typeof raw !== 'string' || !raw || raw.length > 12000) return null;
   try {
     const url = new URL(raw);
-    return url.origin === 'https://www.pathofexile.com' && !url.username && !url.password &&
-      !url.search && !url.hash && /^\/trade2\/search\/poe2\/[^/]+\/[A-Za-z0-9_-]+$/.test(url.pathname)
-      ? url.href : null;
+    const pathOk = (url.origin === 'https://www.pathofexile.com' && /^\/trade2\/search\/poe2\/[^/]+\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) ||
+      (url.origin === 'https://pathofexile2.com' && /^\/trade\/search\/poe2\/[^/]+\/[A-Za-z0-9_-]+\/?$/.test(url.pathname));
+    return pathOk && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
   } catch { return null; }
 }
 
@@ -5644,31 +5663,34 @@ function openOfficialPriceTradeUrl(raw) {
   if (url) return openTradePage(url);
 }
 
-function setPriceManualOpen(open = true) {
+function setPriceManualOpen() {
   const details = $('price-manual-details');
-  if (details) details.open = open;
+  if (details) details.open = true;
 }
 
 function clearAutoPriceCard() {
   state.priceAutoTradeUrl = null;
+  state.priceAutoResult = null;
+  if ($('price-auto-comps')?.contains?.(pricePreview.row) || $('price-auto-wider-wrap')?.contains?.(pricePreview.row)) closePriceItemPreview();
   const card = $('price-auto-card');
   if (card) card.className = 'price-auto-card hidden';
-  for (const id of ['price-auto-bands', 'price-auto-mode', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-open-btn', 'price-auto-comps-wrap']) {
+  for (const id of ['price-auto-bands', 'price-auto-mode', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-open-btn', 'price-auto-comps-wrap', 'price-auto-wider-btn', 'price-auto-anoint-btn', 'price-auto-anoint-note', 'price-auto-wider-wrap', 'price-auto-salelog-bar']) {
     $(id)?.classList.add('hidden');
   }
-  for (const id of ['price-auto-disclosure', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode']) {
+  for (const id of ['price-auto-disclosure', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode', 'price-auto-anoint-note', 'price-auto-wider-wrap', 'price-auto-salelog-bar']) {
     const node = $(id);
     if (node) node.textContent = '';
   }
 }
 
-function showAutoPriceStatus(level, text) {
+function showAutoPriceStatus(level, text, label) {
+  setPriceManualOpen();
   const card = $('price-auto-card');
   const confidence = $('price-auto-confidence');
   if (card) card.className = `price-auto-card ${level || ''}`.trim();
   if (confidence) {
     confidence.className = `price-auto-confidence ${level || ''}`.trim();
-    confidence.textContent = ({ green: 'High Confidence', amber: 'Moderate Confidence', red: 'Low Confidence' })[level] || 'Checking';
+    confidence.textContent = label || ({ green: 'Good match', amber: 'Rough price', red: 'Few comparables' })[level] || 'Checking';
   }
   if ($('price-auto-status')) $('price-auto-status').textContent = text;
 }
@@ -5691,15 +5713,456 @@ function appendPriceAutoText(parent, tag, text, className = '') {
   return node;
 }
 
+
+const PRICE_PREVIEW_MODS = [
+  ['enchantMods','enchant'], ['implicitMods','implicit'], ['runeMods','rune'], ['bondedMods','bonded'],
+  ['fracturedMods','fractured'], ['explicitMods','explicit'], ['desecratedMods','desecrated'],
+  ['craftedMods','crafted'], ['sanctifiedMods','sanctified'],
+];
+const pricePreview = { show: null, hide: null, row: null, pinned: false, restoringFocus: false, index: 0 };
+const pricePreviewRows = value => Array.isArray(value) ? value.slice(0,40) : [];
+const priceLineText = line => typeof line === 'string' ? line : typeof line?.text === 'string' ? line.text : '';
+const finitePrice = value => typeof value === 'number' && Number.isFinite(value);
+const priceRarity = item => ['rare','unique','magic','normal'].includes(item.rarity) ? item.rarity : 'normal';
+
+function listingPriceText(row) {
+  return row.priceDisplay || (finitePrice(row.amount) ? row.amount + ' ' + (row.currency || '') : 'Unpriced');
+}
+
+function listingGoldFee(row) {
+  if (!row.isInstantBuyout) return '';
+  const value = row.goldFee ?? row.fee;
+  return finitePrice(value) && value > 0 ? value.toLocaleString() + ' Gold fee' : '';
+}
+
+function closePriceItemPreview(restoreFocus = false) {
+  clearTimeout(pricePreview.show);
+  clearTimeout(pricePreview.hide);
+  const old = pricePreview.row;
+  const card = $('price-item-preview');
+  const focusWasInCard = card?.contains?.(document.activeElement);
+  old?.classList.remove('preview-active');
+  old?.querySelector?.('.preview-pin-btn')?.setAttribute('aria-pressed', 'false');
+  if (card) { card.className = 'poe-item-preview hidden'; card.textContent = ''; }
+  pricePreview.row = null;
+  pricePreview.pinned = false;
+  if (restoreFocus && focusWasInCard && old?.isConnected) {
+    pricePreview.restoringFocus = true;
+    try { old.focus({ preventScroll: true }); } finally { pricePreview.restoringFocus = false; }
+  }
+}
+
+function closePriceItemPreviewIfPinned() {
+  const card = $('price-item-preview');
+  if (!pricePreview.pinned || !card || card.classList.contains('hidden')) return false;
+  closePriceItemPreview(true);
+  return true;
+}
+
+function positionPriceItemPreview() {
+  const card = $('price-item-preview');
+  const row = pricePreview.row;
+  if (!row || !card || card.classList.contains('hidden')) return;
+  const edge = 8;
+  const viewport = {left:0,top:0,right:window.innerWidth,bottom:window.innerHeight};
+  const box = $('tab-price')?.getBoundingClientRect?.() || viewport;
+  const left = Math.max(viewport.left, box.left) + edge;
+  const top = Math.max(viewport.top, box.top) + edge;
+  const right = Math.min(viewport.right, box.right) - edge;
+  const bottom = Math.min(viewport.bottom, box.bottom) - edge;
+  if (right <= left || bottom <= top) return;
+  card.style.maxWidth = (right-left) + 'px';
+  card.style.maxHeight = Math.min(bottom-top, window.innerHeight * .75) + 'px';
+  const anchor = row.getBoundingClientRect();
+  const rect = card.getBoundingClientRect();
+  const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+  const x = anchor.right + edge + rect.width <= right ? anchor.right + edge :
+    anchor.left - edge - rect.width >= left ? anchor.left - edge - rect.width : anchor.left;
+  const y = anchor.bottom + edge + rect.height <= bottom ? anchor.bottom + edge :
+    anchor.top - edge - rect.height >= top ? anchor.top - edge - rect.height : anchor.top;
+  card.style.left = clamp(x,left,right-rect.width) + 'px';
+  card.style.top = clamp(y,top,bottom-rect.height) + 'px';
+}
+
+function pricePreviewItemText(item) {
+  const rarity = priceRarity(item);
+  const sections = [];
+  if (item.itemClass) sections.push(['Item Class: ' + item.itemClass]);
+  const heading = ['Rarity: ' + rarity[0].toUpperCase() + rarity.slice(1),
+    ...new Set([item.name,item.baseType || item.typeLine].filter(Boolean))];
+  if (sections.length) sections[0].push(...heading);
+  else sections.push(heading);
+  sections.push(pricePreviewRows(item.properties).map(priceLineText));
+  sections.push(pricePreviewRows(item.requirements).map(priceLineText));
+  if (item.sockets?.total > 0) sections.push(['Sockets: ' + Array.from({length: Math.min(12,item.sockets.total)},()=> 'S').join(' ')]);
+  if (finitePrice(item.ilvl)) sections.push(['Item Level: ' + item.ilvl]);
+  for (const [field] of PRICE_PREVIEW_MODS) sections.push(pricePreviewRows(item[field]).map(priceLineText));
+  sections.push([item.identified === false && 'Unidentified', item.twiceCorrupted ? 'Twice Corrupted' : item.corrupted && 'Corrupted',
+    item.mirrored && 'Mirrored', item.sanctified && 'Sanctified', item.cultivated && 'Cultivated']);
+  return sections.map(lines=>lines.filter(Boolean).join('\n')).filter(Boolean).join('\n--------\n');
+}
+
+
+function renderPricePreview(row, listing, rawUrl, pinned, focusCard = false) {
+  const card = $('price-item-preview');
+  const item = listing?.previewItem;
+  if (!card || !item || typeof item !== 'object') return;
+  closePriceItemPreview();
+  const url = safeOfficialPriceTradeUrl(rawUrl);
+  pricePreview.row = row;
+  pricePreview.pinned = pinned;
+  card.classList.add('rarity-' + priceRarity(item));
+  card.classList.toggle('pinned', pinned);
+  card.classList.toggle('is-foil', item.isFoil === true);
+  row.classList.toggle('preview-active', pinned);
+  row.querySelector('.preview-pin-btn')?.setAttribute('aria-pressed', String(pinned));
+  let close;
+  if (pinned) {
+    const tools = appendPriceAutoText(card,'div','','poe-preview-pinbar');
+    appendPriceAutoText(tools,'small','Pinned \u00b7 Click row or press Esc to close','muted');
+    const copy = appendPriceAutoText(tools,'button','Copy Item Text','btn btn-secondary btn-sm');
+    copy.type = 'button';
+    copy.onclick = async () => { if (await copyText(pricePreviewItemText(item))) showToast('Item Text Copied'); };
+    if (url) {
+      const open = appendPriceAutoText(tools,'button','Open Trade \u2197','btn btn-secondary btn-sm');
+      open.type = 'button';
+      open.onclick = () => openOfficialPriceTradeUrl(url);
+    }
+    close = appendPriceAutoText(tools,'button','\u00d7','btn btn-secondary btn-sm');
+    close.type = 'button';
+    close.setAttribute('aria-label','Close item preview');
+    close.onclick = () => closePriceItemPreview(true);
+  }
+  const heading = appendPriceAutoText(card,'div','','poe-preview-heading');
+  const base = item.baseType || item.typeLine || '';
+  appendPriceAutoText(heading,'strong',item.name || base || 'Listed item','poe-preview-title');
+  if (item.name && base && base !== item.name) appendPriceAutoText(heading,'div',base);
+  const pills = appendPriceAutoText(heading,'div','','poe-preview-pills');
+  if (finitePrice(item.ilvl)) appendPriceAutoText(pills,'span','ilvl ' + item.ilvl,'pill');
+  if (finitePrice(item.sockets?.total) && item.sockets.total > 0) {
+    const count = finitePrice(item.sockets.filled) ? item.sockets.filled + '/' + item.sockets.total : item.sockets.total;
+    appendPriceAutoText(pills,'span','Sockets: ' + count,'pill');
+  }
+  const alignment = item.alignment;
+  if (finitePrice(alignment?.matchedCount) && finitePrice(alignment?.totalCriteria) && alignment.totalCriteria > 0) {
+    const matches = alignment.matchedCount >= alignment.totalCriteria;
+    const missing = pricePreviewRows(alignment.missingLabels).filter(label=>typeof label==='string').join(', ');
+    appendPriceAutoText(heading,'span',(matches ? '\u2713 ' : '\u26a0 ') + 'Matches ' +
+      alignment.matchedCount + '/' + alignment.totalCriteria + ' searched stats' +
+      (!matches && missing ? ' \u00b7 Missing: ' + missing : ''),'poe-preview-alignment' + (matches ? '' : ' is-partial'));
+  }
+  const divider = () => appendPriceAutoText(card,'hr','','poe-preview-divider');
+  const renderLine = (line, mode) => {
+    if (!priceLineText(line) && !(mode === 'prop' && line?.name)) return;
+    const el = appendPriceAutoText(card,'div','','mod-line mod-' + mode);
+    if (mode === 'prop' && line?.name && line?.value && line.augmented === true) {
+      el.textContent = line.name + ': ';
+      appendPriceAutoText(el,'span',line.value,'augmented');
+    } else el.textContent = priceLineText(line);
+    if (line?.matchState === 'matched' || line?.matchState === 'partial') {
+      const exact = line.matchState === 'matched';
+      el.classList.add(exact ? 'match-exact' : 'match-partial');
+      appendPriceAutoText(el,'span',(exact ? '\u2713 ' : '~ ') + (line.matchLabel || (exact ? 'Matches' : 'Below target')),'poe-preview-match-label');
+    }
+  };
+  for (const [field,mode] of [['properties','prop'],['requirements','prop'],['grantedSkills','enchant'],...PRICE_PREVIEW_MODS]) {
+    const lines = pricePreviewRows(item[field]);
+    if (!lines.some(line=>priceLineText(line))) continue;
+    divider();
+    for (const line of lines) renderLine(line,mode);
+  }
+  const statuses = [[item.twiceCorrupted || item.corrupted, item.twiceCorrupted ? 'Twice Corrupted' : 'Corrupted','corrupted'],
+    [item.mirrored,'Mirrored','mirrored'],[item.sanctified,'Sanctified','sanctified'],
+    [item.cultivated,'Cultivated','cultivated'],[item.identified === false,'Unidentified','unidentified']];
+  if (statuses.some(([on])=>on)) {
+    divider();
+    const bar = appendPriceAutoText(card,'div','','poe-preview-status');
+    for (const [on,text,kind] of statuses) if (on) appendPriceAutoText(bar,'span',text,'state-' + kind);
+  }
+  divider();
+  const footer = appendPriceAutoText(card,'div','','poe-preview-footer');
+  for (const text of [listingPriceText(listing),listing.seller || listing.account,listing.age || listing.ageLabel,
+    listing.isInstantBuyout ? 'Instant Buyout' : 'Whisper listing',listingGoldFee(listing)]) {
+    if (text) appendPriceAutoText(footer,'span',text);
+  }
+  card.classList.remove('hidden');
+  positionPriceItemPreview();
+  if (pinned && focusCard) close?.focus();
+}
+
+function schedulePricePreviewHide(row) {
+  if (pricePreview.pinned || pricePreview.row !== row) return;
+  clearTimeout(pricePreview.hide);
+  pricePreview.hide = setTimeout(() => {
+    if (!pricePreview.pinned && pricePreview.row === row) closePriceItemPreview();
+  },150);
+}
+
+function attachPriceItemPreview(row, listing, url, actions = row) {
+  if (!listing?.previewItem || !$('price-item-preview')) return;
+  row.tabIndex = 0;
+  row.dataset.previewIdx = String(++pricePreview.index);
+  row.classList.add('has-preview');
+  const open = appendPriceAutoText(actions,'button','\u{1f441}','btn btn-secondary btn-sm preview-pin-btn');
+  open.type = 'button';
+  open.title = 'Pin item preview';
+  open.setAttribute('aria-label','Pin item preview');
+  open.setAttribute('aria-controls','price-item-preview');
+  open.setAttribute('aria-pressed','false');
+  const schedule = () => {
+    if (pricePreview.pinned || pricePreview.restoringFocus) return;
+    clearTimeout(pricePreview.hide);
+    clearTimeout(pricePreview.show);
+    if (pricePreview.row === row) return;
+    pricePreview.show = setTimeout(() => {
+      if (!pricePreview.pinned && row.isConnected) renderPricePreview(row,listing,url,false);
+    },120);
+  };
+  const leave = () => {
+    clearTimeout(pricePreview.show);
+    schedulePricePreviewHide(row);
+  };
+  const toggle = focus => {
+    if (pricePreview.pinned && pricePreview.row === row) closePriceItemPreview(true);
+    else renderPricePreview(row,listing,url,true,focus);
+  };
+  row.addEventListener('mouseenter',schedule);
+  row.addEventListener('focusin',schedule);
+  row.addEventListener('mouseleave',leave);
+  row.addEventListener('focusout',e=>{ if (!e.relatedTarget?.nodeType || !row.contains(e.relatedTarget)) leave(); });
+  row.addEventListener('click',e=>{
+    const action = e.target?.closest?.('button, a, .listing-seller-link');
+    if (!action || action === open) toggle(e.detail === 0);
+  });
+  row.addEventListener('keydown',e=>{
+    if (e.target === row && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      toggle(true);
+    }
+  });
+}
+
+
+const TRADE_BROWSER_ONLY_NOTE = 'Trade browser-only mode is on. Click Open on Trade \u2197 to view listings in your browser.';
+
+function updatePriceBrowserModeControls() {
+  const search = $('price-search-btn');
+  if (search) search.textContent = state.hubSettings?.tradeBrowserOnlyMode === true ? 'Prepare Trade link' : 'Search PoE2 Trade';
+}
+
+function syncAutoPriceCriteria(autoPrice) {
+  if (state.priceManualTouched || !Array.isArray(autoPrice?.searchedStatIds)) return;
+  const selected = new Set(autoPrice.searchedStatIds);
+  const floors = autoPrice.searchedFloors || {};
+  const form = $('price-mods-list');
+  for (const check of form?.querySelectorAll('input[type="checkbox"][data-mod-idx]') || []) {
+    const idx = Number(check.dataset.modIdx);
+    const id = state.parsedItem?.mods?.[idx]?.tradeStatId;
+    if (!id || check.disabled) continue;
+    check.checked = selected.has(id);
+    const floor = check.checked && Object.hasOwn(floors,id) ? floors[id] : null;
+    const row = check.closest('.mod-row');
+    const min = row?.querySelector('.mod-min');
+    const max = row?.querySelector('.mod-max');
+    if (min) min.value = finitePrice(floor) ? floor : finitePrice(floor?.min) ? floor.min : '';
+    if (max) max.value = finitePrice(floor?.max) ? floor.max : '';
+  }
+}
+
+function renderPriceComparableRows(parent, comps) {
+  for (const comp of comps) {
+    if (!comp || typeof comp !== 'object') continue;
+    const row = appendPriceAutoText(parent,'div','','price-auto-comp-row');
+    appendPriceAutoText(row,'strong',listingPriceText(comp),'price-auto-comp-price');
+    appendPriceAutoText(row,'span',comp.isInstantBuyout ? 'Instant Buyout' : 'Whisper',
+      'price-auto-mode ' + (comp.isInstantBuyout ? 'buyout' : 'whisper'));
+    if (comp.account) appendPriceAutoText(row,'span',comp.account);
+    if (comp.ageLabel) appendPriceAutoText(row,'span',comp.ageLabel,'muted');
+    if (comp.fracturedMatch) appendPriceAutoText(row,'span','Fracture matched','pill');
+    const gold = listingGoldFee(comp);
+    if (gold) appendPriceAutoText(row,'span',gold,'muted');
+    const url = safeOfficialPriceTradeUrl(comp.tradeUrl);
+    if (url) {
+      const button = appendPriceAutoText(row,'button','Open Trade \u2197','btn btn-secondary btn-sm');
+      button.type = 'button';
+      button.onclick = () => openOfficialPriceTradeUrl(url);
+    }
+    attachPriceItemPreview(row,comp,url);
+    if (Array.isArray(comp.deltas) && comp.deltas.length) appendPriceAutoText(row,'div',comp.deltas.join(' \u00b7 '),'price-auto-comp-deltas');
+  }
+}
+
+function updatePriceProbeButtons(price = state.priceAutoResult) {
+  const wider = $('price-auto-wider-btn');
+  const anoint = $('price-auto-anoint-btn');
+  const browserOnly = state.hubSettings?.tradeBrowserOnlyMode === true || price?.browserOnly === true;
+  const enabled = Boolean(price && state.priceRawText && state.parsedItem && !browserOnly);
+  if (wider) {
+    wider.classList.toggle('hidden', !enabled || price.widerExhausted === true || price.widerDiscarded === true);
+    wider.disabled = Boolean(state.priceAutoAction) || !enabled;
+  }
+  if (anoint) {
+    anoint.classList.toggle('hidden', !enabled || price.anointInfo?.canCheckAnoint !== true || price.anointApplied === true);
+    anoint.disabled = Boolean(state.priceAutoAction) || !enabled;
+  }
+}
+
+function renderPriceProbeControls(price) {
+  updatePriceProbeButtons(price);
+  const anoint = $('price-auto-anoint-note');
+  if (anoint && (price.anointStatus || price.anointInfo?.note)) {
+    anoint.textContent = price.anointStatus || price.anointInfo.note;
+    anoint.classList.remove('hidden');
+  }
+  const wider = $('price-auto-wider-wrap');
+  const comparison = price.widerComparison;
+  if (!wider || !(comparison || price.widerDescription || price.stepDescription || price.widerReason)) return;
+  wider.classList.remove('hidden');
+  const description = price.widerReason || price.widerDescription || price.stepDescription;
+  if (description) appendPriceAutoText(wider,'div',description);
+  if (!comparison) return;
+  const band = comparison.band || {};
+  appendPriceAutoText(wider,'strong','Wider comparison (original estimate unchanged)');
+  const values = [['Price to beat',band.displayFast],['Likely price',band.displayFair],['Ask and wait',band.displayPatient]]
+    .filter(([,value])=>value).map(([label,value])=>label + ': ' + value);
+  if (values.length) appendPriceAutoText(wider,'div',values.join(' \u00b7 '));
+  if (comparison.confidence?.reason) appendPriceAutoText(wider,'div',comparison.confidence.reason,'muted');
+  renderPriceComparableRows(wider,pricePreviewRows(comparison.comparables).slice(0,10));
+}
+
+async function runPriceProbe(kind) {
+  const price = state.priceAutoResult;
+  const item = state.parsedItem;
+  const rawText = state.priceRawText;
+  if (!price || !item || !rawText || !state.priceRequests || state.priceAutoAction ||
+      price.browserOnly || state.hubSettings?.tradeBrowserOnlyMode) return;
+  if (kind === 'wider' && (price.widerExhausted || price.widerDiscarded)) return;
+  if (kind === 'anoint' && (price.anointInfo?.canCheckAnoint !== true || price.anointApplied)) return;
+  if (kind !== 'wider' && kind !== 'anoint') return;
+  const action = {};
+  const parseSeq = state.priceParseSeq;
+  const league = getPriceLeague();
+  const current = () => state.priceAutoAction === action && state.priceParseSeq === parseSeq && state.parsedItem === item && getPriceLeague() === league;
+  const status = $(kind === 'anoint' ? 'price-auto-anoint-note' : 'price-auto-wider-wrap');
+  state.priceAutoAction = action;
+  updatePriceProbeButtons();
+  try {
+    const res = await localFetch('/api/trade/auto-price/' + kind, {
+      method:'POST', signal:state.priceRequests.signal,
+      body:JSON.stringify({ item,rawText,league,...(kind==='anoint' ? {notable:price.anointInfo?.notable} : {}) }),
+    });
+    if (!current()) return;
+    if (kind === 'wider' && res?.ok && res.autoPrice) renderAutoPriceResult(res.autoPrice,res.rateLimit,league);
+    else if (kind === 'anoint' && res?.ok && res.anointCheck) {
+      const check = res.anointCheck;
+      const anointStatus = check.applied === true ? 'Compared with ' + (check.notable || 'this anoint') : (check.reason || 'Not enough comparable anointed items.');
+      renderAutoPriceResult(check.applied === true ? {...check,anointApplied:true,anointStatus} : {...price,anointStatus},res.rateLimit,league);
+    } else throw new Error('No comparison was returned.');
+  } catch (err) {
+    if (current() && status) {
+      appendPriceAutoText(status,'div',[err.message,autoPriceCooldownText(err?.rateLimit)].filter(Boolean).join(' '));
+      status.classList.remove('hidden');
+    }
+  } finally {
+    if (current()) {
+      state.priceAutoAction = null;
+      updatePriceProbeButtons();
+    }
+  }
+}
+
+
+function renderPriceSaleLog(price, league) {
+  const bar = $('price-auto-salelog-bar');
+  const item = state.parsedItem;
+  const likely = price?.band?.fairMarketEx;
+  if (!bar || !item || !state.priceRawText || !finitePrice(likely) || likely <= 0 || price.browserOnly) return;
+  const key = JSON.stringify([league,state.priceRawText]);
+  let entry = state.priceSaleEntries.get(key);
+  if (entry?.expiresAt && Date.parse(entry.expiresAt) <= Date.now()) {
+    state.priceSaleEntries.delete(key);
+    entry = null;
+  }
+  if (typeof entry?.id !== 'string' || !/^sl_[a-z0-9]{8,32}$/i.test(entry.id)) entry = null;
+  const current = () => state.parsedItem === item && getPriceLeague() === league && state.priceAutoResult === price;
+  bar.textContent = '';
+  bar.classList.remove('hidden');
+  const actions = appendPriceAutoText(bar,'div','','form-actions');
+  const summary = state.priceSaleSummary;
+  appendPriceAutoText(bar,'small',finitePrice(summary?.totalGreen) && summary.totalGreen>=50 && finitePrice(summary.aboutRight)
+    ? 'Green was about right ' + summary.aboutRight + ' of ' + summary.totalGreen + ' times'
+    : 'Not yet tested against sales','muted');
+  let busy = false;
+  const button = (text, action) => {
+    const btn = appendPriceAutoText(actions,'button',text,'btn btn-secondary btn-sm');
+    btn.type = 'button';
+    btn.onclick = action;
+    return btn;
+  };
+  const send = async (btn,path,method,body) => {
+    if (busy || !current()) return;
+    busy = true;
+    const buttons = [...actions.querySelectorAll('button')];
+    for (const control of buttons) control.disabled = true;
+    btn.disabled = true;
+    try {
+      const res = await localFetch(path,{method,body:JSON.stringify(body)});
+      if (res?.ok !== true || !/^sl_[a-z0-9]{8,32}$/i.test(res.entry?.id || '')) throw new Error('No saved result was returned.');
+      state.priceSaleEntries.set(key,res.entry);
+      if (state.priceSaleEntries.size>50) state.priceSaleEntries.delete(state.priceSaleEntries.keys().next().value);
+      state.priceSaleSummary = res.summary || state.priceSaleSummary;
+      if (current()) renderPriceSaleLog(price,league);
+    } catch (err) {
+      if (current()) showToast('Sale note was not saved',err.message);
+    } finally {
+      busy = false;
+      for (const control of buttons) control.disabled = false;
+      btn.disabled = false;
+    }
+  };
+  if (entry) {
+    appendPriceAutoText(actions,'span',entry.status==='sold' ? 'Sold' : entry.status==='unsold' ? 'Still unsold' : 'Listed locally','muted');
+    if (entry.status!=='sold') for (const [label,status] of [['Sold','sold'],['Still unsold','unsold']]) {
+      button(label,e=>send(e.currentTarget,'/api/price/sale-log/' + entry.id,'PATCH',{status}));
+    }
+    return;
+  }
+  const label = appendPriceAutoText(actions,'label','Asking price (Ex) ');
+  const asking = appendPriceAutoText(label,'input','');
+  asking.type = 'number';
+  asking.min = '0';
+  asking.step = 'any';
+  asking.value = String(likely);
+  button('I listed this',e=>{
+    const listed = Number(asking.value);
+    if (!Number.isFinite(listed) || listed<=0) { showToast('Enter a positive asking price'); return; }
+    return send(e.currentTarget,'/api/price/sale-log','POST',{
+      itemClass:item.itemClass,baseType:item.baseType,rarity:item.rarity,likelyPriceEx:likely,listedPriceEx:listed,
+      confidenceLevel:['green','amber','red'].find(level=>$('price-auto-card')?.classList.contains(level)) || 'amber',currency:'exalted',
+    });
+  });
+  appendPriceAutoText(actions,'small','Optional local note. Does not list or sell the item.','muted');
+}
+
 function renderAutoPriceResult(autoPrice, rateLimit, league) {
   clearAutoPriceCard();
+  if (!autoPrice) return;
+  state.priceAutoResult = autoPrice;
+  state.priceAutoTradeUrl = safeOfficialPriceTradeUrl(autoPrice.queryMeta?.tradeUrl || autoPrice.tradeUrl);
+  $('price-auto-open-btn')?.classList.toggle('hidden', !state.priceAutoTradeUrl);
+  setPriceManualOpen();
+  if (autoPrice.browserOnly === true) {
+    showAutoPriceStatus('red', TRADE_BROWSER_ONLY_NOTE, 'No price');
+    return;
+  }
+  syncAutoPriceCriteria(autoPrice);
   const confidence = autoPrice?.confidence || {};
   const meta = autoPrice?.queryMeta || {};
   const band = autoPrice?.band || {};
   const reportedLevel = ['green', 'amber', 'red'].includes(confidence.level) ? confidence.level : 'red';
   const broadened = meta.usedRelaxedFallback === true || meta.usedCoreFallback === true || meta.usedOnlineFallback === true || Boolean(meta.rateLimitNote);
   const available = ['fastSellEx', 'fastSellDiv', 'fairMarketEx', 'fairMarketDiv', 'patientAskEx', 'patientAskDiv']
-    .some(key => typeof band[key] === 'number' && Number.isFinite(band[key]) && band[key] >= 0);
+    .some(key => typeof band[key] === 'number' && Number.isFinite(band[key]) && band[key] >= 0) && autoPrice.available !== false;
   const level = !available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback ? 'red' : reportedLevel === 'green' && broadened ? 'amber' : reportedLevel;
   const sample = Number(confidence.sampleSize);
   const effective = Number(confidence.effectiveSampleSize);
@@ -5714,7 +6177,7 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   if (meta.rateLimitNote) parts.push(meta.rateLimitNote);
   const cooldown = autoPriceCooldownText(rateLimit);
   if (cooldown) parts.push(cooldown);
-  showAutoPriceStatus(level, parts.filter(Boolean).join(' · '));
+  showAutoPriceStatus(level, parts.filter(Boolean).join(' · '), !available ? 'No price' : level === reportedLevel ? confidence.label : '');
   const disclosure = $('price-auto-disclosure');
   if (!available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
     const warning = !available ? (meta.totalFound > 0
@@ -5727,15 +6190,35 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
     appendPriceAutoText(disclosure, 'strong', meta.statCatalogUnavailable
       ? 'Trade could not load modifier details. ' + warning : warning, 'price-match-warning');
   }
-  for (const [label, rows] of [['Checked in this price', autoPrice.includedCriteria],
-    ['Not included in this price', autoPrice.excludedModifiers]]) {
-    if (!rows?.length) continue;
-    appendPriceAutoText(disclosure, 'strong', label);
-    appendPriceAutoText(disclosure, 'div', rows.join(' · '));
+  if (disclosure) {
+    for (const [label, rows] of [['Must have', autoPrice.mustHave], ['One may be missing', autoPrice.oneMayBeMissing],
+      ['Compared with', autoPrice.includedCriteria], ['Not priced', [...new Set([
+        ...pricePreviewRows(autoPrice.notPriced || autoPrice.excludedModifiers), ...pricePreviewRows(autoPrice.notIncludedInPrice),
+      ])]]]) {
+      const detail = pricePreviewRows(rows).filter(value=>typeof value==='string');
+      if (detail.length) appendPriceAutoText(disclosure, 'div', label + ': ' + detail.join(' \u00b7 '));
+    }
+    const evidence = autoPrice.evidence || {};
+    const facts = [['totalFound','matches'],['opened','opened'],['good','good'],['sellers','sellers']].flatMap(([key,label])=>
+      finitePrice(evidence[key]) ? [evidence[key] + ' ' + label] : []);
+    if (finitePrice(evidence.checkedAtMs) && evidence.checkedAtMs > 0) {
+      facts.push('read ' + Math.max(0,Math.floor((Date.now()-evidence.checkedAtMs)/60_000)) + ' min ago');
+    }
+    if (facts.length) appendPriceAutoText(disclosure,'div','Evidence: ' + facts.join(', '));
+    const finish = autoPrice.finishNote;
+    if (finish) appendPriceAutoText(disclosure,'div',/^finish it\b/i.test(finish) ? finish : 'Finish it: ' + finish);
+    if (autoPrice.craftingSuggestion) appendPriceAutoText(disclosure,'div',autoPrice.craftingSuggestion);
+    const bounds = autoPrice.bounds;
+    for (const [label,value] of [['At least',bounds?.atLeastDisplay],['At most',bounds?.atMostDisplay]]) {
+      if (value) appendPriceAutoText(disclosure,'div',label + ' ' + value);
+    }
+    if (bounds?.note) appendPriceAutoText(disclosure,'small',bounds.note,'muted');
+    const whispers = evidence.whisperOffers;
+    if (finitePrice(whispers) && whispers>0) appendPriceAutoText(disclosure,'div',whispers + ' whisper offers' +
+      (finitePrice(evidence.whisperSellers) ? ' from ' + evidence.whisperSellers + ' sellers' : '') + ', not counted.');
   }
-  if (autoPrice.excludedModifiers?.length) appendPriceAutoText(disclosure, 'small', 'Review these in Manual Mod Check below.');
-  const confidenceEl = $('price-auto-confidence');
-  if (confidenceEl && confidence.label && level === reportedLevel) confidenceEl.textContent = confidence.label;
+  renderPriceProbeControls(autoPrice);
+  renderPriceSaleLog(autoPrice, league);
 
   const mode = $('price-auto-mode');
   if (mode) {
@@ -5781,40 +6264,24 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   }
 
   const listings = $('price-auto-comps');
-  const comps = Array.isArray(autoPrice?.comparables) ? autoPrice.comparables.slice(0, 5) : [];
+  const comps = pricePreviewRows(autoPrice.comparables).slice(0,10);
   if (listings && comps.length) {
-    for (const comparable of comps) {
-      if (!comparable || typeof comparable !== 'object') continue;
-      const row = appendPriceAutoText(listings, 'div', '', 'price-auto-comp-row');
-      appendPriceAutoText(row, 'strong', comparable.priceDisplay || 'Price unavailable', 'price-auto-comp-price');
-      appendPriceAutoText(row, 'span', comparable.isInstantBuyout ? 'Instant Buyout' : 'Whisper', `price-auto-mode ${comparable.isInstantBuyout ? 'buyout' : 'whisper'}`);
-      if (comparable.account) appendPriceAutoText(row, 'span', comparable.account);
-      if (comparable.ageLabel) appendPriceAutoText(row, 'span', comparable.ageLabel, 'muted');
-      if (comparable.fracturedMatch) appendPriceAutoText(row, 'span', 'Fracture matched', 'pill');
-      const url = safeOfficialPriceTradeUrl(comparable.tradeUrl);
-      if (url) {
-        const button = appendPriceAutoText(row, 'button', 'Open Trade ↗', 'btn btn-secondary btn-sm');
-        button.type = 'button';
-        button.addEventListener('click', () => openOfficialPriceTradeUrl(url));
-      }
-      if (Array.isArray(comparable.deltas) && comparable.deltas.length) appendPriceAutoText(row, 'div', comparable.deltas.join(' · '), 'price-auto-comp-deltas');
-    }
+    renderPriceComparableRows(listings, comps);
     $('price-auto-comps-wrap')?.classList.remove('hidden');
   }
-  state.priceAutoTradeUrl = safeOfficialPriceTradeUrl(meta.tradeUrl);
-  $('price-auto-open-btn')?.classList.toggle('hidden', !state.priceAutoTradeUrl);
-  if (level !== 'green') setPriceManualOpen(true);
-  else if (!state.priceManualTouched) setPriceManualOpen(false);
 }
+
 
 /**
  * Starts looking up another item or league. What still runs for the one before is stopped, in the hub too. `again`
  * repeats the lookup after a change of the league. An item on screen has none, refreshShownItem() asks about it.
  */
 function startPriceLookup(again = null) {
+  closePriceItemPreview();
   state.priceRequests?.abort();
   state.priceRequests = new AbortController();
   state.priceAutoSeq += 1;
+  state.priceAutoAction = null;
   state.priceSearchSeq += 1;
   state.priceLookupAgain = again;
   return ++state.priceParseSeq;
@@ -5825,6 +6292,7 @@ function getPriceLeague() {
 }
 
 function clearTradeResults() {
+  if ($('price-listings')?.contains?.(pricePreview.row)) closePriceItemPreview();
   state.lastTradeUrl = null;
   for (const id of ['price-results-wrap', 'price-open-web-btn', 'price-trade-browser-hint']) $(id).classList.add('hidden');
 }
@@ -5850,8 +6318,10 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
     if (!isCurrent()) return;
     clearAutoPriceCard();
     const cooldown = autoPriceCooldownText(err?.rateLimit);
+    state.priceAutoTradeUrl = safeOfficialPriceTradeUrl(err?.tradeUrl);
+    $('price-auto-open-btn')?.classList.toggle('hidden', !state.priceAutoTradeUrl);
     showAutoPriceStatus('red', [err?.message || 'Automatic price estimate unavailable.', cooldown, 'Manual Trade filters remain available.'].filter(Boolean).join(' · '));
-    setPriceManualOpen(true);
+    setPriceManualOpen();
   }
 }
 
@@ -5874,10 +6344,11 @@ async function readPriceItem(rawText) {
   const seq = startPriceLookup(() => readPriceItem(rawText));
   state.priceAutoEligible = false;
   state.priceManualTouched = false;
+  state.priceRawText = typeof rawText === 'string' ? rawText : '';
   state.parsedItem = null;
   clearAutoPriceCard();
   clearTradeResults();
-  setPriceManualOpen(true);
+  setPriceManualOpen();
   $('price-content').classList.add('hidden');
   $('price-ritual-result')?.classList.add('hidden');
   $('price-search-btn').disabled = false;
@@ -5907,7 +6378,9 @@ async function readPriceItem(rawText) {
     if (data.tradeDataPending || isNinjaUnavailable(data)) refreshShownItem();
     else recheckWaystone();
     state.priceAutoEligible = data.autoPriceEligible === true;
-    if (state.priceAutoEligible) await runAutomaticRarePrice(rawText, data.item, league, seq);
+    if (state.hubSettings?.tradeBrowserOnlyMode === true) {
+      showAutoPriceStatus('red','Browser-only mode is on. Select Prepare Trade link to open this search on the official site.','No price');
+    } else if (state.priceAutoEligible) await runAutomaticRarePrice(rawText, data.item, league, seq);
   } catch (err) {
     if (seq !== state.priceParseSeq) return;
     state.priceLookupAgain = null;
@@ -5944,6 +6417,7 @@ async function refreshShownItem() {
       Object.assign(item, { tradeDataPending: undefined }, data.item);
       renderItemHeader(item);
       renderItemMods(item, data.craftEval);
+      syncAutoPriceCriteria(state.priceAutoResult);
     }
     showItemModsNote(state.tradeDataMissing ? 'PoE 2 Trade did not send its list of modifiers, so none can be ticked. Check the item again in a moment.' : '');
   }
@@ -5974,7 +6448,7 @@ function onPriceLeagueChanged() {
   renderNinjaPrice(null);
   $('price-search-status').textContent = '';
   $('price-search-btn').disabled = false;
-  setPriceManualOpen(true);
+  setPriceManualOpen();
   if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getHotkeyDisplay('priceCheck')} or check the pasted item again for a new automatic estimate.`);
   refreshShownItem();
 }
@@ -6004,7 +6478,7 @@ function followSettingsLeague() {
 }
 
 async function ensureLeaguesDropdown() {
-  if (state.priceLeaguesLoaded) return;
+  if (state.priceLeaguesLoaded || state.hubSettings?.tradeBrowserOnlyMode === true) return;
   try {
     const { leagues = [] } = await localFetch('/api/trade/leagues');
     for (const l of leagues) leagueOption($('price-league-select'), l.id, l.text);
@@ -6107,15 +6581,32 @@ function renderNinjaPrice(match, note = '') {
           match.divineExaltedRate
         )}</div>`
       : '';
+  const title = match.uniqueTraits?.isChoiceUnique ? 'Cheapest version' :
+    match.source === 'Configured price feed' ? 'Configured price feed' : 'Exchange price';
+  const lowerBound = match.category === 'PrecursorTablets' || /^Precursor Tablets$/i.test(match.categoryLabel || '');
   banner.innerHTML = `
     <div>
-      <div style="font-size:12.5px;"><strong>💰 ${match.source === 'Configured price feed' ? 'Configured price feed' : 'Exchange price'} (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
+      <div style="font-size:12.5px;"><strong>💰 ${title} (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${lowerBound ? 'at least ' : ''}${unitHtml} ${trendHtml}</div>
       ${stackHtml}
     </div>
     <div class="form-actions">
       <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">View price source ↗</button>
     </div>
   `;
+  const traits = match.uniqueTraits || {};
+  const count = [traits.listingCount,match.listingCount,match.volume].find(value=>finitePrice(value) && value>=0);
+  if (count !== undefined) appendPriceAutoText(banner,'div',count + ' listing' + (count===1 ? '' : 's') +
+    (count<20 ? ' \u00b7 thin sample \u2014 rough guess' : ''),'small muted');
+  const parsed = state.parsedItem || {};
+  const ignored = new Set(pricePreviewRows(traits.ignoredTraits).filter(value=>typeof value==='string'));
+  if (match.uniqueTraits || /^unique$/i.test(parsed.rarity || '')) {
+    for (const [on,lbl] of [[match.twiceCorrupted || parsed.twiceCorrupted,'Twice Corrupted'],
+      [(match.corrupted || parsed.corrupted) && !(match.twiceCorrupted || parsed.twiceCorrupted),'Corrupted'],
+      [match.extraSocket || Number(parsed.runeSockets)>2,'Extra socket'],
+      [match.anointed || pricePreviewRows(parsed.mods).some(mod=>mod?.type==='enchant' && /^Allocates\s+\D/i.test(mod.text || '')),'Anointed'], [match.cultivated || parsed.cultivated,'Cultivated'],
+      [match.isFoil || parsed.isFoil,'Foil'], [match.unidentified || parsed.unidentified,'Unidentified (gamble)']]) if (on) ignored.add(lbl);
+  }
+  if (ignored.size) appendPriceAutoText(banner,'div','Not priced separately: ' + [...ignored].join(' \u00b7 '),'small muted');
   const sourceButton = $('price-ninja-chart-btn');
   if (match.ninjaUrl) sourceButton.onclick = () => openExternalLink(match.ninjaUrl);
   else if (match.league) sourceButton.onclick = () => openTradePage('https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(match.league));
@@ -6201,7 +6692,7 @@ function renderWaystoneVerdict(danger, filter) {
 async function runTradeSearch() {
   if (!state.parsedItem) return;
   state.priceManualTouched = true;
-  setPriceManualOpen(true);
+  setPriceManualOpen();
   const searchSeq = ++state.priceSearchSeq;
   const searchedItem = state.parsedItem;
   const searchedLeague = $('price-league-select').value || 'Conquerors of Wraeclast';
@@ -6231,7 +6722,7 @@ async function runTradeSearch() {
         item: searchedItem,
         selectedMods,
         options: {
-          onlineOnly: $('price-online-only').checked,
+          onlineMode: $('price-online-only').checked ? ($('price-include-whispers')?.checked ? 'available' : 'securable') : 'any',
           matchBaseType: $('price-match-base').checked,
           minIlvl: $('price-min-ilvl').value,
           minWaystoneTier: $('price-min-tier').value,
@@ -6244,6 +6735,10 @@ async function runTradeSearch() {
 
     state.lastTradeUrl = safeOfficialPriceTradeUrl(res.tradeUrl);
     $('price-open-web-btn').classList.toggle('hidden', !state.lastTradeUrl);
+    if (res.browserOnly === true) {
+      $('price-search-status').textContent = state.lastTradeUrl ? TRADE_BROWSER_ONLY_NOTE : 'Trade browser-only mode is on, but a safe link was not returned.';
+      return;
+    }
     if ($('price-trade-browser-hint') && api.getTradeBrowsers) {
       api.getTradeBrowsers().then((info) => {
         if (searchSeq !== state.priceSearchSeq || state.parsedItem !== searchedItem) return;
@@ -6258,7 +6753,13 @@ async function runTradeSearch() {
     $('price-search-status').textContent = `${res.total} total matches${res.baseTypeBroadened ? ' (broadened across variants)' : res.hasMixedVariants ? ' (mixed normal/foil variants)' : ''}`;
 
     const summaryEl = $('price-summary-bar');
-    if (res.baseTypeBroadened || res.hasMixedVariants || res.warning) {
+    const depth = res.priceSummary;
+    const depthPrices = [['Price to beat',depth?.fastSellEx],['Likely price',depth?.likelyPriceEx],['Ask and wait',depth?.patientAskEx]]
+      .filter(([,value])=>finitePrice(value) && value>=0).map(([label,value])=>label + ': ' + formatAutoPriceValue(value) + ' Ex');
+    if (depthPrices.length && !res.baseTypeBroadened && !res.hasMixedVariants) {
+      const count = finitePrice(depth.sampleSize) ? '(' + depth.sampleSize + ' compared, ' + (depth.totalFound ?? res.total) + ' matches)' : '';
+      summaryEl.textContent = [depthPrices.join(' \u00b7 '),count,res.warning].filter(Boolean).join(' ');
+    } else if (res.baseTypeBroadened || res.hasMixedVariants || res.warning) {
       const warnPrefix = `⚠ ${res.warning || 'Search results include multiple variants of this Unique.'}`;
       if (res.exactVariantSummary) {
         const exactLabel = res.exactCohortLabel || (
@@ -6279,70 +6780,46 @@ async function runTradeSearch() {
     }
 
     const listEl = $('price-listings');
-    listEl.innerHTML = '';
-    for (const l of res.listings || []) {
-      const row = document.createElement('div');
-      row.className = 'listing-row';
-      const hasWhisper = Boolean(!l.isInstantBuyout && l.whisper);
-      const targetListingUrl = safeOfficialPriceTradeUrl(l.sellerTradeUrl) || state.lastTradeUrl || '';
-      const purchasePill = l.isInstantBuyout
-        ? `<span class="purchase-badge buyout" title="Instant Hideout Buyout — teleport directly to seller's merchant">${l.goldFee ? `⚡ Hideout · ${Number(l.goldFee).toLocaleString()}g` : '⚡ Hideout'}</span>`
-        : hasWhisper
-          ? ''
-          : `<span class="purchase-badge muted" title="No in-game whisper available from GGG (seller may be offline or in menu) — click Open Trade to view this seller's listing">Trade Site</span>`;
-      const pfr = !l.isInstantBuyout && l.priceFixRisk && Number.isFinite(l.priceFixRisk.score) ? l.priceFixRisk : null;
-      const riskPill = pfr
-        ? `<span class="pricefix-pill ${escapeHtml(pfr.level || 'low')}" title="${escapeHtml(`Estimated ${pfr.score}% chance this Whisper-Only listing is price fixing.\n${(pfr.reasons || []).map((r) => `• ${r}`).join('\n')}`)}">${pfr.score >= 45 ? '⚠' : '✓'} ${pfr.score}% ${pfr.score >= 70 ? 'Price-Fix Risk' : pfr.score >= 45 ? 'Fix Risk' : 'Risk'}</span>`
-        : '';
-      const variantLabels = [];
-      if (l.isFoil) variantLabels.push('Foil');
-      if (l.twiceCorrupted) variantLabels.push('Twice Corrupted');
-      if (l.mirrored) variantLabels.push('Mirrored');
-      if (l.sanctified) variantLabels.push('Sanctified');
-      if (l.variant && !variantLabels.some((v) => v.toLowerCase() === String(l.variant).toLowerCase())) {
-        variantLabels.push(String(l.variant));
+    listEl.textContent = '';
+    for (const listing of res.listings || []) {
+      const row = appendPriceAutoText(listEl,'div','','listing-row');
+      const url = safeOfficialPriceTradeUrl(listing.sellerTradeUrl) || state.lastTradeUrl;
+      appendPriceAutoText(row,'span',listingPriceText(listing),'listing-price');
+      appendPriceAutoText(row,'span',finitePrice(listing.ilvl) ? 'ilvl ' + listing.ilvl : '','muted');
+      if (url) {
+        const seller = appendPriceAutoText(row,'button',listing.seller || 'Seller','listing-seller-link');
+        seller.type = 'button';
+        seller.title = 'Open seller listing on official Trade';
+        seller.onclick = () => openOfficialPriceTradeUrl(url);
+      } else appendPriceAutoText(row,'span',listing.seller || 'Seller');
+      const badges = appendPriceAutoText(row,'span','','price-listing-badges');
+      const variants = [listing.isFoil && 'Foil',listing.twiceCorrupted && 'Twice Corrupted',
+        listing.mirrored && 'Mirrored',listing.sanctified && 'Sanctified',listing.cultivated && 'Cultivated',
+        listing.variant,(res.baseTypeBroadened || /\b(?:runemastered|runeforged|cultivated|replica)\b/i.test(listing.baseType || '')) && listing.baseType];
+      const labels = [...new Set(variants.filter(label=>typeof label==='string' && label))];
+      if (labels.length) appendPriceAutoText(badges,'span',labels.join(' \u00b7 '),'purchase-badge muted');
+      const buy = listing.isInstantBuyout === true;
+      const gold = listingGoldFee(listing);
+      appendPriceAutoText(badges,'span',buy ? 'Instant Buyout' + (gold ? ' \u00b7 ' + gold : '') : 'Whisper listing',
+        'purchase-badge ' + (buy ? 'buyout' : 'muted'));
+      if (buy && typeof listing.supplyNote === 'string') appendPriceAutoText(badges,'span',listing.supplyNote,'pill');
+      const comparison = listing.priceFixRisk;
+      if (!buy && typeof comparison?.belowInstantBuyout === 'boolean') {
+        appendPriceAutoText(badges,'span',comparison.belowInstantBuyout ? 'Below 40% of instant buyout \u2014 not counted' :
+          'Whisper listing \u2014 not counted in instant-buyout band','pill');
       }
-      if (l.baseType && (res.baseTypeBroadened || /\b(?:runemastered|runeforged|foulborn|replica)\b/i.test(String(l.baseType)))) {
-        if (!variantLabels.some((v) => v.toLowerCase() === String(l.baseType).toLowerCase())) {
-          variantLabels.push(String(l.baseType));
-        }
-      }
-      const variantPill = variantLabels.length
-        ? `<span class="purchase-badge muted" title="Listing variant identity">${escapeHtml(variantLabels.join(' · '))}</span>`
-        : '';
-      const actionLabel = hasWhisper ? 'Whisper' : targetListingUrl ? 'Open Trade ↗' : 'Unavailable';
-      const ilvlHtml = l.ilvl ? `ilvl ${escapeHtml(String(l.ilvl))}` : '';
-      const sellerHtml = targetListingUrl
-        ? `<span class="listing-seller-link" style="cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.28);text-underline-offset:2px;" title="Open ${escapeHtml(l.seller)}'s listing on PoE 2 Trade">${escapeHtml(l.seller)}</span>`
-        : `<span>${escapeHtml(l.seller)}</span>`;
-      const safePriceAmount = (l.amount !== null && l.amount !== undefined && l.amount !== '' && Number.isFinite(Number(l.amount)))
-        ? String(Number(l.amount))
-        : '?';
-      row.innerHTML = `
-        <span class="listing-price">${escapeHtml(safePriceAmount)} ${escapeHtml(l.currency)}</span>
-        <span class="muted">${ilvlHtml}</span>
-        ${sellerHtml}
-        <span class="price-listing-badges">${variantPill}${purchasePill}${riskPill}</span>
-        <span class="muted">${escapeHtml(l.age)}</span>
-        <button class="btn btn-secondary btn-sm" ${hasWhisper || targetListingUrl ? '' : 'disabled'}>${actionLabel}</button>
-      `;
-      const sellerLink = row.querySelector('.listing-seller-link');
-      if (sellerLink && targetListingUrl) {
-        sellerLink.onclick = async () => {
-          await openOfficialPriceTradeUrl(targetListingUrl);
-        };
-      }
-      row.querySelector('button').onclick = async () => {
-        if (hasWhisper) {
-          if (await copyText(l.whisper)) showToast('Whisper Copied', 'Paste into PoE2 chat (Ctrl+V)');
-        } else if (targetListingUrl) {
-          await openOfficialPriceTradeUrl(targetListingUrl);
-        }
-      };
-      listEl.appendChild(row);
+      appendPriceAutoText(row,'span',listing.age,'muted');
+      const actions = appendPriceAutoText(row,'span','','price-listing-actions');
+      const open = appendPriceAutoText(actions,'button',url ? 'Open Trade \u2197' : 'Unavailable','btn btn-secondary btn-sm');
+      open.type = 'button';
+      open.disabled = !url;
+      if (url) open.onclick = () => openOfficialPriceTradeUrl(url);
+      attachPriceItemPreview(row,listing,url,actions);
     }
   } catch (err) {
     if (searchSeq !== state.priceSearchSeq) return;
+    state.lastTradeUrl = safeOfficialPriceTradeUrl(err.tradeUrl);
+    $('price-open-web-btn').classList.toggle('hidden', !state.lastTradeUrl);
     $('price-search-status').textContent = `Trade error: ${err.message}`;
   } finally {
     if (searchSeq === state.priceSearchSeq) $('price-search-btn').disabled = false;
@@ -6716,6 +7193,7 @@ function fillSettingsForm() {
   fillField('set-autostart-poe2', Boolean(c.autoStartWithPoe2));
   $('set-autostart-poe2').disabled = c.autoStartSupported === false;
   fillField('set-trade-autoclose', c.autoCloseTradePopup !== false);
+  fillField('set-trade-browser-only', state.hubSettings?.tradeBrowserOnlyMode === true);
   fillSlimMode('set');
   fillField('set-autoclose-pob', Boolean(c.autoClosePobAfterImport));
   fillTradeBrowsers(c.tradeBrowser);
@@ -7202,6 +7680,7 @@ async function init() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (closePriceItemPreviewIfPinned()) { e.preventDefault(); e.stopPropagation(); return; }
       if ($('feedback-review-modal') && !$('feedback-review-modal').classList.contains('hidden')) {
         closeFeedbackReviewModal();
       } else if (state.tutorialOpen) closeTutorial(true);
@@ -7756,7 +8235,20 @@ async function init() {
   // Price Check events
   $('price-parse-paste-btn').addEventListener('click', () => loadPriceCheckItem($('price-manual-paste').value));
   $('price-search-btn').addEventListener('click', runTradeSearch);
-  $('price-manual-summary')?.addEventListener('click', () => { state.priceManualTouched = true; });
+  $('price-manual-summary')?.addEventListener('click', e=>{ e.preventDefault(); setPriceManualOpen(); });
+  $('price-manual-details')?.addEventListener('toggle',setPriceManualOpen);
+  updatePriceBrowserModeControls();
+  $('price-auto-wider-btn')?.addEventListener('click',()=>runPriceProbe('wider'));
+  $('price-auto-anoint-btn')?.addEventListener('click',()=>runPriceProbe('anoint'));
+  const previewCard = $('price-item-preview');
+  const keepPreview = () => clearTimeout(pricePreview.hide);
+  const leavePreview = () => schedulePricePreviewHide(pricePreview.row);
+  previewCard?.addEventListener('mouseenter',keepPreview);
+  previewCard?.addEventListener('mouseleave',leavePreview);
+  previewCard?.addEventListener('focusin',keepPreview);
+  previewCard?.addEventListener('focusout',e=>{ if (!e.relatedTarget?.nodeType || !previewCard.contains(e.relatedTarget)) leavePreview(); });
+  $('tab-price')?.addEventListener('scroll',positionPriceItemPreview);
+  window.addEventListener('resize',positionPriceItemPreview);
   $('price-manual-details')?.addEventListener('input', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('change', () => { state.priceManualTouched = true; });
   $('price-league-select')?.addEventListener('change', onPriceLeagueChanged);
@@ -7939,6 +8431,8 @@ async function init() {
       .map(([action, id]) => [action, $(id).value])
       .filter(([action, key]) => key !== getHotkeyFieldValue(action)));
     const league = isEdited('set-poe2-league') ? $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast' : '';
+    const tradeEdit = isEdited('set-trade-browser-only');
+    const tradeBrowserOnlyMode = $('set-trade-browser-only')?.checked === true;
     const wasAutoMinimizing = Boolean(state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown);
 
     const existingZoneOpts = state.clientConfig?.zoneGuideOptions || {};
@@ -7990,16 +8484,19 @@ async function init() {
     }
 
     let leagueErr = '';
-    if (league) {
+    if (league || tradeEdit) {
       try {
-        await saveHubSettings({ poe2League: league });
+        await saveHubSettings({ ...(league ? {poe2League:league} : {}), ...(tradeEdit ? {tradeBrowserOnlyMode} : {}) });
       } catch (err) {
-        leagueErr = err?.message || 'Could not sync league';
+        leagueErr = err?.message || 'Could not sync Trade settings';
       }
     }
 
     endSentEdits();
-    if (leagueErr) markEdited($('set-poe2-league'));
+    if (leagueErr) {
+      if (league) markEdited($('set-poe2-league'));
+      if (tradeEdit) markEdited($('set-trade-browser-only'));
+    }
     fillSettingsForm();
     syncHotkeyUi();
     applySlimModeConfig();
@@ -8012,10 +8509,10 @@ async function init() {
     if (saved.autoStartFailed) {
       flashButtonFeedback($('save-client-settings-btn'), 'Auto-Start Pending', { isError: true });
       showToast('Auto-Start Pending', 'Settings saved. Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.'
-        + (leagueErr ? ' League update failed. ' + leagueErr : ''));
+        + (leagueErr ? ' Trade settings update failed. ' + leagueErr : ''));
     } else if (leagueErr) {
       flashButtonFeedback($('save-client-settings-btn'), 'Saved (League Warn)', { isError: true });
-      showToast('Settings Saved (League Warning)', `Local settings saved, but league update returned: ${leagueErr}`);
+      showToast('Settings Saved (Trade Warning)', `Local settings saved, but Trade settings update returned: ${leagueErr}`);
     } else {
       flashButtonFeedback($('save-client-settings-btn'), '✓ Settings Saved!');
       showToast('Settings Saved!', state.clientConfig.hotkeyErrors?.length

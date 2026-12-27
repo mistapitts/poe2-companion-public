@@ -1,6 +1,16 @@
 {
-  "latestVersion": "1.3.38",
+  "latestVersion": "1.3.39",
   "releases": [
+    {
+      "version": "1.3.39",
+      "date": "2026-12-27",
+      "changes": [
+        "Hover over or pin a listing in Price Check to see the item and which searched stats it matches.",
+        "Automatic estimates explain what was priced. Use Look wider or Check this anoint to request a separate comparison.",
+        "Manual searches start with Instant Buyout. You can include online whispers or turn on browser-only mode in Settings.",
+        "You can keep an optional local note about what you listed and whether it sold."
+      ]
+    },
     {
       "version": "1.3.38",
       "date": "2026-12-26",

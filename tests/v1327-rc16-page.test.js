@@ -676,9 +676,15 @@ test('RC16 one item after the other can be pasted into the Price tab', async (t)
 test('RC16 the Trade filter for sellers says what it does', async (t) => {
   const page = await openPage(t, { answers: { 'POST /api/item/parse': readItem('Doom Loop'), 'POST /api/trade/search': { ok: true, total: 0, listings: [] } } });
   await page.receive('overlay:open-price-check', { itemText: RING, fromHotkey: true });
-  assert.equal(page.el('price-online-only').closest('label').textContent.trim(), 'Only listings you can buy now', 'It includes Instant Buyout');
+  assert.equal(page.el('price-online-only').closest('label').textContent.trim(), 'Instant Buyout only');
   await page.click('price-search-btn');
-  assert.equal(page.sent('POST /api/trade/search').at(-1).options.onlineOnly, true);
+  assert.equal(page.sent('POST /api/trade/search').at(-1).options.onlineMode, 'securable');
+  await page.click('price-include-whispers');
+  await page.click('price-search-btn');
+  assert.equal(page.sent('POST /api/trade/search').at(-1).options.onlineMode, 'available');
+  await page.click('price-online-only');
+  await page.click('price-search-btn');
+  assert.equal(page.sent('POST /api/trade/search').at(-1).options.onlineMode, 'any');
 });
 
 test('RC16 a warning of a Trade search is shown as it is, and only uniques have variants', async (t) => {

@@ -510,6 +510,57 @@ kbd {
 .price-auto-comp-row > button { margin-left: auto; }
 .price-manual-details .price-controls, .price-manual-details .mods-list { margin-bottom: 8px; }
 
+/* Listing previews use the already-returned item, never another price request. */
+.poe-item-preview {
+  position: fixed; z-index: 1200; box-sizing: border-box; width: 360px; max-width: calc(100vw - 16px);
+  max-height: 75vh; overflow: auto; overscroll-behavior: contain;
+  padding: 8px 10px; background: #0e1015; color: #d7d7df; border: 1px solid #3c3f4a;
+  border-radius: 5px; box-shadow: 0 9px 26px #000b; font-size: 12px; overflow-wrap: anywhere;
+}
+.poe-item-preview.rarity-rare { border-color: #c9a84c; }
+.poe-item-preview.rarity-unique { border-color: #af6025; }
+.poe-item-preview.rarity-magic { border-color: #8888ff; }
+.poe-item-preview.rarity-normal { border-color: #c8c8c8; }
+.poe-item-preview.is-foil { border-image: linear-gradient(120deg,#82dfc5,#bc99f2,#e9ba62,#82dfc5) 1; }
+.poe-preview-heading { text-align: center; color: #e7d7b6; }
+.poe-preview-title { display: block; font-size: 15px; }
+.poe-preview-pills, .poe-preview-status, .poe-preview-footer, .poe-preview-pinbar {
+  display: flex; flex-wrap: wrap; gap: 4px 7px; align-items: center; justify-content: center;
+}
+.poe-preview-divider { border: 0; border-top: 1px solid #47404a; margin: 5px 0; }
+.poe-preview-alignment { display: block; color: #90d8aa; margin: 4px 0; }
+.poe-preview-alignment.is-partial { color: #e0b04b; }
+.poe-item-preview .mod-line { padding: 2px 4px; border-left: 3px solid transparent; }
+.poe-item-preview .match-exact { border-left-color: #48c774; background: rgba(72, 199, 116, .14); }
+.poe-item-preview .match-partial { border-left-color: #e0b04b; background: rgba(224, 176, 75, .14); }
+.poe-preview-match-label { margin-left: 5px; font-size: .86em; color: #a2d9b5; }
+.poe-item-preview .match-partial .poe-preview-match-label { color: #e0b04b; }
+.poe-item-preview .mod-prop { color: #adadb6; }
+.poe-item-preview .mod-prop .augmented, .poe-item-preview .mod-implicit, .poe-item-preview .mod-explicit { color: #8888ff; }
+.poe-item-preview .mod-enchant { color: #b4b4ff; }
+.poe-item-preview .mod-rune { color: #63d2d6; }
+.poe-item-preview .mod-bonded { color: #8893a2; font-style: italic; }
+.poe-item-preview .mod-fractured { color: #a29162; }
+.poe-item-preview .mod-desecrated { color: #7dd892; }
+.poe-item-preview .mod-crafted { color: #b4d4ff; }
+.poe-item-preview .mod-sanctified, .poe-item-preview .state-sanctified { color: #f0d878; }
+.poe-item-preview .state-corrupted { color: #ed7575; }
+.poe-item-preview .state-mirrored { color: #7fc8f8; }
+.poe-item-preview .state-cultivated { color: #c878f0; }
+.poe-item-preview.pinned .poe-preview-pinbar { position: sticky; top: -8px; background: #0e1015; padding: 5px 0; }
+.poe-preview-pinbar .muted { margin-right: auto; }
+.has-preview { cursor: pointer; }
+.has-preview.preview-active, .has-preview:focus-visible { outline: 1px solid #c9a84c; outline-offset: -1px; }
+.preview-pin-btn { color: #d3c19a; font-size: 12px; }
+.listing-row.has-preview { grid-template-columns: 110px 55px minmax(90px,1fr) auto 60px max-content; }
+.price-listing-actions { display: flex; flex-wrap: nowrap; gap: 4px; }
+.listing-seller-link { padding: 0; border: 0; background: none; text-align: left; color: inherit; cursor: pointer;
+  text-decoration: underline dotted rgba(255,255,255,.28); text-underline-offset: 2px;
+}
+.price-auto-wider, .price-auto-salelog { padding: 5px 0; border-top: 1px solid #3c3f4a; }
+.price-auto-salelog input { width: 7em; }
+
+
 /* Regex Builder */
 .regex-output-bar { display: flex; align-items: center; gap: 8px; }
 .regex-output-bar input { flex: 1; font-family: Consolas, monospace; color: var(--gold-bright); }

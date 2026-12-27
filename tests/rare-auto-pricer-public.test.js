@@ -234,8 +234,8 @@ function mockPriceRenderer() {
   const calls = [], opened = [];
   let respond = async () => { throw new Error('No fixture response configured'); };
   const context = {
-    AbortController, URL, $, document: { createElement: classNode },
-    state: { priceParseSeq: 0, priceSearchSeq: 0, priceAutoSeq: 0, priceAutoEligible: false, priceManualTouched: false, hubSettings: { poe2League: league } },
+    AbortController, URL, $, setTimeout, clearTimeout, document: { createElement: classNode },
+    state: { priceParseSeq: 0, priceSearchSeq: 0, priceAutoSeq: 0, priceAutoEligible: false, priceManualTouched: false, priceSaleEntries: new Map(), hubSettings: { poe2League: league } },
     openModal() {}, getActiveDangerFilter: () => ({ rules: [], name: 'Fixture' }), showToast() {},
     api: { openTradeUrl(url) { opened.push(url); } },
     renderParsedItem(item) { context.state.parsedItem = item; $('price-content').classList.remove('hidden'); },
@@ -268,7 +268,7 @@ test('Public renderer immediately performs one automatic request on eligible sca
     : { ok: true, autoPrice: estimate('green'), rateLimit: {} });
   await renderer.run('loadPriceCheckItem("rare item")');
   assert.deepEqual(calls.map((c) => c.route), ['/api/item/parse', '/api/trade/auto-price']);
-  assert.equal($('price-manual-details').open, false);
+  assert.equal($('price-manual-details').open, true);
   assert.equal($('price-auto-card').classList.contains('green'), true);
   assert.equal($('price-auto-fair-exalted').textContent, '20');
   assert.equal($('price-auto-comps-wrap').classList.contains('hidden'), false);

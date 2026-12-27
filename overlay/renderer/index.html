@@ -700,14 +700,21 @@
             <div id="price-auto-disclosure"></div>
             <div id="price-auto-status" class="small muted"></div>
             <div id="price-auto-bands" class="price-auto-bands hidden">
-              <div class="price-auto-band"><span>Fast Sell</span><strong><span id="price-auto-fast-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fast-divine">—</span> Div</small></div>
-              <div class="price-auto-band price-auto-fair"><span>Fair Market</span><strong><span id="price-auto-fair-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fair-divine">—</span> Div</small></div>
-              <div class="price-auto-band"><span>Patient Ask</span><strong><span id="price-auto-patient-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-patient-divine">—</span> Div</small></div>
+              <div class="price-auto-band"><span>Price to beat</span><strong><span id="price-auto-fast-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fast-divine">—</span> Div</small></div>
+              <div class="price-auto-band price-auto-fair"><span>Likely price</span><strong><span id="price-auto-fair-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fair-divine">—</span> Div</small></div>
+              <div class="price-auto-band"><span>Ask and wait</span><strong><span id="price-auto-patient-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-patient-divine">—</span> Div</small></div>
             </div>
             <div id="price-auto-chassis" class="price-auto-alerts hidden"></div>
             <div id="price-auto-unique-ceiling" class="price-auto-alert hidden"></div>
             <div id="price-auto-drivers" class="price-auto-drivers hidden"></div>
-            <div class="form-actions"><button type="button" id="price-auto-open-btn" class="btn btn-secondary btn-sm hidden">Open Comparable Search ↗</button></div>
+            <div id="price-auto-anoint-note" class="small muted hidden" role="status"></div>
+            <div id="price-auto-wider-wrap" class="price-auto-wider hidden"></div>
+            <div class="form-actions">
+              <button type="button" id="price-auto-open-btn" class="btn btn-secondary btn-sm hidden">Open on Trade &#8599;</button>
+              <button type="button" id="price-auto-wider-btn" class="btn btn-secondary btn-sm hidden">Look wider</button>
+              <button type="button" id="price-auto-anoint-btn" class="btn btn-secondary btn-sm hidden">Check this anoint</button>
+            </div>
+            <div id="price-auto-salelog-bar" class="price-auto-salelog hidden"></div>
           </section>
           <details id="price-auto-comps-wrap" class="price-auto-comps-wrap hidden" open>
             <summary>Comparable listings &amp; differences</summary>
@@ -718,7 +725,8 @@
             <summary id="price-manual-summary">Manual Trade Filters &amp; Search</summary>
           <div class="price-controls">
             <label>League <select id="price-league-select"></select></label>
-            <label class="checkbox-inline" title="Instant Buyout listings, and sellers who are online. Untick it to see the listings of offline sellers, too."><input type="checkbox" id="price-online-only" checked /> Only listings you can buy now</label>
+            <label class="checkbox-inline" title="Untick to include offline sellers, too."><input type="checkbox" id="price-online-only" checked /> Instant Buyout only</label>
+            <label class="checkbox-inline" title="Also include online in-person whisper listings"><input type="checkbox" id="price-include-whispers" /> Include online whispers</label>
             <label class="checkbox-inline"><input type="checkbox" id="price-match-base" checked /> Base type</label>
             <label class="mini-num">Min ilvl <input type="number" id="price-min-ilvl" placeholder="any" /></label>
             <label class="mini-num hidden" id="price-min-tier-wrap">Min Tier <input type="number" id="price-min-tier" placeholder="15" /></label>
@@ -742,6 +750,7 @@
           </div>
           </details>
 
+          <aside id="price-item-preview" class="poe-item-preview hidden" role="dialog" aria-label="Listed item preview" tabindex="-1"></aside>
           <div id="waystone-banner" class="waystone-banner hidden">
             <div class="waystone-banner-row">
               <div>
@@ -1159,6 +1168,7 @@
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-trade-autoclose" checked /> Auto-close Trade popup right after teleporting to Hideout or sending whisper</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-trade-browser-only" /> Trade browser-only mode (open searches on the trade site instead of live API price checks)</label>
             <label style="margin-top:4px;">Build Lab Auto-Recalculation
               <select id="set-pob-lab-mode">
                 <option value="town">Only in Town / Hideout (Recommended — never runs mid-fight)</option>
@@ -1259,7 +1269,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.38</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.39</span>
       </div>
     </div>
   </div>
