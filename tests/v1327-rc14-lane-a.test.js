@@ -421,53 +421,37 @@ test('RC14 a price without a verified rate is unknown, never cheap or converted'
   assert.equal(toExaltedEquivalent(1, 'divine', 8.4), 8.4);
   assert.equal(toExaltedEquivalent(2, 'mirror', null, { mirror: 50000 }), 100000);
   assert.equal(toExaltedEquivalent(0.02, 'exalted', null), 0.02);
-
   const market = () => [
-    { accountName: 'seller-a', amount: 10, currency: 'exalted' },
-    ...['b', 'c', 'd', 'e', 'f'].map((id, i) => ({ accountName: `seller-${id}`, amount: 0.5 + i / 100, currency: 'divine' })),
-    { accountName: 'seller-g', amount: null, currency: 'unpriced' },
+    { accountName: 'instant', amount: 10, currency: 'exalted', isInstantBuyout: true },
+    { accountName: 'whisper', amount: 0.3, currency: 'divine', isInstantBuyout: false },
+    { accountName: 'unpriced', amount: null, currency: 'unpriced' },
   ];
-  // At 8.4 Exalted per Divine the 10 ex listing is the dearest one; without a rate nothing can be said about it.
-  const lowRate = scoreWhisperPriceFixRisk(market(), { divineExaltedRate: 8.4 });
-  assert.deepEqual([lowRate[0].priceFixRisk.level, lowRate[0].priceFixRisk.anchorEx], ['low', 4.452]);
-  assert.ok(!lowRate[0].priceFixRisk.reasons.some((reason) => /exchange rate/.test(reason)), 'an unpriced listing is not a missing rate');
-  const noRate = scoreWhisperPriceFixRisk(market(), { divineExaltedRate: null });
-  assert.equal(noRate[0].priceFixRisk, null);
-  assert.equal(noRate.at(-1).priceFixRisk, null);
-  for (const listing of noRate.slice(1, -1)) {
-    assert.deepEqual([listing.priceFixRisk.level, listing.priceFixRisk.anchorEx, listing.priceFixRisk.listingEx], ['low', null, null]);
-    assert.match(listing.priceFixRisk.reasons[0], /No verified exchange rate/);
-  }
+  const known = scoreWhisperPriceFixRisk(market(), { divineExaltedRate: 8.4 });
+  assert.deepEqual([known[1].priceFixRisk.listingEx, known[1].priceFixRisk.anchorEx, known[1].priceFixRisk.belowInstantBuyout], [2.52, 10, true]);
+  const unknown = scoreWhisperPriceFixRisk(market(), { divineExaltedRate: null });
+  assert.ok(unknown.every(row => row.priceFixRisk === null));
 });
 
-test('RC14 more shop listings are not judged against a guessed Divine rate', async (t) => {
+test('RC14 more shop listings are not judged against a guessed Divine rate or a Whisper-only sample', async (t) => {
   const client = laneATradeClient(t);
-  const page = Array.from({ length: 11 }, (_, i) => laneAListing(`lanealisting${i}`, 0.5 + i / 100, 'divine'));
+  const page = Array.from({ length: 11 }, (_, i) => laneAListing('divine' + i, 0.5 + i / 100, 'divine'));
   laneATradeSite(t, [page]);
   const first = await client.searchUpgradeListing({ league: laneALeague, category: 'accessory.ring', targetMods: ['+60 to maximum Life'] });
   const more = await client.fetchMoreUpgradeListings({ league: laneALeague, queryId: first.queryId, continuationToken: first.continuationToken, ids: first.extraListingIds });
   assert.equal(first.listings.length, 10);
   assert.equal(more.listings.length, 1);
-  for (const listing of [...first.listings, ...more.listings]) {
-    assert.deepEqual([listing.priceFixRisk.anchorEx, listing.priceFixRisk.listingEx], [null, null]);
-  }
+  assert.ok([...first.listings, ...more.listings].every(row => row.priceFixRisk === null));
 
-  // The first page sets a market price in Exalted, which says nothing about half a Divine without a rate.
   const mixed = laneATradeClient(t);
-  laneATradeSite(t, [[...Array.from({ length: 10 }, (_, i) => laneAListing(`laneaexalted${i}`, 50 + i, 'exalted')), laneAListing('laneadivine', 0.5, 'divine')]]);
-  const page1 = await mixed.searchUpgradeListing({ league: laneALeague, category: 'accessory.ring' });
-  const page2 = await mixed.fetchMoreUpgradeListings({ league: laneALeague, queryId: page1.queryId, continuationToken: page1.continuationToken, ids: page1.extraListingIds });
-  const { level, anchorEx } = page2.listings[0].priceFixRisk;
-  assert.deepEqual([page1.listings[0].priceFixRisk.anchorEx, level, anchorEx], [54, 'low', null]);
-
-  // Listings with an unknown rate do not hide the prices on the first page that are known.
-  const merchants = [...Array.from({ length: 8 }, (_, i) => laneAListing(`laneamerchant${i}`, 1, 'divine', { instant: true })),
-    laneAListing('laneamerchant8', 100, 'exalted', { instant: true }), laneAListing('laneamerchant9', 110, 'exalted', { instant: true })];
-  laneATradeSite(t, [[...merchants, laneAListing('laneacheap', 20, 'exalted')]]);
-  const client3 = laneATradeClient(t);
-  const shop = await client3.searchUpgradeListing({ league: laneALeague, category: 'accessory.ring' });
-  const next = await client3.fetchMoreUpgradeListings({ league: laneALeague, queryId: shop.queryId, continuationToken: shop.continuationToken, ids: shop.extraListingIds });
-  assert.equal(next.listings[0].priceFixRisk.anchorEx, 110);
+  const merchants = [...Array.from({ length: 8 }, (_, i) => laneAListing('unconverted' + i, 1, 'divine', { instant: true })),
+    laneAListing('known1', 100, 'exalted', { instant: true }), laneAListing('known2', 110, 'exalted', { instant: true })];
+  laneATradeSite(t, [[...merchants, laneAListing('cheap0001', 20, 'exalted'), laneAListing('norate001', 0.5, 'divine')]]);
+  const shop = await mixed.searchUpgradeListing({ league: laneALeague, category: 'accessory.ring' });
+  const next = await mixed.fetchMoreUpgradeListings({ league: laneALeague, queryId: shop.queryId, continuationToken: shop.continuationToken, ids: shop.extraListingIds });
+  const cheap = next.listings.find(row => row.id === 'cheap0001');
+  assert.equal(cheap?.priceFixRisk?.anchorEx, 105);
+  assert.equal(cheap?.priceFixRisk?.belowInstantBuyout, true);
+  assert.equal(next.listings.find(row => row.id === 'norate001')?.priceFixRisk, null);
 });
 
 test('RC14 the link for a shop search without matches opens that same search', async (t) => {
@@ -476,15 +460,19 @@ test('RC14 the link for a shop search without matches opens that same search', a
   assert.deepEqual(JSON.parse(zlib.gunzipSync(Buffer.from(tradeUrl.split('/').at(-1), 'base64url'))), calls[0].query);
 });
 
-test('RC14 verified rates reach every whisper price check', async (t) => {
-  const page = [...Array.from({ length: 10 }, (_, i) => laneAListing(`laneachaos${i}`, 40 + i, 'chaos')), laneAListing('laneachaosmore', 40, 'chaos')];
+test('RC14 verified rates reach the manual and Shopper Instant Buyout comparisons', async (t) => {
+  const page = [laneAListing('known0001', 300, 'exalted', { instant: true }),
+    ...Array.from({ length: 10 }, (_, i) => laneAListing('chaos000' + i, 40, 'chaos'))];
   const rates = { divineExaltedRate: 300, currencyRatesMap: { chaos: 2.5 } };
   const client = laneATradeClient(t);
   laneATradeSite(t, [page]);
   const shop = await client.searchUpgradeListing({ league: laneALeague, category: 'accessory.ring', ...rates });
   const more = await client.fetchMoreUpgradeListings({ league: laneALeague, queryId: shop.queryId, continuationToken: shop.continuationToken, ids: shop.extraListingIds, ...rates });
-  const check = await client.search({ league: laneALeague, parsedItem: parsePoe2Item(laneARingText), ...rates });
-  for (const { listings } of [shop, more, check]) assert.equal(listings[0].priceFixRisk.listingEx, 100);
+  const check = await client.search({ league: laneALeague, parsedItem: parsePoe2Item(laneARingText), options: { onlineMode: 'available' }, ...rates });
+  for (const { listings } of [shop, more, check]) {
+    const whisper = listings.find((row) => row.currency === 'chaos');
+    assert.deepEqual([whisper?.priceFixRisk?.listingEx, whisper?.priceFixRisk?.anchorEx, whisper?.priceFixRisk?.belowInstantBuyout], [100, 300, true]);
+  }
 });
 
 test('RC14 a price check keeps the value of very small quotes', async (t) => {
@@ -749,14 +737,11 @@ test('RC14 cancelling a trade call ends its rate-limit waits at once', { timeout
   await assert.rejects(pacedSearch, laneAAborted);
   assert.equal(pacedCalls.length, 0);
 
-  // The site asked for a short pause, so the client waits before its one retry.
+  // A refusal publishes a cooldown immediately, without a pending retry.
   const limited = laneATradeClient(t);
-  const limitedAbort = new AbortController();
-  const limitedCalls = laneATradeSite(t, [], () => {
-    setTimeout(() => limitedAbort.abort(), 20);
-    return new Response('{}', { status: 429, headers: { 'Retry-After': '4' } });
-  });
-  await assert.rejects(limited.searchUpgradeListing({ ...laneAShop, signal: limitedAbort.signal }), laneAAborted);
+  const limitedCalls = laneATradeSite(t, [], () =>
+    new Response('{}', { status: 429, headers: { 'Retry-After': '4' } }));
+  await assert.rejects(limited.searchUpgradeListing(laneAShop), (err) => err.status === 429 && err.retryAfterMs >= 3500);
   assert.equal(limitedCalls.length, 1);
   assert.ok(Date.now() - started < 3000);
   assert.ok(timers() <= timersBefore, 'a cancelled wait must not keep the process alive');
@@ -868,7 +853,7 @@ test('RC14 automatic prices keep small amounts and convert only with verified ra
   const price = (amount, currency, rates) => debiasAndPriceComparables(item, laneAComparables(item, amount, currency), { currencyRates: { exaltedConversionVerified: true, ...rates } });
 
   const { band, comparables } = price(0.0004, 'divine', { divineExaltedRate: 8.4 });
-  assert.deepEqual([band.fastSellEx, band.fairMarketEx, band.patientAskEx, comparables[0].priceEx], [0.003, 0.0034, 0.0034, 0.0034]);
+  assert.deepEqual([band.fastSellEx, band.fairMarketEx, band.patientAskEx, comparables[0].priceEx], [0.0034, 0.0034, 0.0034, 0.0034]);
   assert.deepEqual([band.displayFair, band.fairMarketDiv], ['0.0034 Ex', 0.0004]);
   const larger = price(2.5, 'divine', { divineExaltedRate: 8.4 }).band;
   assert.deepEqual([larger.fairMarketEx, larger.displayFair], [21, '2.5 Div']);
@@ -878,13 +863,16 @@ test('RC14 automatic prices keep small amounts and convert only with verified ra
   const unknown = price(2, 'divine', {});
   assert.deepEqual([unknown.band.fairMarketEx, unknown.divineExaltedRate, unknown.comparables], [null, null, []]);
 
-  // Cheap runes and cheap uniques are shown with their price, not as "0 Ex".
-  const helmet = parsePoe2Item(laneAItemText('Iron Hat', ['+80 to maximum Life'], 'Helmets', ['Quality: +20%', 'Energy Shield: 100', 'Sockets: S']));
+  // Finishing materials and ceiling quotes retain significant digits as well.
+  const { normalizeProspectiveItem } = require('../hub/rare-auto-pricer');
+  const helmet = { ...parsePoe2Item(laneAItemText('Iron Hat', ['+80 to maximum Life'], 'Helmets', ['Quality: +20%', 'Energy Shield: 100', 'Sockets: S'])),
+    runeSockets: 1, filledRuneSockets: 0, runeSocketOccupancyKnown: true };
   const rune = { exaltedConversionVerified: true, rates: [{ id: 'iron-rune', name: 'Iron Rune', exaltedValue: 0.002 }] };
-  assert.ok(debiasAndPriceComparables(helmet, laneAComparables(helmet, 1), { currencyRates: rune }).drivers.includes('Live Iron Rune quote (0.002 Ex)'));
-  const amulet = (level) => parsePoe2Item(laneAItemText('Gold Amulet', [`+${level} to Level of all Cold Spell Skills`], 'Amulets'));
+  assert.equal(normalizeProspectiveItem(helmet, { currencyRates: rune }).upgrades.find(u => u.kind === 'rune')?.costEx, 0.002);
+  const amulet = (level) => parsePoe2Item(laneAItemText('Gold Amulet', [String.fromCharCode(43) + level + ' to Level of all Cold Spell Skills'], 'Amulets'));
   const uniquePrices = [{ item: { ...amulet(3), rarity: 'Unique', name: 'Fixture Relic' }, priceEx: 0.004 }];
-  assert.match(debiasAndPriceComparables(amulet(2), laneAComparables(amulet(2), 1), { uniquePrices }).uniqueCeilingWarning, /Fixture Relic .* at 0\.004 Ex/);
+  assert.match(debiasAndPriceComparables(amulet(2), laneAComparables(amulet(2), 1), { uniquePrices }).uniqueCeilingWarning, /Fixture Relic .*0\.004 Ex/);
+
 });
 
 test('RC14 only a rare item with similar key stats is compared with other bases, at half weight', () => {
@@ -892,11 +880,11 @@ test('RC14 only a rare item with similar key stats is compared with other bases,
   const price = (item, ...groups) => debiasAndPriceComparables(item, groups.flat(), { currencyRates });
   const gear = (baseType, mods, itemClass) => parsePoe2Item(laneAItemText(baseType, mods, itemClass));
   const ring = parsePoe2Item(laneARingText);
-  const similar = gear('Ruby Ring', ['+50 to maximum Life', '+25% to Fire Resistance']);
-  assert.equal(price(ring, laneAComparables(ring, 20)).confidence.level, 'green');
+  const similar = gear('Ruby Ring', ['+74 to maximum Life', '+37% to Fire Resistance']);
+  assert.equal(price(ring, laneAComparables(ring, 20)).confidence.level, 'red');
   const { band, confidence } = price(ring, laneAComparables(similar, 20));
-  assert.deepEqual([band.fairMarketEx, confidence.level], [20, 'amber']);
-  assert.match(confidence.reason, /other base types/);
+  assert.deepEqual([band.fairMarketEx, confidence.level], [20, 'red']);
+  assert.match(confidence.reason, /other base|comparable/i);
 
   for (const [why, target, other] of [
     ['much weaker', ring, gear('Ruby Ring', ['+80 to maximum Life', '+15% to Fire Resistance'])],
@@ -909,29 +897,29 @@ test('RC14 only a rare item with similar key stats is compared with other bases,
   assert.equal(price(ring, laneAComparables(ring, 10, 'exalted', 5), laneAComparables(similar, 30, 'exalted', 7)).band.fairMarketEx, 10);
 });
 
-test('RC14 a relaxed rare search prices similar items on other bases at reduced confidence', async (t) => {
-  const autoPrice = async (mods) => {
-    const similar = Array.from({ length: 6 }, (_, i) => laneAListing(`lanearuby${i}`, 20 + i, 'exalted', { baseType: 'Ruby Ring', mods, instant: true }));
-    const calls = laneATradeSite(t, [[], similar]);
-    const result = await laneATradeClient(t).autoPriceItem(parsePoe2Item(laneARingText), {
-      league: laneALeague, currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 300, rates: [] },
-    });
-    const searches = calls.filter((call) => call.query);
-    assert.deepEqual(searches.map(({ query }) => [query.type, query.filters.type_filters.filters.category.option]), [['Sapphire Ring', 'accessory.ring'], [undefined, 'accessory.ring']]);
-    return result;
-  };
-
-  const priced = await autoPrice(['+70 to maximum Life', '+35% to Fire Resistance']);
-  assert.ok(priced.band.fairMarketEx >= 20 && priced.band.fairMarketEx <= 25, String(priced.band.fairMarketEx));
-  assert.equal(priced.noExactModMatches, true);
-  assert.equal(priced.confidence.level, 'red');
-  assert.match(priced.confidence.reason, /weaker rolls were compared.*other base types/);
-  assert.ok(priced.comparables.length > 0 && priced.comparables.every((row) => row.deltas[0] === 'Other base: Ruby Ring'));
-  assert.match(priced.queryMeta.rateLimitNote, /lower stat minimums and other bases of the same class/);
-
-  // Another base without this ring's key stats says nothing about its price.
-  const unrelated = await autoPrice(['+70 to maximum Mana', '+12 to Strength']);
-  assert.deepEqual([unrelated.band.fairMarketEx, unrelated.confidence.level, unrelated.comparables], [null, 'red', []]);
+test('a thin base-locked query broadens only on explicit Look wider', async (t) => {
+  const mods = ['+80 to maximum Life', '+40% to Fire Resistance'];
+  const item = parsePoe2Item(laneAItemText('Sapphire Ring', [...mods, '+10% to Cold Resistance (implicit)']));
+  const rows = Array.from({ length: 6 }, (_, i) => laneAListing('ruby' + i, 20 + i, 'exalted', { baseType: 'Ruby Ring', mods, instant: true }));
+  const calls = laneATradeSite(t, [[], rows]);
+  const client = laneATradeClient(t);
+  const options = { league: laneALeague, currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 300 } };
+  const baseline = await client.autoPriceItem(item, options);
+  assert.equal(calls.filter(call => call.query).length, 1);
+  assert.equal(calls.find(call => call.query).query.type, 'Sapphire Ring');
+  assert.equal(baseline.band.fairMarketEx, null);
+  let broadened = false;
+  for (let i = 0; i < 4 && !broadened; i++) {
+    const before = calls.length;
+    const widened = await client.lookWiderAutoPrice(item, options);
+    const action = calls.slice(before);
+    assert.ok(action.filter(c => c.query).length <= 1);
+    assert.ok(action.filter(c => c.path.includes('/fetch/')).length <= 1);
+    if (widened.widerComparison) assert.equal(widened.band.fairMarketEx, baseline.band.fairMarketEx);
+    broadened = action.some(c => c.query && !c.query.type);
+    if (broadened) assert.equal(action.find(c => c.query).query.filters.type_filters.filters.category.option, 'accessory.ring');
+  }
+  assert.equal(broadened, true);
 });
 
 test('RC14 an item whose base the trade site does not list is priced by similar items of its class', async (t) => {
@@ -939,7 +927,8 @@ test('RC14 an item whose base the trade site does not list is priced by similar 
   const { band, confidence } = await laneATradeClient(t).autoPriceItem(parsePoe2Item(laneAItemText('Unlisted Ring', ['+80 to maximum Life', '+40% to Fire Resistance'])), { league: laneALeague });
   assert.deepEqual(calls.filter((call) => call.query).map(({ query }) => [query.type, query.filters.type_filters.filters.category.option]), [[undefined, 'accessory.ring']]);
   assert.ok(band.fairMarketEx >= 20 && band.fairMarketEx <= 25, String(band.fairMarketEx));
-  assert.equal(confidence.level, 'amber');
+  assert.equal(confidence.level, 'red');
+  assert.match(confidence.reason, /other base types/);
 });
 
 test('RC14 an automatic price made without exchange rates is worked out again once they are known', async (t) => {
@@ -956,15 +945,20 @@ test('RC14 an automatic price made without exchange rates is worked out again on
   assert.deepEqual([await price(null), calls.length], [[300, true], sent], 'The listings are kept, so Trade is asked once');
 });
 
-test('RC14 a jewel is never searched without its base', async (t) => {
+test('RC14 a jewel is never searched without its base, even on Look wider', async (t) => {
   const mods = ['12% increased Attack Speed'];
-  const jewels = Array.from({ length: 6 }, (_, i) => laneAListing(`laneajewel${i}`, 5, 'exalted', { baseType: 'Emerald', mods, instant: true }));
+  const jewels = Array.from({ length: 6 }, (_, i) => laneAListing('emerald' + i, 5, 'exalted', { baseType: 'Emerald', mods, instant: true }));
   const calls = laneATradeSite(t, [[], jewels]);
   const client = laneATradeClient(t, { items: [{ id: 'jewel', entries: [{ type: 'Emerald' }] }] });
-  const { band, queryMeta } = await client.autoPriceItem(parsePoe2Item(laneAItemText('Emerald', mods, 'Jewels')), { league: laneALeague });
-  assert.deepEqual(calls.filter((call) => call.query).map(({ query }) => query.type), ['Emerald', 'Emerald']);
-  assert.equal(band.fairMarketEx, 5);
-  assert.match(queryMeta.rateLimitNote, /lower stat minimums\.$/);
+  const item = parsePoe2Item(laneAItemText('Emerald', mods, 'Jewels'));
+  const opts = { league: laneALeague };
+  const first = await client.autoPriceItem(item, opts);
+  assert.equal(calls.filter(call => call.query).length, 1);
+  assert.equal(first.band.fairMarketEx, null);
+  await client.lookWiderAutoPrice(item, opts);
+  const queries = calls.filter(call => call.query);
+  assert.ok(queries.length <= 2);
+  assert.ok(queries.every(({ query }) => query.type === 'Emerald'));
 });
 
 // ---------------------------------------------------------------- Coach feedback

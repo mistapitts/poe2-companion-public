@@ -742,7 +742,11 @@ function resolveAnointment(line, index, origin = 'enchant') {
     if (!matches.has(key)) matches.set(key, { id: hit.id });
   }
   // Fallback to static MIT anoint-recipes.json optionId when Trade index doesn't have the notable
-  if (!matches.size && origin === 'enchant') {
+  // (skip fallback when an explicitly empty live outage index was passed, so outages stay disclosed cleanly)
+  const emptyLiveIndex = index instanceof Map
+    ? index.size === 0
+    : Boolean(index && typeof index === 'object' && Object.keys(index).length === 0);
+  if (!matches.size && origin === 'enchant' && !emptyLiveIndex) {
     const recipes = loadAnointRecipes();
     const rec = recipes?.notables?.[normalized(name)];
     if (rec && Number.isSafeInteger(rec.optionId)) {
@@ -1149,8 +1153,8 @@ function buildAutoPricePlan(item, { category, currencyRates, resolvedStatIds } =
     if (!pseudoId) continue;
     const feat = features.find((f) => f.key === featKey);
     if (!feat || !feat.mods.length) continue;
-    // Only combine via pseudo when there are multiple resistance lines or pseudo is live
-    if (featKey === 'elementalRes' || feat.mods.length > 1) {
+    // Combine via pseudo when live Trade index provides elemental/chaos total or multiple lines share the group
+    if (featKey === 'elementalRes' || featKey === 'chaosRes' || feat.mods.length > 1) {
       const modObjs = feat.mods.map((m) => m.mod);
       if (modObjs.some((m) => isModCoveredByEquipment(textOf(m), equipment, slot, null))) continue;
       let totalWeight = 0;
@@ -1196,7 +1200,9 @@ function buildAutoPricePlan(item, { category, currencyRates, resolvedStatIds } =
       prev.lines.push(line);
       prev.mods.push(mod);
       prev.weight = round(prev.weight + scored.weight, 2);
-      prev.floor = tierFloorForRoll(prev.entry || scored.entry, prev.value, prev.stepped);
+      prev.floor = prev.stepped
+        ? tierFloorForRoll(prev.entry || scored.entry, prev.value, true)
+        : round(prev.value * 0.82, 1);
     } else {
       const floor = tierFloorForRoll(scored.entry, roll, scored.stepped);
       const cand = {
@@ -1517,7 +1523,9 @@ function describeAutoPriceSearch(item, plan, query, primaryTotal) {
     if (filter && !omittedOnFirstSearch) attempted.push(label);
     if (filter && filters.some((f) => f.id === filter.id && f.value?.option === filter.value?.option)) {
       searchedFilters.push(label);
-      mustHave.push(label);
+      const group = activeGroups.find(group => (group.filters || []).some(f => f.id === filter.id && f.value?.option === filter.value?.option));
+      if (group?.type === 'count' && (group.value?.min ?? 1) < group.filters.length) oneMayBeMissing.push(label);
+      else mustHave.push(label);
     } else {
       excludedAnoints.push(label);
       if (filter && !omittedOnFirstSearch) droppedAnoints.push(label);
@@ -2606,6 +2614,8 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     queryMeta: {
       unconvertedListings: unknownRates > 0,
       unmatchedUpgrades: unmatchedFinish + partialFinish > 0,
+      unknownFinishListings: unmatchedFinish,
+      partialFinishListings: partialFinish,
       statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(1, Number(queryMeta.probesUsed) || 0)),
       usedOnlineFallback: false,

@@ -247,7 +247,7 @@ function toExaltedEquivalent(amount, currency = '', divineExaltedRate = null, cu
  */
 function scoreWhisperPriceFixRisk(
   listings = [],
-  { divineExaltedRate = null, marketAnchorEx = null, instantBuyoutLikelyEx = null, currencyRatesMap = null } = {}
+  { divineExaltedRate = null, instantBuyoutLikelyEx = null, currencyRatesMap = null } = {}
 ) {
   if (!Array.isArray(listings) || !listings.length) return listings;
 
@@ -286,8 +286,6 @@ function scoreWhisperPriceFixRisk(
       instantAnchor = instantPrices.length % 2 === 1
         ? instantPrices[mid]
         : (instantPrices[mid - 1] + instantPrices[mid]) / 2;
-    } else if (unit === 'ex' && Number.isFinite(Number(marketAnchorEx)) && Number(marketAnchorEx) > 0) {
-      instantAnchor = Number(marketAnchorEx);
     }
 
     for (const row of rows) {
@@ -314,7 +312,6 @@ function scoreWhisperPriceFixRisk(
         ? 'Below 40% of instant buyout — not counted'
         : 'Whisper listing — not counted in instant-buyout band';
       l.priceFixRisk = {
-        score: below40 ? 60 : 10,
         level: below40 ? 'high' : 'low',
         belowInstantBuyout: below40,
         ratioToInstant: Number(ratio.toFixed(2)),
@@ -347,7 +344,7 @@ function groupByVariant(listings) {
  */
 function scoreVariantsApart(listings, { anchors = {}, ...options } = {}) {
   for (const [key, group] of groupByVariant(listings)) {
-    scoreWhisperPriceFixRisk(group, { ...options, marketAnchorEx: anchors[key] ?? null });
+    scoreWhisperPriceFixRisk(group, { ...options, instantBuyoutLikelyEx: anchors[key] ?? null });
   }
 }
 
@@ -1233,13 +1230,15 @@ class Poe2TradeClient {
       throw err;
     }
 
-    const queryId = searchRes.id;
-    const total = searchRes.total || 0;
+    const queryId = searchRes?.id;
+    if (typeof queryId !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/.test(queryId) || !Array.isArray(searchRes.result)) throw new Error(UNREADABLE_ANSWER);
+    const total = Number.isSafeInteger(searchRes.total) && searchRes.total >= 0 ? searchRes.total : searchRes.result.length;
     const specs = [...selectedMods, ...(effectiveItem.mods || [])];
     const allocations = this._requiredAllocations(payload.query, specs);
     const { selectMarketDepthIds } = require('./rare-auto-pricer');
     // Fix #7: Strict 1 keypress = at most 1 /search + 1 /fetch (<= 10 IDs)!
-    const selection = selectMarketDepthIds(searchRes.result || [], total);
+    const safeIds = searchRes.result.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id));
+    const selection = selectMarketDepthIds(safeIds, total);
     const ids = selection.fetchIds;
     const tradeUrl = queryId
       ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
@@ -1272,7 +1271,8 @@ class Poe2TradeClient {
       if (error && !error.tradeUrl) error.tradeUrl = tradeUrl;
       throw error;
     }
-    const rawEntries = fetched.result.filter((entry) => entry && matchesListingState(entry.item, parsedItem, corrupted) && matches(entry.item));
+    const remaining = new Set(ids);
+    const rawEntries = fetched.result.filter((entry) => entry && remaining.delete(entry.id) && matchesListingState(entry.item, parsedItem, corrupted) && matches(entry.item));
     const specialVariantBaseRe = /\b(?:runemastered|runeforged|cultivated|reliquary|foil|replica)\b/i;
     const queriedBaseNormPre = plainBaseName(parsedItem?.baseType || '').replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim();
     const preDetectedDifferentBases = Boolean(
@@ -1352,7 +1352,7 @@ class Poe2TradeClient {
 
     const exaltedPer = (currency) => toExaltedEquivalent(1, currency, divineExaltedRate, currencyRatesMap);
     const summarizePriced = (rows) => {
-      const pricedRows = rows.filter((l) => typeof l.amount === 'number');
+      const pricedRows = rows.filter((l) => l.isInstantBuyout === true && typeof l.amount === 'number');
       if (!pricedRows.length) return null;
       const largestGroup = (list, keyOf) => {
         const groups = new Map();
@@ -1576,7 +1576,7 @@ class Poe2TradeClient {
     };
   }
 
-  _mapAutoPriceComparable(entry, targetItem, { league, payload, tradeUrl }) {
+  _mapAutoPriceComparable(entry, targetItem, { league, payload, tradeUrl, exactAnoint = '' }) {
     const { parsePoe2Item } = require('./item-parser');
     const { sameRarityAndState } = require('./rare-auto-pricer');
     const actual = entry?.item;
@@ -1593,10 +1593,22 @@ class Poe2TradeClient {
     if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || mirrored !== Boolean(targetItem.mirrored)) return null;
     const baseType = cleanPoe2Markup(actual.baseType || actual.typeLine);
     if (!baseType || (payload.query.type && baseType.toLowerCase() !== String(payload.query.type).toLowerCase())) return null;
-    const required = new Set((payload.query.stats || []).filter((g) => g.type !== 'not').flatMap((group) => (group.filters || []).map((f) => f.id)));
-    const allocated = extractTradeItemModLines(actual.enchantMods).map((line) => cleanAllocationText(line).toLowerCase());
-    if (targetItem.mods?.some((mod) => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text)
-        && required.has(mod.tradeStatId) && !allocated.includes(cleanAllocationText(mod.text).toLowerCase()))) return null;
+    const allocated = new Set(extractTradeItemModLines(actual.enchantMods).map((line) => cleanAllocationText(line).toLowerCase()));
+    if (exactAnoint && !allocated.has(cleanAllocationText(exactAnoint).toLowerCase())) return null;
+    const allocationNames = new Map((targetItem.mods || [])
+      .filter((mod) => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text || '') && typeof mod.tradeStatId === 'string')
+      .map((mod) => [mod.tradeStatId, cleanAllocationText(mod.text).toLowerCase()]));
+    for (const group of payload.query.stats || []) {
+      if (!['and', 'count'].includes(group.type)) continue;
+      const filters = (group.filters || []).filter(filter => !filter.disabled);
+      const known = filters.map(filter => allocationNames.get(filter.id));
+      const present = known.filter(label => label && allocated.has(label)).length;
+      if (group.type === 'and' && known.some(label => label && !allocated.has(label))) return null;
+      // Unrelated numeric filters are scored separately. Require the part of a count group
+      // that could not possibly have been met without one of these known anointments.
+      const unverified = known.filter(label => !label).length;
+      if (group.type === 'count' && present + unverified < (group.value?.min ?? 1)) return null;
+    }
     const itemClass = cleanPoe2Markup(actual.itemClass || targetItem.itemClass);
     const wantedClass = itemClassToTradeCategory(targetItem.itemClass, targetItem.baseType);
     const actualClass = itemClassToTradeCategory(itemClass, baseType);
@@ -1704,14 +1716,9 @@ class Poe2TradeClient {
     const price = (found) => {
       found.rates = mergeCurrencyRates(currencyRates, found.rates);
       const { item, listings, queryMeta } = found;
-      found.result = debiasAndPriceComparables(item, listings, {
-        currencyRates: found.rates,
-        uniquePrices,
-        uniqueCeilingIndex,
-        queryMeta,
-        nowMs: Date.now(),
-      });
-      if (!found.strictResult) found.strictResult = structuredClone(found.result);
+      const rating = { currencyRates: found.rates, uniquePrices, uniqueCeilingIndex, queryMeta, nowMs: Date.now() };
+      found.strictResult = debiasAndPriceComparables(item, found.strictListings, rating);
+      found.result = listings === found.strictListings ? found.strictResult : debiasAndPriceComparables(item, listings, rating);
     };
     const reuse = (found) => {
       price(found);
@@ -1833,6 +1840,7 @@ class Poe2TradeClient {
       index,
       widerStep: 0,
       listings,
+      strictListings: listings,
       queryMeta: {
         probesUsed,
         usedOnlineFallback: false,
@@ -1895,6 +1903,9 @@ class Poe2TradeClient {
     }
     const rates = mergeCurrencyRates(currencyRates, cached.rates);
     cached.rates = rates;
+    cached.strictResult = debiasAndPriceComparables(cached.item, cached.strictListings, {
+      currencyRates: rates, uniquePrices, uniqueCeilingIndex, queryMeta: cached.queryMeta, nowMs: Date.now(),
+    });
     const strictGood = cached.strictResult?.confidence?.sampleSize || 0;
     const unfetched = (cached.ids || []).filter((id) => !cached.fetchedIds.has(id)).slice(0, 10);
 
@@ -2107,7 +2118,7 @@ class Poe2TradeClient {
       const remaining = new Set(selection.fetchIds);
       listings = fetched.result
         .filter((entry) => remaining.delete(entry?.id))
-        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: anointPayload, tradeUrl }))
+        .map((entry) => this._mapAutoPriceComparable(entry, matchedItem, { league, payload: anointPayload, tradeUrl, exactAnoint: enchantLine }))
         .filter(Boolean);
     }
 
@@ -2447,7 +2458,7 @@ class Poe2TradeClient {
       });
       const rateOpt = { divineExaltedRate, currencyRatesMap, ninjaAnchorEx };
       if (variantAnchors) scoreVariantsApart(listings, { ...rateOpt, anchors: variantAnchors });
-      else scoreWhisperPriceFixRisk(listings, { ...rateOpt, marketAnchorEx: anchorEx });
+      else scoreWhisperPriceFixRisk(listings, { ...rateOpt, instantBuyoutLikelyEx: anchorEx });
       if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
       else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
       // Only a previously interrupted exact search may relax, and only
@@ -2782,13 +2793,19 @@ class Poe2TradeClient {
       listings = listings.filter((l) => String(l?.rarity || '').toLowerCase() !== 'unique');
     }
     const anchorOf = (rows) => {
-      const knownPrices = rows
-        .map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate, currencyRatesMap))
-        .filter((v) => v !== null)
-        .sort((a, b) => a - b);
-      return rows.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
-        || knownPrices[Math.floor(knownPrices.length * 0.5)]
-        || null;
+      const cheapestBySeller = new Map();
+      for (const row of rows) {
+        if (row.isInstantBuyout !== true) continue;
+        const value = toExaltedEquivalent(row.amount, row.currency, divineExaltedRate, currencyRatesMap);
+        if (!(value > 0)) continue;
+        const seller = String(row.accountName || row.seller || row.id || '').toLowerCase();
+        if (!seller) continue;
+        cheapestBySeller.set(seller, Math.min(value, cheapestBySeller.get(seller) ?? Infinity));
+      }
+      const sorted = [...cheapestBySeller.values()].sort((a, b) => a - b);
+      if (!sorted.length) return null;
+      const middle = Math.floor(sorted.length / 2);
+      return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     };
     let variantAnchors = null;
     if (uniqueName) {

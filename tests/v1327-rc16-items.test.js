@@ -174,8 +174,9 @@ test('RC16 the suggested minimum of a small roll does not exclude the roll itsel
 });
 
 test('RC16 Targes are shields', () => {
-  for (const itemClass of ['Targes', 'Targe', 'Shields', 'Tower Shields', 'Crest Shields']) assert.equal(parser.equipmentCategory(itemClass), 'armour.shield', itemClass);
-  assert.equal(parser.equipmentCategory('Bucklers'), 'armour.buckler');
+  for (const [cls, type] of [['Targes', 'targe'], ['Targe', 'targe'], ['Shields', 'shield'], ['Tower Shields', 'towershield'], ['Crest Shields', 'crestshield'], ['Bucklers', 'buckler']])
+    assert.equal(parser.equipmentCategory(cls), 'armour.' + type, cls);
+  assert.equal(parser.equipmentCategory('Shields', 'Fixture Tower Shield'), 'armour.towershield');
   assert.deepEqual(guessNinjaCategories('Fixture Frame', 'Targes', 'Unique'), ['UniqueArmours']);
   assert.deepEqual(guessNinjaCategories('Doom Ward', 'Targes', 'Rare'), []);
 });
@@ -356,8 +357,13 @@ test('RC16 a prior-hour price does not reprice an item in the latest hour',async
 });
 test('RC16 prices work without a writable cache and a missing hour is not cached',async(t)=>{
   t.mock.method(fs,'renameSync',()=>{throw Object.assign(new Error('disk full'),{code:'ENOSPC'});});
-  const {client,requests}=exchangeClient((_init,n)=>n===1?new Response(null,{status:404}):market(160,[['chaos','exalted',1,10]]));
+  let clock=Date.UTC(2025,11,1,12,15);
+  const {client,requests}=exchangeClient((_init,n)=>n===1?new Response(null,{status:404}):market(160,[['chaos','exalted',1,10]]),{now:()=>clock});
   assert.equal((await client.getCategory(LEAGUE)).unavailable,true);
+  clock+=59_999;
+  assert.equal((await client.getCategory(LEAGUE)).unavailable,true);
+  assert.equal(requests.length,1);
+  clock+=1;
   assert.equal(await rateOf(client),160);
   assert.equal(await rateOf(client),160);
   assert.ok((await client.getSearchIndex(LEAGUE)).Currency.some(row=>row.name==='Chaos Orb'));

@@ -240,14 +240,15 @@ test('RC5 Trade Variants, Risk Cohort Isolation, Rare Rarity, Broadened Seller U
   const rareQ = trade.buildTradeQuery({ parsedItem: { rarity: 'Rare', baseType: 'Heavy Belt' } });
   assert.equal(rareQ.query.filters.type_filters.filters.rarity.option, 'rare');
 
-  // Cohort isolation: ordinary 5 ex + Runemastered 1,000 ex + Foil Runemastered 20k-22k ex -> Runemastered 1k has 0% price-fix risk!
+  // Cohort isolation: ordinary 5 ex + Runemastered 1,000 ex + Foil Runemastered 20k-22k ex -> compare only with a Runemastered instant buyout.
   trade.resolveCanonicalBaseType = async () => ({ matched: false, catalogLoaded: true, baseType: 'Runemastered Greaves' });
   trade._fetchJson = async (url) => {
-    if (String(url).includes('/search/')) return { id: 'q_mix', total: 4, result: ['o1', 'r1', 'f1', 'f2'] };
+    if (String(url).includes('/search/')) return { id: 'q_mix', total: 5, result: ['o1', 'r1', 'rw', 'f1', 'f2'] };
     return {
       result: [
         { id: 'o1', listing: { price: { amount: 5, currency: 'exalted' }, account: { name: 'a1' } }, item: { name: 'Trampletoe', baseType: 'Trimmed Greaves', frameType: 3 } },
-        { id: 'r1', listing: { price: { amount: 1000, currency: 'exalted' }, account: { name: 'a2' } }, item: { name: 'Trampletoe', baseType: 'Runemastered Greaves', frameType: 3 } },
+        { id: 'r1', listing: { price: { amount: 1000, currency: 'exalted' }, account: { name: 'a2' }, fee: 25 }, item: { name: 'Trampletoe', baseType: 'Runemastered Greaves', frameType: 3 } },
+        { id: 'rw', listing: { price: { amount: 250, currency: 'exalted' }, account: { name: 'a5' } }, item: { name: 'Trampletoe', baseType: 'Runemastered Greaves', frameType: 3 } },
         { id: 'f1', listing: { price: { amount: 20000, currency: 'exalted' }, account: { name: 'a3' } }, item: { name: 'Trampletoe', baseType: 'Runemastered Greaves', frameType: 3, foilVariation: 1 } },
         { id: 'f2', listing: { price: { amount: 22000, currency: 'exalted' }, account: { name: 'a4' } }, item: { name: 'Trampletoe', baseType: 'Runemastered Greaves', frameType: 3, foilVariation: 2 } },
       ],
@@ -256,14 +257,16 @@ test('RC5 Trade Variants, Risk Cohort Isolation, Rare Rarity, Broadened Seller U
   const rmRes = await trade.search({
     league: 'Conquerors of Wraeclast',
     parsedItem: { rarity: 'Unique', name: 'Trampletoe', baseType: 'Runemastered Greaves', itemClass: 'Boots' },
-    options: { matchBaseType: false },
+    options: { matchBaseType: false, onlineMode: 'available' },
   });
   assert.equal(rmRes.hasMixedVariants, true);
   assert.equal(rmRes.summary?.median, 1000);
   const rmRow = rmRes.listings.find((l) => l.id === 'r1');
-  assert.equal(rmRow.priceFixRisk?.anchorEx, 1000, 'Runemastered cohort anchor must be 1000 ex, not contaminated by Foil');
-  assert.equal(rmRow.priceFixRisk?.likelyFixed, false, 'Foil listings must never inflate non-Foil Runemastered price-fix risk');
-  assert.ok((rmRow.priceFixRisk?.score || 0) < 20, `Expected low risk score, got ${rmRow.priceFixRisk?.score}`);
+   const whisper = rmRes.listings.find((l) => l.id === 'rw');
+   assert.equal(rmRow.priceFixRisk, null);
+   assert.equal(rmRow.goldFee, 25);
+   assert.equal(whisper.priceFixRisk.anchorEx, 1000, 'Use only the same non-foil Runemastered Buyout sample');
+   assert.equal(whisper.priceFixRisk.belowInstantBuyout, true);
   const zlib = require('zlib');
   const rmTok = rmRow.sellerTradeUrl.split('/').pop();
   const rmQuery = JSON.parse(zlib.gunzipSync(Buffer.from(rmTok.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString('utf8'));

@@ -224,11 +224,17 @@ test('RC16 results of an earlier search are gone when the next search fails', as
   assert.equal(page.all('#price-listings .listing-row').length, 2);
   assert.equal(page.visible('price-open-web-btn'), true);
 
+  await page.click(page.all('#price-listings .preview-pin-btn')[0]);
+  assert.equal(page.visible('price-item-preview'), true);
   sites.down.add('trade');
   await page.type('.mod-min[data-mod-idx="0"]', '100');
   await page.click('price-search-btn');
   assert.match(page.text('price-search-status'), /Trade error: .+/);
   assert.deepEqual([page.visible('price-results-wrap'), page.visible('price-open-web-btn')], [false, false], 'RC15 kept the old median and link');
+  assert.equal(page.visible('price-item-preview'), false);
+  assert.equal(page.all('#price-listings .listing-row').length, 0);
+  assert.equal(page.text('price-summary-bar'), '');
+  assert.equal(page.evaluate('state.lastTradeUrl'), null);
   assert.equal(page.el('price-search-btn').disabled, false);
 });
 

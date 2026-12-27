@@ -697,7 +697,7 @@ test('RC15 a rune in the item is no condition for comparable items', async (t) =
   const price = async (text, pages) => {
     const { client, searches } = hubTrade(t, pages);
     const result = await client.autoPriceItem(parsePoe2Item(text, { craftDetails: true }), { league: LEAGUE, currencyRates: HUB_RATES });
-    return { result, filters: searches.map(({ query }) => query.stats.flatMap((group) => group.filters)) };
+    return { result, filters: searches.map(({ query }) => query.stats.filter((group) => group.type !== 'not').flatMap((group) => group.filters)) };
   };
   const staff = hubItemText('Staves', 'Chiming Staff', ['50% increased Spell Damage (rune)', '--------', '120% increased Spell Damage', '30% increased Cast Speed']);
   const staffs = Array.from({ length: 6 }, (_, i) => hubListing(`listing${i}`, 80, 'exalted', { baseType: 'Chiming Staff', mods: ['118% increased Spell Damage', '29% increased Cast Speed'] }));
@@ -709,7 +709,10 @@ test('RC15 a rune in the item is no condition for comparable items', async (t) =
   // On another base, an item counts as similar without the rune too.
   const boots = hubItemText('Boots', 'Trimmed Greaves', ['+30% to Fire Resistance (rune)', '--------', '+80 to maximum Life', '+15% to Fire Resistance']);
   const otherBase = Array.from({ length: 6 }, (_, i) => hubListing(`listing${i}`, 12, 'exalted', { baseType: 'Vaal Greaves', mods: ['+78 to maximum Life', '+14% to Fire Resistance'] }));
-  assert.equal((await price(boots, [[], otherBase])).result.band.fairMarketEx, 12);
+  const broad = await price(boots, [otherBase]);
+  assert.equal(broad.filters.length, 1, 'One authorized automatic search, no fallback');
+  assert.ok(broad.filters[0].every(filter => !filter.id.startsWith('rune.')));
+  assert.equal(broad.result.band.fairMarketEx, 12);
 });
 
 test('RC15 a local modifier is never searched as a global one', () => {

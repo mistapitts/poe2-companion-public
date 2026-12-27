@@ -200,7 +200,7 @@ test('RC14 P2 real exchange rates are used as they are, however low, and unknown
   const listing = (id, i) => ({
     id,
     // Every fourth seller asks for Divines.
-    listing: { price: { amount: i % 4 ? 40 + i : 2, currency: i % 4 ? 'exalted' : 'divine', type: '~b/o' }, account: { name: `Seller${id}`, lastCharacterName: 'X' }, whisper: 'hi', indexed: '2026-12-22T10:00:00Z' },
+    listing: { ...(i % 4 ? { fee: 200 } : {}), price: { amount: i % 4 ? 40 + i : 2, currency: i % 4 ? 'exalted' : 'divine', type: '~b/o' }, account: { name: `Seller${id}`, lastCharacterName: 'X' }, whisper: 'hi', indexed: '2026-12-22T10:00:00Z' },
     item: { baseType: 'Ruby Ring', typeLine: 'Ruby Ring', frameType: 2, explicitMods: [] },
   });
   net.trade = (url) => json(/\/search\//.test(url)
@@ -213,7 +213,8 @@ test('RC14 P2 real exchange rates are used as they are, however low, and unknown
   assert.equal(more.status, 200, more.body.error);
   for (const listings of [item.liveListings, more.body.listings]) {
     const inDivine = listings.find((l) => l.currency === 'divine');
-    assert.equal(inDivine.priceFixRisk.listingEx, 14.5, 'RC13 replaced every rate under 10 by 120');
+    assert.equal(inDivine?.priceFixRisk?.listingEx, 14.5, 'Do not replace a verified rate under 10');
+    assert.ok(inDivine.priceFixRisk.anchorEx > 40);
   }
 
   const known = await call(`/api/build/emotion-prices?league=${encodeURIComponent(LEAGUE)}`);

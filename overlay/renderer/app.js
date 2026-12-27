@@ -6181,7 +6181,9 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   const disclosure = $('price-auto-disclosure');
   if (!available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
     const warning = !available ? (meta.totalFound > 0
-      ? meta.unmatchedUpgrades ? 'Listings matched, but their quality or runes could not be compared at a known cost.'
+      ? meta.unknownFinishListings > 0 ? 'Listings matched, but their quality or runes could not be compared at a known cost.'
+        : meta.partialFinishListings > 0 ? 'Listings matched, but some quality or rune upgrades were only partly finished.'
+        : meta.unmatchedUpgrades ? 'Listings matched, but their quality or runes could not be compared at a known cost.'
         : meta.unconvertedListings ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
         : 'No comparable listings matched the item’s base, rarity and modification state.'
       : 'No matching listings found.')
@@ -6292,7 +6294,11 @@ function getPriceLeague() {
 }
 
 function clearTradeResults() {
-  if ($('price-listings')?.contains?.(pricePreview.row)) closePriceItemPreview();
+  const listings = $('price-listings');
+  if (listings?.contains?.(pricePreview.row)) closePriceItemPreview();
+  if (listings) listings.textContent = '';
+  const summary = $('price-summary-bar');
+  if (summary) summary.textContent = '';
   state.lastTradeUrl = null;
   for (const id of ['price-results-wrap', 'price-open-web-btn', 'price-trade-browser-hint']) $(id).classList.add('hidden');
 }
@@ -6817,9 +6823,8 @@ async function runTradeSearch() {
       attachPriceItemPreview(row,listing,url,actions);
     }
   } catch (err) {
-    if (searchSeq !== state.priceSearchSeq) return;
-    state.lastTradeUrl = safeOfficialPriceTradeUrl(err.tradeUrl);
-    $('price-open-web-btn').classList.toggle('hidden', !state.lastTradeUrl);
+    if (searchSeq !== state.priceSearchSeq || state.parsedItem !== searchedItem) return;
+    clearTradeResults();
     $('price-search-status').textContent = `Trade error: ${err.message}`;
   } finally {
     if (searchSeq === state.priceSearchSeq) $('price-search-btn').disabled = false;

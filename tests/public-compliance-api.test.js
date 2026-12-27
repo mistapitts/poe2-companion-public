@@ -122,16 +122,21 @@ test('official currency history prices completed trades only and shares one hour
   assert.equal(calls.length,1);
 });
 
-test('official currency history retries a 404, deduplicates a fetch and flags a capped response', async (t) => {
+test('official currency history honors an unpublished-hour pause before retrying, deduplicates a fetch and flags a capped response', async (t) => {
   const dataDir = fixture(t);
   let calls = 0;
+  let clock = Date.UTC(2026, 11, 27, 12, 15);
   const markets = Array.from({length:5000},()=>({league:'Fixture',volume_traded:{divine:1,exalted:9}}));
-  const client = new CurrencyRatesClient(dataDir, { fetchImpl: async () => {
+  const client = new CurrencyRatesClient(dataDir, { now: () => clock, fetchImpl: async () => {
     calls++;
     if (calls===1) return new Response(null,{status:404});
     return jsonResponse({markets});
   } });
   assert.equal((await client.getCategory('Fixture')).unavailable,true);
+  clock += 59_999;
+  assert.equal((await client.getCategory('Fixture', 'Currency', { forceRefresh: true })).unavailable, true);
+  assert.equal(calls, 1);
+  clock += 1;
   const [a,b]=await Promise.all([client.getCategory('Fixture'),client.getCategory('Fixture')]);
   assert.equal(a.possiblyTruncated,true);
   assert.equal(b.divineExaltedRate,9);

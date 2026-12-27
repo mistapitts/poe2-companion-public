@@ -98,11 +98,11 @@ test('RC17 defensive Trade weights and bounds stay negative, total Chaos uses th
     { text: '+17% to Cold and Chaos Resistances', tradeStatId: 'explicit.stat_2' },
   ] };
   const resolvedStatIds = new Map([['#% total to chaos resistance', [{ type: 'pseudo', id: 'pseudo.totalChaos' }]]]);
-  for (const weightSupported of [true, false]) {
-    const filters = buildAutoPriceQuery(item, { weightSupported, resolvedStatIds }).query.stats[0].filters;
-    assert.ok(filters.find((m) => m.id === 'explicit.stat_1').value[weightSupported ? 'weight' : 'max'] < 0);
-    assert.ok(filters.some((m) => m.id === 'pseudo.totalChaos'));
-  }
+  const groups = buildAutoPriceQuery(item, { resolvedStatIds }).query.stats;
+  assert.ok(groups.every(({ type }) => ['and', 'count', 'not'].includes(type)));
+  const filters = groups.flatMap(({ filters }) => filters);
+  assert.ok(filters.find((m) => m.id === 'explicit.stat_1').value.max < 0);
+  assert.ok(filters.some((m) => m.id === 'pseudo.totalChaos'));
 });
 
 test('RC17 project only legal quality and rune gains and retire missing rates after a refresh', () => {

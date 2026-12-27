@@ -14,49 +14,25 @@ const { scoreWhisperPriceFixRisk, toExaltedEquivalent } = require(path.join(ROOT
 const { resolveTradeStatusOption, buildUpgradeTradeQuery, buildTradeSearchUrl } = require(path.join(ROOT, 'hub', 'pob-parser.js'));
 const { sanitizePoe2ItemTextForPob } = require(path.join(ROOT, 'overlay', 'pob-engine.js'));
 
-test('v1.3.14 Price-Fixing Risk Engine: scores Whisper-Only price fixers high & spares Instant Buyouts and fair listings', () => {
-  const now = Date.now();
-  const hoursAgo = (h) => new Date(now - h * 3600 * 1000).toISOString();
-  const minsAgo = (m) => new Date(now - m * 60 * 1000).toISOString();
-
-  const peerListings = [
-    { amount: 10, currency: 'exalted', seller: 'FixerBot99', indexed: hoursAgo(7), isInstantBuyout: false, onlineStatus: 'dnd', corrupted: false },
-    { amount: 11, currency: 'exalted', seller: 'FixerBot99', indexed: hoursAgo(6), isInstantBuyout: false, onlineStatus: 'dnd', corrupted: false },
-    { amount: 12, currency: 'exalted', seller: 'FixerBot99', indexed: hoursAgo(5), isInstantBuyout: false, onlineStatus: 'dnd', corrupted: false },
-    { amount: 30, currency: 'exalted', seller: 'LegitMerchantA', indexed: minsAgo(25), isInstantBuyout: true, goldFee: 12000, onlineStatus: 'online', corrupted: false },
-    { amount: 32, currency: 'exalted', seller: 'LegitMerchantB', indexed: minsAgo(40), isInstantBuyout: true, goldFee: 12000, onlineStatus: 'online', corrupted: false },
-    { amount: 34, currency: 'exalted', seller: 'LegitMerchantC', indexed: hoursAgo(2), isInstantBuyout: true, goldFee: 12000, onlineStatus: 'online', corrupted: false },
-    { amount: 35, currency: 'exalted', seller: 'FairWhisperUser', indexed: minsAgo(15), isInstantBuyout: false, onlineStatus: 'online', corrupted: false },
-    { amount: 36, currency: 'exalted', seller: 'LegitMerchantD', indexed: hoursAgo(3), isInstantBuyout: true, goldFee: 12000, onlineStatus: 'online', corrupted: false },
-  ];
-
-  scoreWhisperPriceFixRisk(peerListings, { divineExaltedRate: 80, nowMs: now });
-  const fixerRisk = peerListings[0].priceFixRisk;
-  assert.ok(fixerRisk && fixerRisk.score >= 70 && fixerRisk.likelyFixed === true && fixerRisk.level === 'high');
-
-  const buyoutRisk = peerListings[3].priceFixRisk;
-  assert.equal(buyoutRisk, null);
-
-  const fairRisk = peerListings[6].priceFixRisk;
-  assert.ok(fairRisk && fairRisk.score <= 30 && fairRisk.likelyFixed === false);
-
-  const freshBargain = { amount: 24, currency: 'exalted', seller: 'QuickSeller', indexed: minsAgo(2), isInstantBuyout: false, onlineStatus: 'online', corrupted: false };
-  const freshSet = [freshBargain, ...peerListings.slice(3).map((x) => ({ ...x }))];
-  scoreWhisperPriceFixRisk(freshSet, { divineExaltedRate: 80, nowMs: now });
-  const freshRisk = freshSet[0].priceFixRisk;
-  assert.ok(freshRisk && freshRisk.likelyFixed === false);
-
+test('Whisper listings have a factual Instant Buyout comparison, not a seller accusation', () => {
+  const row = (accountName, amount, isInstantBuyout) => ({ accountName, amount, currency: 'exalted', isInstantBuyout, ...(isInstantBuyout ? { goldFee: 12000 } : {}) });
+  const listings = [row('one', 10, false), row('two', 35, false), row('three', 30, true), row('four', 30, true), row('five', 35, true)];
+  scoreWhisperPriceFixRisk(listings);
+  assert.match(listings[0].priceFixRisk.label, /Below 40% of instant buyout.*not counted/);
+  assert.deepEqual([listings[0].priceFixRisk.belowInstantBuyout, listings[0].priceFixRisk.anchorEx], [true, 30]);
+  assert.equal(Object.hasOwn(listings[0].priceFixRisk, 'score'), false);
+  assert.equal(listings[1].priceFixRisk.belowInstantBuyout, false);
+  for (const row of listings.slice(2)) {
+    assert.equal(row.priceFixRisk, null);
+    assert.equal(row.goldFee, 12000);
+  }
+  assert.equal(listings[2].supplyNote, '2 sellers at this price');
+  assert.equal(listings[3].supplyNote, '2 sellers at this price');
+  const whispers = [row('one', 10, false), row('two', 35, false)];
+  scoreWhisperPriceFixRisk(whispers, { marketAnchorEx: 30 });
+  assert.ok(whispers.every(({ priceFixRisk }) => priceFixRisk === null));
   assert.equal(toExaltedEquivalent(2, 'divine', 90), 180);
   assert.equal(toExaltedEquivalent(10, 'chaos', 90, { 'chaos orb': 3.5 }), 35);
-
-  const smallMarket = [
-    { amount: 50, currency: 'exalted', seller: 'SellerA', indexed: hoursAgo(26), isInstantBuyout: false, onlineStatus: 'online', corrupted: false },
-    { amount: 55, currency: 'exalted', seller: 'SellerB', indexed: hoursAgo(26), isInstantBuyout: false, onlineStatus: 'online', corrupted: false },
-    { amount: 500, currency: 'exalted', seller: 'OutlierC', indexed: hoursAgo(26), isInstantBuyout: false, onlineStatus: 'online', corrupted: false },
-  ];
-  scoreWhisperPriceFixRisk(smallMarket, { divineExaltedRate: 80, nowMs: now });
-  assert.equal(smallMarket[0].priceFixRisk.likelyFixed, false);
-  assert.equal(smallMarket[1].priceFixRisk.likelyFixed, false);
 });
 
 test('v1.3.14 Trade Purchase Type Filter & Trade Item Sanitizer', () => {
@@ -109,7 +85,8 @@ test('v1.3.14 UI, Shopper dropdowns, Resistance fix, Boss HUD hint, External Sni
 
   const appJs = read('overlay/renderer/app.js');
   assert.ok(appJs.includes('Click to see tips') && appJs.includes('boss-hud-click-hint'));
-  assert.ok(appJs.includes('priceFixRisk') && appJs.includes('pricefix-pill'));
+  assert.ok(appJs.includes('priceFixRisk') && appJs.includes('belowInstantBuyout') && appJs.includes('Below 40% of instant buyout'));
+  assert.doesNotMatch(appJs, /chance this Whisper-Only listing is price fixing/);
   assert.ok(appJs.includes('tut-copy-agent-prompt-btn') && appJs.includes('free-ai-key-link'));
 
   const serverJs = read('hub/server.js');

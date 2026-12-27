@@ -32,6 +32,7 @@ function listing(id, amount, details = {}) {
 /** Stands in for the Trade site: it knows the given base types and applies the Yes/No filters for the state of an item. */
 function tradeSite(t, baseTypes, market = []) {
   const searches = [];
+  searches.fetches = [];
   t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
     const { hostname, pathname } = new URL(url);
     assert.equal(hostname, 'www.pathofexile.com');
@@ -39,6 +40,7 @@ function tradeSite(t, baseTypes, market = []) {
     if (pathname.endsWith('/data/items')) return Response.json({ result: [{ id: 'any', entries: baseTypes.map((type) => ({ type })) }] });
     if (pathname.includes('/fetch/')) {
       const ids = pathname.split('/fetch/')[1].split(',');
+      searches.fetches.push(ids);
       return Response.json({ result: ids.map((id) => market.find((entry) => entry.id === id)) });
     }
     const { query } = JSON.parse(options.body);
@@ -51,7 +53,7 @@ function tradeSite(t, baseTypes, market = []) {
   return searches;
 }
 
-test('RC16 an ordinary rare gets an automatic price although the cheapest listings are desecrated, fractured or sanctified', async (t) => {
+test('State-aware Auto Price uses one bounded sample without excluding all desecrated listings', async (t) => {
   const inState = {
     desecrated: { desecrated: true, explicitMods: [LIFE, { description: FIRE, flags: { desecrated: true } }] },
     fractured: { fractured: true, explicitMods: [LIFE], fracturedMods: [FIRE] },
@@ -59,13 +61,21 @@ test('RC16 an ordinary rare gets an automatic price although the cheapest listin
   };
   for (const [state, details] of Object.entries(inState)) {
     const market = [
-      ...Array.from({ length: 10 }, (_, i) => listing(`${state}${i}`, 10 + i, details)),
-      ...Array.from({ length: 6 }, (_, i) => listing(`ordinary${i}`, 30 + i)),
+      ...Array.from({ length: 10 }, (_, i) => listing(state + i, 10 + i, details)),
+      ...Array.from({ length: 6 }, (_, i) => listing('ordinary' + i, 30 + i)),
     ];
-    tradeSite(t, ['Sapphire Ring'], market);
-    const priceOf = async (own) => (await newClient(state).autoPriceItem(own, { league: LEAGUE })).band.fairMarketEx;
-    assert.equal(await priceOf(ring(LIFE, FIRE)), 32, state);
-    assert.equal(await priceOf(ring(LIFE, `${FIRE} (${state})`)), 14, `an item that is ${state} itself`);
+    const requests = tradeSite(t, ['Sapphire Ring'], market);
+    const result = await newClient(state).autoPriceItem(ring(LIFE, FIRE), { league: LEAGUE });
+    const flags = requests[0].filters.misc_filters.filters;
+    assert.equal(flags.desecrated, undefined);
+    assert.equal(flags.fractured_item.option, 'false');
+    assert.equal(flags.sanctified.option, 'false');
+    assert.equal(requests.length, 1, state);
+    assert.equal(requests.fetches.length, 1, state);
+    assert.ok(requests.fetches[0].length <= 10);
+    assert.ok(result.available);
+    if (state === 'desecrated') assert.ok(result.comparables.every((r) => r.id.startsWith(state)));
+    else assert.ok(result.comparables.every((r) => r.id.startsWith('ordinary')));
     t.mock.restoreAll();
   }
 });

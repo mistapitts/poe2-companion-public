@@ -26,6 +26,7 @@ const amulet = (rarity, mods, base = 'Twisted Amulet') => parsePoe2Item(['Item C
 function market(item, { outage = false, zero = false, sparse = false } = {}) {
   const client = new Poe2TradeClient(fs.mkdtempSync(path.join(root, 'market-')));
   const searches = [];
+  const fetchedIds = [];
   const entries = Array.from({ length: 10 }, (_, i) => ({
     id: 'test' + i,
     item: { frameType: ['Normal', 'Magic', 'Rare'].indexOf(item.rarity), identified: true, itemClass: item.itemClass,
@@ -38,14 +39,19 @@ function market(item, { outage = false, zero = false, sparse = false } = {}) {
       return { result: catalog };
     }
     if (url.endsWith('/items')) return { result: [{ id: 'accessory', entries: [{ type: item.baseType }] }] };
-    if (url.includes('/fetch/')) return { result: entries };
+    if (url.includes('/fetch/')) {
+      const ids = url.split('/fetch/')[1].split('?')[0].split(',');
+      fetchedIds.push(ids);
+      assert.ok(ids.length <= 10);
+      return { result: entries.filter(row => ids.includes(row.id)) };
+    }
     assert.match(url, /\/search\/poe2\//);
-    controls.onAttempt();
+    controls?.onAttempt?.();
     searches.push(JSON.parse(options.body).query);
     const result = entries.slice(0, searches.length === 1 && zero ? 0 : searches.length === 1 && sparse ? Number(sparse) : entries.length).map((e) => e.id);
     return { id: 'query', total: result.length, result };
   };
-  return { client, searches, entries, price: () => client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } }) };
+  return { client, searches, entries, fetchedIds, price: () => client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } }) };
 }
 
 test('RC25 both anointments are independent named Trade stats on Normal, Magic and Rare items', async () => {
@@ -79,34 +85,30 @@ test('RC25 Voices keeps its explicit socket count', async () => {
   assert.deepEqual(client.buildTradeQuery({ parsedItem: matched, selectedMods: [{ ...mod, min: 3 }] }).query.stats[0].filters[0].value, { min: 3 });
 });
 
-test('RC25 anointment fallback discloses every exclusion, and catalog recovery bypasses a degraded price', async (t) => {
+test('missing and recovered catalogs disclose the actual first search, without an anointment fallback', async (t) => {
   const item = amulet('Normal', [...anoints, ...Array.from({ length: 7 }, (_, i) => '+' + (i + 5) + ' to Intelligence')]);
-  for (const scenario of [{ outage: true }, { zero: true }]) {
-    const { price, searches } = market(item, scenario);
-    const result = await price();
-    assert.equal(result.confidence.level, 'red');
-    assert.equal(result.baseOnlyFallback, true);
-    assert.equal(result.noExactModMatches, true);
-    assert.equal(result.excludedModifiers.length, 9);
-    assert.equal(searches.at(-1).stats[0].filters.length, 0);
-    if (scenario.outage) {
-      assert.ok(result.queryMeta.statCatalogUnavailable);
-      const recovered = await price();
-      assert.equal(recovered.queryMeta.fromCache, false);
-      assert.equal(searches.at(-1).stats[0].filters.length, 2);
-      assert.equal(recovered.baseOnlyFallback, false);
-    } else {
-      assert.match(result.queryMeta.rateLimitNote, /without them/);
-      const page = await openPage(t);
-      page.evaluate('renderAutoPriceResult(' + JSON.stringify(result) + ', {}, "Standard")');
-      const text = page.el('price-auto-disclosure').textContent;
-      assert.match(text, /Base price only/);
-      assert.match(text, /Checked in this price/);
-      assert.match(text, /Not included in this price/);
-      assert.match(text, /Allocates Echoing Thunder/);
-      assert.match(text, /11 to Intelligence/);
-    }
-  }
+  const recovering = market(item, { outage: true });
+  const degraded = await recovering.price();
+  assert.equal(recovering.searches.length, 1);
+  assert.equal(degraded.queryMeta.statCatalogUnavailable, true);
+  assert.ok(degraded.notIncludedInPrice.some(line => line.includes(anoints[1])));
+  const recovered = await recovering.price();
+  assert.equal(recovered.queryMeta.fromCache, false);
+  assert.equal(recovered.queryMeta.statCatalogUnavailable, false);
+  assert.equal(recovering.searches.length, 2, 'One new explicit appraisal after the unavailable catalog');
+  assert.ok(recovering.searches.at(-1).stats.flatMap(g => g.filters).some(f => f.id === enchant + '|5703'));
+
+  const empty = market(item, { zero: true });
+  const result = await empty.price();
+  assert.equal(empty.searches.length, 1);
+  assert.equal(empty.fetchedIds.length, 0);
+  assert.equal(result.confidence.level, 'red');
+  assert.equal(result.available, false);
+  assert.ok(result.notIncludedInPrice.some(line => line.includes('11 to Intelligence')));
+  const page = await openPage(t);
+  page.evaluate('renderAutoPriceResult(' + JSON.stringify(result) + ', {}, "Standard")');
+  assert.match(page.el('price-auto-disclosure').textContent, /Not priced/);
+  assert.match(page.el('price-auto-disclosure').textContent, /11 to Intelligence/);
 });
 
 test('RC25 plain bases and numeric equipment searches have real checked criteria', async (t) => {
@@ -247,43 +249,61 @@ test('RC26 named allocations require an exact match in the correct stat group an
   }
 });
 
-test('RC26 anointment fallback accepts other amulet bases with lower matching rolls in two searches', async () => {
-  for (const [line, sparse] of [[anoints[0], false], ['Allocates Unknown Notable', false], [anoints[0], true]]) {
-    const item = amulet('Rare', [line, '+100 to maximum Life', '20% increased Cast Speed']);
-    const { searches, price, entries } = market(item, { zero: !sparse, sparse });
-    for (const e of entries) {
-      Object.assign(e.item, { baseType: 'Gold Amulet', enchantMods: [], explicitMods: ['+72 to maximum Life', '17% increased Cast Speed'] });
-      e.listing.price.amount = 44;
-    }
-    const result = await price();
-    assert.equal(searches.length, 2);
-    assert.equal(searches[1].type, undefined);
-    assert.ok(result.queryMeta.usedRelaxedFallback);
-    assert.ok(!searches[1].stats.flatMap(group => group.filters).some(f => f.id.startsWith(enchant)));
-    assert.ok(searches[1].stats[0].filters[0].value.min < 72);
-    assert.equal(result.comparables[0].priceEx, 44);
-    assert.ok(result.excludedModifiers.includes(line));
-    assert.match(result.queryMeta.rateLimitNote, /lower.*other bases/);
+test('single anoints are excluded from the baseline and checked only on a separate explicit request', async () => {
+  const item = amulet('Rare', [anoints[0], '+100 to maximum Life'], 'Gold Amulet');
+  const marketFixture = market(item);
+  for (const row of marketFixture.entries) {
+    row.item.explicitMods = ['+100 to maximum Life'];
+    row.item.enchantMods = [anoints[0]];
+    row.listing.price.amount = 44;
   }
+  const result = await marketFixture.price();
+  assert.equal(marketFixture.searches.length, 1);
+  assert.equal(marketFixture.fetchedIds.length, 1);
+  assert.ok(result.excludedAnoints.includes(anoints[0]));
+  assert.ok(marketFixture.searches[0].stats.flatMap(g => g.filters).every(f => !f.id.startsWith(enchant)));
+  const inspected = await marketFixture.client.checkAnointAutoPrice(item, { notable: names[0] });
+  assert.equal(inspected.applied, true);
+  assert.equal(inspected.band.fairMarketEx, 44);
+  assert.equal(marketFixture.searches.length, 2);
+  assert.equal(marketFixture.fetchedIds.length, 2);
+  assert.ok(marketFixture.searches[1].stats.flatMap(g => g.filters).some(f => f.id === enchant + '|64415'));
+  marketFixture.entries.forEach(row => { row.item.enchantMods = [anoints[1]]; });
+  const replaced = await marketFixture.client.checkAnointAutoPrice(item, { notable: names[0] });
+  assert.equal(replaced.applied, false, 'A different anoint must not satisfy the named check');
+  assert.equal(replaced.sampleSize, 0);
+  assert.equal(marketFixture.searches.length, 3);
+  assert.equal(marketFixture.fetchedIds.length, 3);
 });
 
-test('RC26 implicit-only outages retry, corrupted rolls are disclosed and combined minima appear once', async (t) => {
-  const ring = mods => ({ ...amulet('Rare', mods, 'Ruby Ring'), itemClass: 'Rings' });
-  const { price, searches, entries } = market(ring(['+25% to Fire Resistance (implicit)']), { outage: true });
-  for (const entry of entries) entry.listing.price.amount = 20;
+test('a missing catalog gives an honest sample, then exact corrupted implicit and aggregate minima recover', async (t) => {
+  const ring = (mods, corrupted = false) => ({ ...amulet('Rare', mods, 'Ruby Ring'), itemClass: 'Rings', corrupted });
+  const item = ring(['+25% to Fire Resistance (implicit)'], true);
+  const { price, searches, entries } = market(item, { outage: true });
+  for (const entry of entries) {
+    Object.assign(entry.item, { corrupted: true, implicitMods: ['+25% to Fire Resistance'] });
+    entry.listing.price.amount = 20;
+  }
   const degraded = await price();
-  assert.ok(degraded.queryMeta.statCatalogUnavailable);
-  assert.equal(degraded.comparables[0].priceEx, 20);
+  assert.equal(degraded.queryMeta.statCatalogUnavailable, true);
+  assert.equal(degraded.queryMeta.fromCache, false);
+  assert.equal(searches.length, 1);
   for (const entry of entries) entry.listing.price.amount = 111;
   const recovered = await price();
+  assert.equal(recovered.queryMeta.statCatalogUnavailable, false);
   assert.equal(recovered.queryMeta.fromCache, false);
-  assert.equal(recovered.comparables[0].priceEx, 111);
-  assert.equal(searches.at(-1).stats[0].filters[0].id, 'implicit.fire');
-  const item = { ...ring(['+1 to Maximum Power Charges (implicit)']), corrupted: true };
-  assert.ok((await market(item).price()).excludedModifiers.includes('+1 to Maximum Power Charges'));
-  const result = await market(ring([17, 18].map(n => n + '% increased Rarity of Items found'))).price();
-  assert.equal(result.includedCriteria.filter(c => /combined.*28\.7/i.test(c)).length, 1);
-  assert.equal(result.includedCriteria.filter(c => c.includes('28.7')).length, 1);
+  assert.equal(searches.length, 2);
+  assert.ok(searches.at(-1).stats.flatMap(g => g.filters).some(f => f.id === 'implicit.fire'));
+  assert.equal(recovered.band.fairMarketEx, 111);
+  assert.ok(recovered.comparables.length > 0 && recovered.comparables.every(row => row.priceEx === 111));
+
+  const unsupported = await market(ring(['+1 to Maximum Power Charges (implicit)'], true)).price();
+  assert.ok(unsupported.notIncludedInPrice.includes('+1 to Maximum Power Charges'));
+  const rarity = market(ring([17, 18].map(n => n + '% increased Rarity of Items found')));
+  await rarity.price();
+  const bounds = rarity.searches[0].stats.flatMap(group => group.filters).filter(f => f.id === 'explicit.rarity');
+  assert.equal(bounds.length, 1);
+  assert.ok(bounds[0].value.min > 18 && bounds[0].value.min <= 35);
   const page = await openPage(t);
   const down = market(ring(['+70 to maximum Life']), { outage: true });
   for (const e of down.entries) e.listing.price.currency = 'divine';
@@ -373,21 +393,23 @@ test('RC26 Guide data, rendered tabs, tooltips and Zone HUD contain only player 
   }
 });
 
-test('RC27 scarce exact anointments stay separate from cheaper unallocated listings', async () => {
+test('scarce exact double-anointment samples do not replace missing matches with cheaper unallocated listings', async () => {
   for (const count of [1, 4]) {
-    const item = amulet('Rare', [anoints[0], '+100 to maximum Life']);
-    const { entries, searches, price } = market(item, { sparse: count });
+    const item = amulet('Rare', [...anoints, '+100 to maximum Life']);
+    const { entries, searches, fetchedIds, price } = market(item);
     entries.forEach((row, i) => {
       row.listing.price.amount = i < count ? 500 + i * 5 : 20 + i;
-      if (i >= count) row.item.enchantMods = [];
+      row.item.explicitMods = ['+100 to maximum Life'];
+      row.item.enchantMods = i < count ? [anoints[1]] : [];
     });
     const result = await price();
-    assert.equal(searches.length, 2);
-    assert.deepEqual(searches[1].stats, searches[0].stats);
-    assert.equal(searches[1].type, searches[0].type);
-    assert.equal(result.noExactModMatches, false);
-    assert.ok(result.band.fairMarketEx >= 500);
-    assert.doesNotMatch(result.queryMeta.rateLimitNote, /fallback|primary sample/i);
+    assert.equal(searches.length, 1);
+    assert.equal(fetchedIds.length, 1);
+    assert.equal(result.confidence.sampleSize, count);
+    assert.equal(result.confidence.level, 'red');
+    assert.ok(result.comparables.every(row => row.priceEx >= 500));
+    if (count < 3) assert.equal(result.band.fairMarketEx, null);
+    else assert.ok(result.band.fairMarketEx >= 500);
   }
 });
 
@@ -519,12 +541,17 @@ test('A foil row cannot hide an ordinary Voices quote without a base', async () 
   assert.equal((await client.lookupItem('Standard', 'Voices', 'Jewels', null, 'Unique', 'Diamond', { sinisterSockets: 3 })).divineValue, 2);
 });
 
-test('Price Check retries when only one of ten fetched anointments survives', async () => {
-  const { searches, entries, price } = market(amulet('Rare', [anoints[0], '+100 to maximum Life']));
-  entries.slice(1).forEach(row => { row.item.enchantMods = []; });
-  await price();
-  assert.equal(searches.length, 2);
-  assert.deepEqual(searches[0].stats, searches[1].stats);
+test('One surviving anointment stays unpriced; the automatic estimate never retries', async () => {
+  const { searches, entries, fetchedIds, price } = market(amulet('Rare', [...anoints, '+100 to maximum Life']));
+  entries.forEach((row, i) => {
+    row.item.explicitMods = ['+100 to maximum Life'];
+    if (i > 0) row.item.enchantMods = [];
+  });
+  const quote = await price();
+  assert.equal(searches.length, 1);
+  assert.equal(fetchedIds.length, 1);
+  assert.equal(quote.confidence.sampleSize, 1);
+  assert.equal(quote.band.fairMarketEx, null);
 });
 
 test('Price Check distinguishes unknown upgrade prices from a state mismatch', async t => {
@@ -657,16 +684,16 @@ test('Whisper fallback only offers amulets that can take the missing anointment'
   assert.deepEqual(result.omittedAnointments, [anoints[1]]);
 });
 
-test('Manual Price Check verifies anointments and automatic retry counts only convertible prices', async () => {
+test('Manual Price Check verifies anointments and unconverted automatic prices never trigger a retry', async () => {
   const item = amulet('Rare', [anoints[1], '+100 to maximum Life']);
-  const { client, entries, searches, price } = market(item, { sparse: 5 });
+  const { client, entries, searches, fetchedIds, price } = market(item, { sparse: 5 });
   entries.slice(0, 5).forEach(row => { row.listing.price.currency = 'unknown'; });
   const result = await price();
-  assert.equal(searches.length, 2);
-  assert.ok(result.band.fairMarketEx > 0);
+  assert.equal(searches.length, 1);
+  assert.equal(fetchedIds.length, 1);
+  assert.equal(result.band.fairMarketEx, null);
+  assert.equal(result.queryMeta.unconvertedListings, true);
   const parsedItem = await client.matchItemMods(item);
-  const original = client._fetchJson;
-  client._fetchJson = (url, opts) => original(url, opts, { onAttempt() {} });
   entries.splice(3);
   entries.forEach((row, i) => {
     row.item.enchantMods = [[], [anoints[0]], [anoints[1]]][i];
@@ -675,18 +702,29 @@ test('Manual Price Check verifies anointments and automatic retry counts only co
   const manual = await client.search({ parsedItem, selectedMods: [parsedItem.mods.find(m => m.text === anoints[1])] });
   assert.equal(manual.summary.median, 40);
   assert.equal(manual.summary.sampleSize, 1);
+  assert.deepEqual(manual.listings.map(row => row.amount), [40]);
+  assert.equal(searches.length, 2);
+  assert.equal(fetchedIds.length, 2);
 });
 
-test('A partial quality upgrade is identified separately from missing material prices', () => {
+test('Partial quality is kept separate from missing material prices; finishing never deducts more than half', () => {
   const { debiasAndPriceComparables } = require('../hub/rare-auto-pricer');
   const item = { rarity: 'Rare', itemClass: 'Body Armours', baseType: 'Corvus Mantle', quality: 0, mods: [] };
-  const listings = [10, 20].map(quality => ({ id: 'quality' + quality, item: { ...item, quality },
-    amount: 40, currency: 'exalted', isInstantBuyout: true }));
-  const result = debiasAndPriceComparables(item, listings, { currencyRates: { exaltedConversionVerified: true,
-    rates: [{ name: "Armourer's Scrap", exaltedValue: 0.5 }] } });
+  const listings = [10, 20, 20, 20].map((quality, index) => ({ id: 'fixture' + index, accountName: 'seller' + index,
+    item: { ...item, quality }, amount: 40, currency: 'exalted', isInstantBuyout: true }));
+  const quote = unit => debiasAndPriceComparables(item, listings, { currencyRates: { exaltedConversionVerified: true,
+    rates: [{ name: "Armourer's Scrap", exaltedValue: unit }] } });
+  const result = quote(0.5);
   assert.equal(result.band.fairMarketEx, 30);
+  assert.equal(result.confidence.sampleSize, 3);
+  assert.equal(result.queryMeta.partialFinishListings, 1);
+  assert.equal(result.queryMeta.unknownFinishListings, 0);
   assert.match(result.confidence.reason, /partially upgraded/);
   assert.doesNotMatch(result.confidence.reason, /costs were unknown/);
+  assert.equal(quote(2).band.fairMarketEx, 20);
+  const missing = debiasAndPriceComparables(item, listings);
+  assert.equal(missing.queryMeta.unknownFinishListings, 3);
+  assert.equal(missing.band.fairMarketEx, null);
 });
 
 test('An untitled tray menu over the game and embedded Trade after a closed drawer return focus', async t => {
@@ -753,34 +791,63 @@ test('Anointment retry handles exhausted Whisper pages and unpriced results', as
   assert.equal(result.listings.length, 1);
 });
 
-test('Exact Divine samples survive missing rates and seller duplicates do not suppress retries', async () => {
+test('Exact Divine samples reprice from cache after a verified rate arrives; duplicate sellers never cause a retry', async () => {
   const item = amulet('Rare', [anoints[1], '+100 to maximum Life']);
   for (const sparse of [5, 10]) {
-    const { client, entries, searches, price } = market(item, { sparse });
-    for (const row of entries.slice(0, sparse)) row.listing.price = { amount: 1, currency: 'divine' };
+    const { client, entries, searches, fetchedIds, price } = market(item, { sparse });
+    for (const row of entries.slice(0, sparse)) {
+      row.listing.price = { amount: 1, currency: 'divine' };
+      row.item.explicitMods = ['+100 to maximum Life'];
+    }
     const first = await client.autoPriceItem(item);
     assert.equal(first.band.fairMarketEx, null);
+    assert.equal(first.queryMeta.unconvertedListings, true);
     const again = await price();
     assert.equal(again.band.fairMarketEx, 100);
+    assert.equal(again.band.fairMarketDiv, 1);
+    assert.equal(again.queryMeta.fromCache, true);
     assert.equal(again.queryMeta.usedRelaxedFallback, false);
     assert.equal(searches.length, 1);
+    assert.equal(fetchedIds.length, 1);
   }
-  const { entries, price, searches } = market(item, { sparse: 5 });
-  for (const row of entries.slice(0, 5)) row.listing.account.name = 'same';
-  await price();
-  assert.equal(searches.length, 2);
+  const repriced = market(item, { sparse: 10 });
+  for (const row of repriced.entries) {
+    row.listing.price = { amount: 1, currency: 'divine' };
+    row.item.explicitMods = ['+100 to maximum Life'];
+  }
+  const initial = await repriced.client.autoPriceItem(item);
+  assert.equal(initial.band.fairMarketEx, null);
+  const widened = await repriced.client.lookWiderAutoPrice(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100 } });
+  assert.equal(widened.band.fairMarketEx, 100, 'A fresh verified rate also reprices the original comparison used by Look wider');
+  assert.ok(repriced.searches.length <= 2);
+  assert.ok(repriced.fetchedIds.length <= 2);
+
+  const { entries, price, searches, fetchedIds } = market(item, { sparse: 5 });
+  for (const row of entries.slice(0, 5)) {
+    row.listing.account.name = 'same';
+    row.item.explicitMods = ['+100 to maximum Life'];
+  }
+  const result = await price();
+  assert.equal(result.confidence.sampleSize, 1);
+  assert.equal(result.band.fairMarketEx, null);
+  assert.equal(searches.length, 1);
+  assert.equal(fetchedIds.length, 1);
 });
 
-test('Manual Price Check continues after a full stale anointment page', async () => {
+test('Manual Price Check leaves a stale anointment sample empty without paging', async () => {
   const item = amulet('Rare', [anoints[1]]);
-  const { client, entries } = market(item);
+  const { client, entries, fetchedIds, searches } = market(item);
   const parsedItem = await client.matchItemMods(item);
   entries.push({ ...structuredClone(entries[0]), id: 'last', listing: { price: { amount: 75, currency: 'exalted' } } });
   for (const row of entries.slice(0, 10)) row.item.enchantMods = [];
-  client._fetchJson = async url => url.includes('/fetch/')
-    ? { result: entries.filter(row => url.includes(row.id)) } : { id: 'query', result: entries.map(row => row.id), total: 11 };
   const result = await client.search({ parsedItem, selectedMods: parsedItem.mods });
-  assert.equal(result.summary.median, 75);
+  assert.equal(result.total, 11);
+  assert.equal(result.summary, null);
+  assert.deepEqual(result.listings, []);
+  assert.equal(searches.length, 1);
+  assert.equal(fetchedIds.length, 1);
+  assert.equal(fetchedIds[0].length, 10);
+  assert.ok(!fetchedIds[0].includes('last'));
 });
 
 test('Unknown rune occupancy takes precedence over a finished quality roll', () => {
@@ -837,19 +904,22 @@ test('A drawer reopened during an external Trade handoff stays interactive and o
   assert.equal(look(app.windows[0]).onTop, true);
 });
 
-test('Auto Price checks later exact sellers before relaxing anointments', async () => {
-  const { entries, searches, price } = market(amulet('Rare', [anoints[1], '+100 to maximum Life']));
+test('Auto Price leaves later exact sellers outside the one bounded automatic sample', async () => {
+  const { entries, searches, fetchedIds, price } = market(amulet('Rare', [...anoints, '+100 to maximum Life']));
   for (const [i, row] of entries.slice(0, 5).entries()) {
     const valid = structuredClone(row);
     valid.id = 'later' + i;
     valid.listing.price.amount = 100;
+    valid.item.explicitMods = ['+100 to maximum Life'];
     entries.push(valid);
   }
   for (const row of entries.slice(0, 10)) row.item.enchantMods = [];
   const result = await price();
   assert.equal(searches.length, 1);
-  assert.equal(result.comparables.length, 5);
-  assert.ok(result.comparables.every(row => row.priceEx === 100));
+  assert.equal(fetchedIds.length, 1);
+  assert.equal(fetchedIds[0].length, 10);
+  assert.ok(fetchedIds[0].every(id => !id.startsWith('later')));
+  assert.deepEqual(result.comparables, []);
 });
 
 test('Shopper rejects repriced offers and continues exact Whisper past thirty', async () => {
@@ -893,16 +963,23 @@ test('Failed later Trade fetches retain the exact query, partial rows and retry 
   }
 });
 
-test('Manual Voices price checks continue past stale socket variants', async () => {
+test('Manual Voices rejects the wrong socket count without fetching a later unselected listing', async () => {
   const { client } = market(amulet('Rare', []));
   const line = n => 'Allocates ' + n + ' Sinister Jewel sockets';
   const parsedItem = await client.matchItemMods({ rarity: 'Unique', name: 'Voices', baseType: 'Diamond', itemClass: 'Jewels',
     mods: [{ type: 'explicit', text: line(3), template: line('#'), tradeStatId: sockets, values: [3] }] });
   const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { name: 'Voices', baseType: 'Diamond', explicitMods: [line(i === 10 ? 3 : 5)] }));
-  client._fetchJson = async url => url.includes('/fetch/') ? { result: rows.filter(row => url.includes(row.id)) }
-    : { id: 'voices', total: 11, result: rows.map(row => row.id) };
+  const requests = [];
+  client._fetchJson = async url => {
+    requests.push(url);
+    return url.includes('/fetch/') ? { result: rows.filter(row => url.includes(row.id)) }
+      : { id: 'voices', total: 11, result: rows.map(row => row.id) };
+  };
   const result = await client.search({ parsedItem, selectedMods: [{ ...parsedItem.mods[0], min: 3, max: 3 }] });
-  assert.deepEqual(result.listings.map(row => row.id), [rows[10].id]);
+  assert.deepEqual(result.listings, []);
+  assert.equal(result.summary, null);
+  assert.equal(requests.length, 2);
+  assert.ok(!requests[1].includes(rows[10].id));
 });
 
 test('A late non-abort failure cannot close a newer embedded Trade page', async t => {

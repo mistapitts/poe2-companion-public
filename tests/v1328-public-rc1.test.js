@@ -173,7 +173,7 @@ test('a prior guide has one Blind Beast line and a compact Tattoos badge; legacy
   assert.ok(summary.length < 100, summary);
 });
 
-test('Rare pricing refills after a page of different modification states', async () => {
+test('Rare pricing never automatically refills a page of different modification states', async () => {
   const { Poe2TradeClient } = require('../hub/trade');
   const { parsePoe2Item } = require('../hub/item-parser');
   const item = parsePoe2Item('Item Class: Amulets\nRarity: Rare\nFixture Amulet\nGold Amulet\n--------\nItem Level: 80\n--------\n+80 to maximum Life');
@@ -181,21 +181,27 @@ test('Rare pricing refills after a page of different modification states', async
     const client = new Poe2TradeClient(fs.mkdtempSync(path.join(isolated.root, 'rc3-price-')));
     const ids = Array.from({ length: 20 }, (_, i) => 'fake' + i);
     let pages = 0;
+    let searches = 0;
+    let filters;
     client._fetchJson = async (url, _options, controls) => {
       if (url.endsWith('/stats')) return { result: [{ id: 'explicit', entries: [{ id: 'explicit.life', text: '+# to maximum Life' }] }] };
       if (url.endsWith('/items')) return { result: [{ id: 'accessory', entries: [{ type: 'Gold Amulet' }] }] };
-      if (url.includes('/search/')) { controls?.onAttempt(); return { id: 'proof', result: ids, total: 20 }; }
+      if (url.includes('/search/')) { controls?.onAttempt(); searches++; filters = JSON.parse(_options.body).query.filters.misc_filters.filters; return { id: 'proof', result: ids, total: 20 }; }
       assert.match(url, /\/fetch\//);
-      const start = pages++ * 10;
-      return { result: ids.slice(start, start + 10).map((id, i) => ({
+      pages++;
+      const requested = url.split('/fetch/')[1].split('?')[0].split(',');
+      assert.ok(requested.length <= 10);
+      return { result: requested.map((id, i) => ({
         id, item: { identified: true, frameType: 2, itemClass: 'Amulets', baseType: 'Gold Amulet', ilvl: 80,
-          explicitMods: ['+80 to maximum Life'], ...(start === 0 && { [state]: true }) },
+          explicitMods: ['+80 to maximum Life'], [state]: true },
         listing: { price: { amount: 10 + i, currency: 'exalted' }, account: { name: 'seller' + i }, fee: 1 },
       })) };
     };
     const priced = await client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } });
-    assert.equal(pages, 2, state);
-    assert.ok(priced.comparableCount > 0 || priced.comparables?.length > 0, state + ': ' + JSON.stringify(priced));
+    assert.equal(searches, 1, state);
+    assert.equal(pages, 1, state);
+    assert.deepEqual([filters.fractured_item.option, filters.sanctified.option, filters.desecrated], ['false', 'false', undefined]);
+    if (state !== 'desecrated') assert.deepEqual(priced.comparables, [], state);
   }
 });
 

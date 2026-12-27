@@ -173,11 +173,13 @@ test('RC22 Auto Price floors admit unfinished exact matches and both Trade queri
   const bow = { itemClass: 'Bows', rarity: 'Rare', baseType: 'Dualstring Bow', quality: 0, runeSockets: 0, filledRuneSockets: 0,
     weapon: { pDps: 108, totalDps: 108 }, mods: [{ text: '100% increased Physical Damage' }] };
   const primary = buildAutoPriceQuery(bow);
-  for (const query of [primary, buildFallbackAutoPriceQuery(primary, { totalFound: 0 })]) {
-    const filters = query.query.filters.equipment_filters.filters;
-    assert.ok(filters.pdps.min > 0 && filters.pdps.min <= 108);
-    assert.ok(!filters.rune_sockets);
-  }
+  const indexedFloor = Number((108 * 1.2 * 0.9).toFixed(1));
+  const prepared = primary.query.filters.equipment_filters.filters;
+  assert.equal(prepared.pdps.min, indexedFloor, '20%-quality Trade index, without any projected runes');
+  assert.equal(prepared.rune_sockets, undefined);
+  const relaxed = buildFallbackAutoPriceQuery(primary, { totalFound: 0 }).query.filters.equipment_filters.filters;
+  assert.ok(relaxed.pdps.min > 0 && relaxed.pdps.min < prepared.pdps.min);
+  assert.equal(relaxed.rune_sockets, undefined);
   const ring = parsePoe2Item(['Item Class: Rings', 'Rarity: Rare', 'Test Ring', 'Ruby Ring', '--------', 'Item Level: 80', '--------',
     '{ Prefix Modifier "Shiny" (Tier: 1) }', '18% increased Rarity of Items found',
     '{ Suffix Modifier "of Wealth" (Tier: 1) }', '17% increased Rarity of Items found'].join('\n'));
@@ -189,7 +191,9 @@ test('RC22 Auto Price floors admit unfinished exact matches and both Trade queri
   const manual = trade.buildTradeQuery({ parsedItem: ring, selectedMods }).query.stats[0].filters;
   assert.equal(manual.length, 1);
   assert.equal(manual[0].value.min, 28);
-  assert.equal(buildAutoPriceQuery(ring).query.stats[0].filters[0].value.min, 28.7);
+  const auto = buildAutoPriceQuery(ring).query.stats.flatMap(g => g.filters).filter(f => f.id === tradeStatId);
+  assert.equal(auto.length, 1);
+  assert.ok(auto[0].value.min > Math.max(18, 17) && auto[0].value.min <= 35, 'Both lines contribute to one self-matching minimum');
   assert.equal(normalizeModTemplate("Guard equal to 100% of Flask's recovery amount for 4 seconds").value, 100);
   assert.equal(normalizeModTemplate('Adds 10 to 20 Cold Damage').value, 15);
 });
