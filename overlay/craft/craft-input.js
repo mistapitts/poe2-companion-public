@@ -6,7 +6,7 @@ const { parsePoe2Item,isLikelyPoeItem,normalizeModTemplate }=require('../../hub/
 
 const normalForm=x=>String(x||'').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1')
   .replace(/(\d),(?=\d{3}\b)/g,'$1')
-  .replace(/\(?[-+?]?\d+(?:\.\d+)?(?:\s*[-?]\s*[-+?]?\d+(?:\.\d+)?)?\)?/g,'#')
+  .replace(/[+-]?\(?[-+?]?\d+(?:\.\d+)?(?:\s*[-\u2013]\s*[-+?]?\d+(?:\.\d+)?)?\)?/g,'#')
   .replace(/\+\s*#/g,'#').trim().replace(/\s+/g,' ').toLowerCase();
 // The pack stores internal units. Item text and tier ranges use display units.
 const displayLine = x => String(x ?? '').normalize('NFKC').replace(/\[([^\]]+)\]/g,'$1');
