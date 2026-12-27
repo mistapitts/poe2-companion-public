@@ -3523,8 +3523,10 @@ app.whenReady().then(async () => {
 // Everything here runs before the first await, so whatever is already on its way finds the app closing.
 function beginShutdown() {
   shutdownInProgress = true;
-  tradeAdviserService?.close();
-  tradeAdviserService = null;
+  if (typeof tradeAdviserService !== 'undefined' && tradeAdviserService) {
+    tradeAdviserService.close();
+    tradeAdviserService = null;
+  }
   if (focusPollTimer) {
     clearInterval(focusPollTimer);
     focusPollTimer = null;
