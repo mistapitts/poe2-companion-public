@@ -272,7 +272,10 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     isDestroyed() { return this.destroyed; }
     close() { this.destroyed = true; this.emit('closed'); }
     destroy() { this.close(); }
-    async loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
+    async loadFile(file) {
+    this.webContents.mainFrame.url = require('node:url').pathToFileURL(file).href;
+    setImmediate(() => this.webContents.emit('did-finish-load'));
+  }
     async loadURL(url) {
       for (const next of [url, app.pageInstead]) if (next) this.webContents.emit('did-start-navigation', { url: next, isSameDocument: false, isMainFrame: true });
       if (app.pageError) throw app.pageError;
@@ -307,6 +310,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     },
     screen: Object.assign(new EventEmitter(), {
       getPrimaryDisplay: () => app.displays[0],
+      getCursorScreenPoint: () => app.cursor || { x: 0, y: 0 },
       getDisplayMatching: (rect) => app.displays.reduce((best, display) => (overlap(display.bounds, rect) > overlap(best.bounds, rect) ? display : best)),
       screenToDipRect: (_window, rect) => app.toDipRect?.(rect) || rect,
     }),

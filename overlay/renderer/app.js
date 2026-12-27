@@ -2666,19 +2666,69 @@ function showPauseAnswer(answer) {
   $('allow-screen-capture-btn').classList.toggle('hidden', pauseReason !== 'needs-screenshot-consent');
 }
 
-function scrollChatFeedToBottom(el) {
-  if (!el) return;
+function chatScrollParents(el) {
+  const parents = [];
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (node.matches?.('.tab-view, #build-sub-coach')) parents.push(node);
+  }
+  return parents;
+}
+
+function isChatFeedNearBottom(el) {
+  if (!el || !el.scrollHeight || !el.clientHeight) return true;
+  if (el.scrollHeight - el.scrollTop - el.clientHeight > 60) return false;
+  const bottom = el.getBoundingClientRect?.().bottom;
+  return !Number.isFinite(bottom) || chatScrollParents(el).every(parent =>
+    !parent.clientHeight || parent.scrollHeight <= parent.clientHeight
+    || bottom - parent.getBoundingClientRect().top - parent.clientHeight <= 60);
+}
+
+const pendingChatScroll = new WeakMap();
+function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedNearBottom(el) } = {}) {
+  if (!el || (!force && !wasNearBottom)) return;
+  const parents = chatScrollParents(el);
+  // Do not move a tab that is no longer shown or the viewport outside the overlay.
+  if (el.closest?.('.hidden, [hidden]')) return;
+  pendingChatScroll.get(el)?.();
+  const surfaces = [el, ...parents];
+  const listenerTarget = parents.at(-1) || el;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    listenerTarget.removeEventListener?.('wheel', stop, true);
+    listenerTarget.removeEventListener?.('touchmove', stop, true);
+    if (pendingChatScroll.get(el) === stop) pendingChatScroll.delete(el);
+  };
   const snap = () => {
     if (el.scrollHeight > 0) el.scrollTop = el.scrollHeight;
+    for (const parent of parents) {
+      if (parent.scrollHeight <= parent.clientHeight || !parent.clientHeight) continue;
+      const bottom = el.getBoundingClientRect().bottom;
+      const viewport = parent.getBoundingClientRect();
+      const overflow = bottom - (viewport.top + (parent.clientTop || 0) + parent.clientHeight);
+      if (overflow > 0) parent.scrollTop += Math.ceil(overflow) + 1;
+    }
   };
   snap();
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => {
-      snap();
-      requestAnimationFrame(snap);
-    });
-  }
+  if (typeof requestAnimationFrame !== 'function') return;
+  pendingChatScroll.set(el, stop);
+  listenerTarget.addEventListener?.('wheel', stop, { capture: true, passive: true });
+  listenerTarget.addEventListener?.('touchmove', stop, { capture: true, passive: true });
+  let lastTop = surfaces.map(node => node.scrollTop);
+  const afterLayout = frame => {
+    if (stopped || el.closest?.('.hidden, [hidden]') ||
+        surfaces.some((node, i) => node.scrollTop < lastTop[i] - 2)) {
+      stop();
+      return;
+    }
+    snap();
+    lastTop = surfaces.map(node => node.scrollTop);
+    if (frame === 1) requestAnimationFrame(() => afterLayout(2));
+    else stop();
+  };
+  requestAnimationFrame(() => afterLayout(1));
 }
+window.POE2_SCROLL_CHAT_NEAR_BOTTOM = isChatFeedNearBottom;
 window.POE2_SCROLL_CHAT_BOTTOM = scrollChatFeedToBottom;
 
 function openModal(tab = 'ask') {
@@ -2751,8 +2801,8 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
   if (tab === 'ask') {
     syncAskCoachWithBuild();
-    scrollChatFeedToBottom($('ask-chat-thread'));
-    setTimeout(() => $('ask-input')?.focus(), 30);
+    scrollChatFeedToBottom($('ask-chat-thread'), { force: true });
+    setTimeout(() => $('ask-input')?.focus({ preventScroll: true }), 30);
   }
   if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'craft') window.POE2_CRAFT_HELPER?.onTabOpened();
@@ -3968,9 +4018,10 @@ function listArchivedAnswers() {
   });
 }
 
-function renderAskChatThread() {
+function renderAskChatThread({ force = false } = {}) {
   const el = $('ask-chat-thread');
   if (!el) return;
+  const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(el) ?? true;
   const store = loadAskChatStore();
   if (!store.active.length && !state.askCoachMode) {
     el.classList.add('hidden');
@@ -4053,7 +4104,7 @@ function renderAskChatThread() {
   el.querySelectorAll('.ask-coach-gh-issue-btn').forEach((btn) => {
     btn.addEventListener('click', () => openPublicFeedbackReviewModal(JSON.parse(btn.dataset.feedback)));
   });
-  scrollChatFeedToBottom(el);
+  scrollChatFeedToBottom(el, { force, wasNearBottom });
 }
 
 let savedCharacterNames = [];
@@ -4234,7 +4285,7 @@ function enterAskCoachMode() {
   $('ask-coach-controls')?.classList.remove('hidden');
   $('ask-no-memory-note').classList.add('hidden');
   renderAskCoachFreshness();
-  renderAskChatThread();
+  renderAskChatThread({ force: true });
   touchAskCoachIdleTimer();
 }
 
@@ -5999,7 +6050,7 @@ function attachPriceItemPreview(row, listing, url, actions = row) {
 }
 
 
-const TRADE_BROWSER_ONLY_NOTE = 'Trade browser-only mode is on. Click Open on Trade \u2197 to view listings in your browser.';
+const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open on Trade \u2197 to view listings in your browser.';
 
 function updatePriceBrowserModeControls() {
   const search = $('price-search-btn');
@@ -6798,7 +6849,7 @@ async function runTradeSearch() {
     state.lastTradeUrl = safeOfficialPriceTradeUrl(res.tradeUrl);
     $('price-open-web-btn').classList.toggle('hidden', !state.lastTradeUrl);
     if (res.browserOnly === true) {
-      $('price-search-status').textContent = state.lastTradeUrl ? TRADE_BROWSER_ONLY_NOTE : 'Trade browser-only mode is on, but a safe link was not returned.';
+      $('price-search-status').textContent = state.lastTradeUrl ? TRADE_BROWSER_ONLY_NOTE : '“Use the trade website only on this PC” is on, but a safe link was not returned.';
       return;
     }
     if ($('price-trade-browser-hint') && api.getTradeBrowsers) {
@@ -8511,7 +8562,7 @@ async function init() {
   $('open-hud-edit-btn').addEventListener('click', () => setHudEditMode(true));
   $('test-whisper-btn').addEventListener('click', () => {
     if (state.clientConfig?.whisperOptions?.enabled === false) {
-      showToast('Whisper Bar Disabled', 'Enable "Show Trade Whisper Quick-Reply Bar" below and click Save Settings first.');
+      showToast('Whisper Bar Disabled', 'Enable "Show Trade Whisper Quick-Reply Bar" below and click Save Personal Settings first.');
       return;
     }
     const replies = readReplyEditor();
@@ -8853,7 +8904,7 @@ async function init() {
       if (btn) { btn.disabled = false; btn.textContent = '🔮 Snip Item (OCR)'; }
     }
   });
-  renderAskChatThread();
+  renderAskChatThread({ force: true });
   api.onOpenDrawer(({ tab, openGen, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
     if (typeof gamePaused === 'boolean' || pauseReason) {

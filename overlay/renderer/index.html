@@ -250,7 +250,7 @@
           <span><kbd class="price-hotkey-display">Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
           <span><kbd data-hotkey="connectedZones">Alt+C</kbd> Connected Zones</span>
           <span><kbd data-hotkey="editHud">Alt+L</kbd> Move HUD</span>
-          <span><kbd>Esc</kbd> or Click Outside to Close</span>
+          <span><kbd>Esc</kbd> or Click PoE 2 to Close</span>
         </div>
         <div id="ask-status" class="status-line hidden"></div>
         <div id="ask-last-answer-box" class="list-card hidden">
@@ -1200,7 +1200,7 @@
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-autoclose-pob" /> Automatically close Path of Building 2 after importing my character (only closes PoB2 if PoE2 Companion opened it)</label>
-            <label class="checkbox-inline"><input type="checkbox" id="set-slim-mode" /> Slim Mode: use less memory, remove visual effects, and refresh build calculations only when asked</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-slim-mode" /> Slim Mode: use less memory, turn off visual effects and Auto-Pause, and run build calculations only when asked</label>
             <details id="settings-spec-sheet" class="pc-spec-sheet">
               <summary>💻 PC Requirements &amp; Slim Mode Spec Sheet</summary>
               <dl>
@@ -1260,21 +1260,21 @@
               </select>
               <span id="set-price-check-wasd-hint" class="muted small" style="display:block;margin-top:2px;"></span>
             </label>
-            <div class="form-row">
-              <label style="flex:1;">Ask Item Hotkey
+            <div class="form-row settings-ask-hotkeys">
+              <label class="settings-ask-hotkey" style="flex:1;">Ask Item Hotkey
                 <select id="set-item-ask-hotkey"><option value="">Automatic</option><option value="Alt+Q">Alt+Q</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
               </label>
-              <label style="flex:1;">Ask Screen Hotkey
+              <label class="settings-ask-hotkey" style="flex:1;">Ask Screen Hotkey
                 <select id="set-screen-ask-hotkey"><option value="">Automatic</option><option value="Alt+S">Alt+S</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
               </label>
-              <label style="flex:1;">Ask Both Hotkey
+              <label class="settings-ask-hotkey" style="flex:1;">Ask Both Hotkey
                 <select id="set-both-ask-hotkey"><option value="">Automatic</option><option value="Alt+A">Alt+A</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
               </label>
             </div>
             <span class="muted small">Automatic picks keys that do not get in the way if you move with WASD in PoE 2.</span>
             <div id="hotkey-problems" class="agent-inbox-warnings hidden" role="status"></div>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
-            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide to left wall in Towns &amp; Hideouts (keeps Stash &amp; Vendors clear; press <span data-hotkey="toggleZoneMinimize">Alt+Z</span> anytime)</label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> <span>Minimize the Zone Guide in town and in your hideout to keep the stash and vendors clear. Press <span data-hotkey="toggleZoneMinimize">Alt+Z</span> anytime.</span></label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-campaign" /> Campaign Fast-Path &amp; Next Zone</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-rewards" /> Area Kill Rewards &amp; Permanent Buffs</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-exits" /> Exit Direction Tips</label>

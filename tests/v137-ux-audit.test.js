@@ -47,8 +47,9 @@ test('v1.3.7 UX: Alt+Tab focus fix uses exact Path of Exile 2 title & disarms fo
   const mainJs = read('overlay/main.js');
   assert.match(mainJs, /function isPoe2GameTitle\(title\) \{\s*return \/\^path of exile 2\$\/i\.test/);
   assert.match(mainJs, /returnFocusToPoe2OnClose = false;/);
-  assert.match(mainJs, /inTransientShell/);
-  assert.match(mainJs, /isSnipWindow/);
+  assert.match(mainJs, /isTransientWindowsShellTitle/);
+  assert.match(mainJs, /isExternalSnipToolTitle/);
+  assert.match(mainJs, /foregroundTransitionGen/);
 });
 
 test('v1.3.7 UX: Waystone danger filter evaluates PoE 2 regex patterns safely', () => {

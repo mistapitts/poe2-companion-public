@@ -69,24 +69,91 @@ test('the shared focus amendment adds no Squad policy, auth panels or per-server
   assert.match(html, /Your PC Only/);
 });
 
-test('AI chat feeds auto-scroll to the bottom after layout without fighting manual user scroll', () => {
-  const fn = app.match(/^function scrollChatFeedToBottom\([^\n]*\) \{[\s\S]*?^\}/m)?.[0];
-  assert.ok(fn);
-  const frames = [];
-  const ctx = vm.createContext({ requestAnimationFrame: (cb) => frames.push(cb) });
-  vm.runInContext(fn, ctx);
-  const feed = { scrollTop: 0, scrollHeight: 0, addEventListener() { throw new Error('must not hijack scroll'); } };
+function chatScrollFixture() {
+  const declarations = ['chatScrollParents', 'isChatFeedNearBottom', 'scrollChatFeedToBottom'].map(name => {
+    const match = app.match(new RegExp('^function ' + name + '\\([^\\n]*\\) \\{[\\s\\S]*?^\\}', 'm'));
+    assert.ok(match, name);
+    return match[0];
+  });
+  const frames = [], listeners = new Map();
+  const ctx = vm.createContext({ requestAnimationFrame:cb => frames.push(cb) });
+  vm.runInContext('const pendingChatScroll = new WeakMap();\n' + declarations.join('\n'), ctx);
+  const scroller = (height, total) => ({
+    scrollTop:0, scrollHeight:total, clientHeight:height, clientTop:0, parentElement:null,
+    matches:() => true, getBoundingClientRect:() => ({top:100}),
+    addEventListener:(name, fn) => listeners.set(name,fn), removeEventListener:name => listeners.delete(name),
+  });
+  const outer = scroller(360,900), feed = scroller(210,1500);
+  feed.parentElement = outer;
+  feed.getBoundingClientRect = () => ({ bottom:710-outer.scrollTop });
+  return { ctx, frames, listeners, outer, feed };
+}
+
+test('opening a chat brings its newest reply inside the scrolling outer tab', () => {
+  const {ctx,frames,outer,feed} = chatScrollFixture();
+  ctx.scrollChatFeedToBottom(feed,{force:true});
+  assert.equal(feed.scrollTop,1500);
+  assert.equal(outer.scrollTop,251);
+  frames.shift()();
+  frames.shift()();
+  assert.ok(feed.getBoundingClientRect().bottom <= outer.getBoundingClientRect().top + outer.clientHeight);
+  assert.match(app,/scrollChatFeedToBottom\([^\n]+, \{ force: true \}\);/);
+  assert.match(read('overlay','renderer','build-advisor.js'),/POE2_SCROLL_CHAT_BOTTOM\(thread, \{ force, wasNearBottom \}\)/);
+});
+
+test('live chat updates preserve manual scrolling, including a move between animation frames', () => {
+  const {ctx,frames,listeners,outer,feed} = chatScrollFixture();
+  feed.scrollTop=120;
   ctx.scrollChatFeedToBottom(feed);
-  assert.equal(feed.scrollTop, 0);
-  feed.scrollHeight = 1180;
+  assert.equal(feed.scrollTop,120);
+  assert.equal(outer.scrollTop,0);
+  assert.equal(frames.length,0);
+  ctx.scrollChatFeedToBottom(feed,{force:true});
   frames.shift()();
-  assert.equal(feed.scrollTop, 1180);
-  feed.scrollHeight = 1260;
+  outer.scrollTop=50;
   frames.shift()();
-  assert.equal(feed.scrollTop, 1260);
-  assert.equal(frames.length, 0);
-  feed.scrollTop = 150;
-  assert.equal(feed.scrollTop, 150);
-  assert.match(app, /scrollChatFeedToBottom\(\$\('ask-chat-thread'\)\)/);
-  assert.match(read('overlay', 'renderer', 'build-advisor.js'), /POE2_SCROLL_CHAT_BOTTOM/);
+  assert.equal(outer.scrollTop,50);
+  assert.equal(frames.length,0);
+  assert.equal(listeners.size,0);
+  ctx.scrollChatFeedToBottom(feed,{force:true});
+  listeners.get('wheel')();
+  feed.scrollTop=200;
+  frames.shift()();
+  assert.equal(feed.scrollTop,200);
+});
+
+test('the Slim Mode and close hints describe their real effects', () => {
+  assert.match(html,/id="set-slim-mode"[^>]*>[^<]*Auto-Pause/);
+  assert.match(html,/<kbd>Esc<\/kbd> or Click PoE 2 to Close/);
+});
+
+
+test('saved Sol Max migrates on read and is written canonically on save, without changing other models', () => {
+  const { root } = require('./helpers/isolated-env');
+  const { loadConfig, saveConfig } = require('../hub/config');
+  const file = path.join(fs.mkdtempSync(path.join(root, 'sol-effort-')), 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({
+    aiProvider:'openai', modelChoicesSaved:true, aiModels:{openai:'gpt-6.2-sol'}, aiDefaultEffort:'max',
+    aiFeatureOverrides:{
+      askAi:{model:'gpt-6.2-sol', provider:'openai', effort:'max'},
+      goalTriage:{model:'', effort:'max'},
+      buildCoach:{model:'gpt-6.3-astra', provider:'openai', effort:'max'},
+    },
+  }));
+  const loaded = loadConfig(file);
+  assert.equal(loaded.aiDefaultEffort,'xhigh');
+  assert.equal(loaded.aiFeatureOverrides.askAi.effort,'xhigh');
+  assert.equal(loaded.aiFeatureOverrides.goalTriage.effort,'xhigh');
+  const saved = saveConfig({},file);
+  const disk = JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(saved.aiDefaultEffort,'xhigh');
+  assert.equal(disk.aiDefaultEffort,'xhigh');
+  assert.equal(disk.aiFeatureOverrides.askAi.effort,'xhigh');
+  assert.equal(disk.aiFeatureOverrides.goalTriage.effort,'xhigh');
+  assert.equal(disk.aiFeatureOverrides.buildCoach.effort,'max');
+});
+
+test('Public Settings wraps the three hotkey controls in the narrow column', () => {
+  assert.equal((html.match(/class="settings-ask-hotkey"/g)||[]).length,3);
+  assert.match(css,/\.settings-ask-hotkeys \{ flex-wrap: wrap; \}/);
 });

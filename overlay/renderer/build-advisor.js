@@ -1147,7 +1147,7 @@
         renderCoachIntake();
         renderCoachFreshnessBanner();
         renderCoachChips();
-        renderCoachThread();
+        renderCoachThread({ force: true });
       }
     }
 
@@ -2260,7 +2260,7 @@
       prunePlaystyleSkillSelectionForCurrentBuild();
       syncPlaystyleControlsFromState();
       syncTargetUi();
-      renderAll();
+      renderAll({ resetChatScroll: !sameCharacter });
       onSavedBuildLoaded();
       if (waitingGuide && !bState.targetBuildInput) {
         await linkTargetGuide(waitingGuide.input, waitingGuide.label)
@@ -4154,9 +4154,10 @@
       }
     }
 
-    function renderCoachThread() {
+    function renderCoachThread({ force = false } = {}) {
       const thread = $('build-coach-thread');
       if (!thread) return;
+      const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(thread) ?? true;
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (unansweredQuestion) msgs.push(unansweredQuestion);
       $('build-coach-starters')?.classList.toggle('hidden', msgs.length > 0);
@@ -4230,8 +4231,8 @@
         .join('');
 
       addMessageCopyButtons?.(thread, msgs);
-      if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread);
-      else thread.scrollTop = thread.scrollHeight;
+      if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread, { force, wasNearBottom });
+      else if (force || wasNearBottom) thread.scrollTop = thread.scrollHeight;
 
       thread.querySelectorAll('.coach-fix-skills-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -4565,7 +4566,7 @@
       });
     }
 
-    function renderAll() {
+    function renderAll({ resetChatScroll = false } = {}) {
       renderCharacterSummary();
       renderLabView();
       renderInstantAnalysisAndPlan();
@@ -4573,7 +4574,7 @@
       renderCoachChips();
       renderHistoryPanel();
       renderCoachIntake();
-      renderCoachThread();
+      renderCoachThread({ force: resetChatScroll });
       renderFeatureAnswers();
       updateMainSkillGate();
     }
@@ -7162,7 +7163,7 @@
         refreshStatus();
         renderCoachFreshnessBanner();
         if (!bState.build) loadSavedBuildIfAny();
-        if (bState.activeSubTab === 'coach') window.POE2_SCROLL_CHAT_BOTTOM?.($('build-coach-thread'));
+        if (bState.activeSubTab === 'coach') window.POE2_SCROLL_CHAT_BOTTOM?.($('build-coach-thread'), { force: true });
       },
       onZoneChanged() {
         syncPlaystyleControlsFromState();

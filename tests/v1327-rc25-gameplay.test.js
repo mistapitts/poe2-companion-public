@@ -145,8 +145,18 @@ test('RC25 interactive dismissal checks foreground PID and cancels pending focus
   assert.equal(focus(), 0);
   app.helper.replies.FOREGROUND_OWNER = String(process.pid);
   await open();
+  // The renderer must ignore a synthetic event. Then simulate the real Electron input/native
+  // acknowledgement boundary with the fixture only; production still requires isTrusted.
   page.el('modal-shell').dispatch('mousedown');
+  await page.idle();
+  assert.equal(focus(), 0);
+  assert.equal(page.evaluate('state.modalOpen'), true);
+  app.cursor = { x: 120, y: 120 };
+  look(app.windows[0]).isFocused = () => true;
+  app.helper.replies.FOCUS_POE = () => { app.helper.foreground = 'Path of Exile 2'; return 'focused'; };
+  page.el('modal-shell').dispatch('mousedown', { isTrusted: true });
   await app.waitFor(() => focus() === 1, 'backdrop handoff');
+  await app.waitFor(() => app.messages.some(m => m.channel === 'overlay:force-close-modal' && m.payload?.backdrop), 'confirmed backdrop');
   assert.equal(focus(), 1, JSON.stringify(app.helper.commands.slice(-12)));
   const first = app.helper.sent('FOCUS_POE')[0].arg.split('|');
   assert.equal(first[2], String(process.pid));

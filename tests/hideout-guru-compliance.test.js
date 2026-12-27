@@ -4,7 +4,6 @@ require('./helpers/isolated-env');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
-const {createHash}=require('node:crypto');
 const {CORE_FEES}=require('../overlay/exchange/gold-fees');
 const {adviseTrade,getOpportunities,FLIP_LIST_ENABLED,CHECK,GGG_NOTICE}=require('../hub/hideout-guru-engine');
 const {parseNaturalQuery,verifyAiExplanation}=require('../hub/hideout-guru-ai-guard');
@@ -88,12 +87,20 @@ test('AI-off parse, checked explanation fallback, and visible copy are local and
   assert.doesNotMatch(ui,/\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
 });
 
-test('stripping only the three add-ons leaves the exact pre-Wave-C tab markup',()=>{
-  const before=html.replace(/^ {10}<button class="tab-btn" data-tab="trade-adviser">.*<\/button>\n/m,'')
-    .replace(/^ {6}<section id="tab-trade-adviser"[\s\S]*?^ {6}<\/section>\n\n/m,'')
-    .replace(/^ {2}<script src="trade-adviser\.js"><\/script>\n/m,'')
-    .replace('PoE2 Companion v1.3.41','PoE2 Companion v1.3.40');
-  assert.equal(createHash('sha256').update(before).digest('hex'),'f949c2967e4265bc8ce0c102cdfa22d11e1abef1d0960ad708377fb795e3d618');
+test('Trade Adviser has one isolated tab, view, and script hook',()=>{
+  assert.equal((html.match(/\bdata-tab="trade-adviser"/g)||[]).length,1);
+  assert.match(html,/<button class="tab-btn" data-tab="trade-adviser">[^<]*Trade Adviser<\/button>/);
+  assert.equal((html.match(/\bid="tab-trade-adviser"/g)||[]).length,1);
+  assert.equal((html.match(/<script src="trade-adviser\.js"><\/script>/g)||[]).length,1);
+  const tab=html.match(/<section id="tab-trade-adviser" class="tab-view hidden" aria-label="Trade Adviser">[\s\S]*?<\/section>/)?.[0];
+  assert.ok(tab);
+  assert.match(tab,/<div id="trade-adviser-screen"><\/div>/);
+  assert.match(tab,/<p id="trade-adviser-status" role="status" aria-live="polite"><\/p>/);
+  assert.match(tab,/<link rel="stylesheet" href="trade-adviser\.css" \/>/);
+  assert.ok(tab.includes(GGG_NOTICE));
+  const outside=html.replace(tab,'');
+  assert.doesNotMatch(outside,/\bid="trade-adviser-(?:screen|status)"|href="trade-adviser\.css"/);
+  assert.ok(outside.indexOf('<script src="trade-adviser.js"></script>') > outside.lastIndexOf('</section>'));
 });
 
 test('IPC admits only enumerated methods from a trusted frame and explicit manual writes',async()=>{

@@ -140,6 +140,19 @@ function normalizePublicModelEffort(model, effort) {
   return /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '')) && effort === 'max' ? 'xhigh' : effort;
 }
 
+function migratePublicSolEfforts(cfg) {
+  const provider = PROVIDERS[cfg.aiProvider] ? cfg.aiProvider : 'gemini';
+  const model = cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel;
+  const aiDefaultEffort = normalizePublicModelEffort(model, cfg.aiDefaultEffort);
+  const aiFeatureOverrides = { ...cfg.aiFeatureOverrides };
+  for (const [key, value] of Object.entries(aiFeatureOverrides)) {
+    if (!value || typeof value !== 'object') continue;
+    const effort = normalizePublicModelEffort(value.model || model, value.effort);
+    if (effort !== value.effort) aiFeatureOverrides[key] = { ...value, effort };
+  }
+  return { ...cfg, aiDefaultEffort, aiFeatureOverrides };
+}
+
 function normalizeModelCouncil(raw, fallbackCfg = null) {
   const defaults = getDefaultModelCouncil();
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -330,7 +343,7 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
         }
         return merged;
       };
-      return {
+      return migratePublicSolEfforts({
         ...defaults,
         ...saved,
         aiModels: mergedAiModels,
@@ -348,7 +361,7 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
           memoryRollover: migrateOverride(defaults.aiFeatureOverrides.memoryRollover, saved.aiFeatureOverrides?.memoryRollover),
         },
         modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: mergedAiModels, modelChoicesSaved: saved.modelChoicesSaved }),
-      };
+      });
     } catch {
       file.broken = true;
       return defaults;
@@ -516,7 +529,7 @@ function applyConfigPatch(current, patch) {
       }
     }
   }
-  return next;
+  return migratePublicSolEfforts(next);
 }
 
 function saveConfig(patch, settingsPath) {
