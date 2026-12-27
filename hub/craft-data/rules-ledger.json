@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "ruleVersion": "poe2-1.0.1-wave-a",
+  "notes": "Unverified mechanics are assumptions, not promises. Never collect roll telemetry from this ledger. U1 uses equal weights unless the player or a separately cleared local source supplies a valid weight.",
+  "rules": [
+    {
+      "id": "U1",
+      "key": "modifierWeights",
+      "status": "unverified",
+      "assume": "equalUnlessReviewedLocalSource"
+    },
+    {
+      "id": "U2",
+      "key": "newClassOdds",
+      "status": "unverified",
+      "assume": "withholdPercent"
+    },
+    {
+      "id": "U3",
+      "key": "lordRollWeights",
+      "status": "unverified",
+      "assume": "equalWithinLordWideRange"
+    },
+    {
+      "id": "U4",
+      "key": "revealMixOutsideRings",
+      "status": "unverified",
+      "assume": "useRingMixAsEstimate"
+    },
+    {
+      "id": "U5",
+      "key": "ancientFloorAppliesToReveal",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U6",
+      "key": "canKeepOptionsBeforeEchoReroll",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U7",
+      "key": "boneSideWithBothSidesOpen",
+      "status": "unverified",
+      "assume": "equal"
+    },
+    {
+      "id": "U8",
+      "key": "abyssMarkTierBonus",
+      "status": "unverified",
+      "assume": 0
+    },
+    {
+      "id": "U9",
+      "key": "greaterEssenceUsesCraftedSlot",
+      "status": "unverified",
+      "assume": true
+    },
+    {
+      "id": "U10",
+      "key": "alchemySideSplit",
+      "status": "unverified",
+      "assume": "drawAcrossLegalSides"
+    },
+    {
+      "id": "U11",
+      "key": "alchemyKeepsMagicAffixes",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U12",
+      "key": "desecratedCountsForFracture",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U13",
+      "key": "forgeUsesOrdinaryWeightBasis",
+      "status": "unverified",
+      "assume": true
+    },
+    {
+      "id": "U14",
+      "key": "bloodforgedOdds",
+      "status": "unverified",
+      "assume": "equalNoPercent"
+    },
+    {
+      "id": "U15",
+      "key": "forgingCanRepeatRemovedFamily",
+      "status": "unverified",
+      "assume": true
+    },
+    {
+      "id": "U16",
+      "key": "suggestWhittlingBesideMark",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U17",
+      "key": "greaterExaltationWithOneSlot",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U18",
+      "key": "refusalKeepsOmenArmed",
+      "status": "unverified",
+      "assume": true
+    },
+    {
+      "id": "U19",
+      "key": "vaalOutcomeWeights",
+      "status": "unverified",
+      "assume": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ]
+    },
+    {
+      "id": "U20",
+      "key": "infuserRecommendation",
+      "status": "unverified",
+      "assume": "lastStepOnlyNoOdds"
+    },
+    {
+      "id": "U21",
+      "key": "sanctifyChangesFracturedRoll",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U22",
+      "key": "socketAfterSanctifying",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U23",
+      "key": "lockPreviewsMultipleCurrencies",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U24",
+      "key": "lordOmenOnBeltsOrQuivers",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U25",
+      "key": "suggestBonesOnSceptres",
+      "status": "unverified",
+      "assume": false
+    },
+    {
+      "id": "U26",
+      "key": "exclusionUsesClientFamily",
+      "status": "unverified",
+      "assume": true
+    },
+    {
+      "id": "U27",
+      "key": "unrecognizedForgemarkGrade",
+      "status": "unverified",
+      "assume": "unknown"
+    },
+    {
+      "id": "U28",
+      "key": "alteredCollarboneOdds",
+      "status": "unverified",
+      "assume": null
+    },
+    {
+      "id": "U29",
+      "key": "essenceTierRespectsItemLevel",
+      "status": "unverified",
+      "assume": true
+    }
+  ],
+  "staleRuleBlocklist": [
+    "Omen of (?:Corruption|Homogenising\\w*|Greater Annulment|(?:Sinistral |Dextral )?(?:Alchemy|Coronation)|Recombination)",
+    "\\bRecombinator\\b",
+    "(?:three|two|multiple|identical|same)[^.!\\n]{0,24}Omens?[^.!\\n]{0,25}(?:stack|add up)",
+    "(?:several|multiple|two)[^.!\\n]{0,12}Essence modifiers?[^.!\\n]{0,20}(?:can|on an? item)",
+    "(?:several|multiple|two)[^.!\\n]{0,12}desecrat(?:ed|ion)[^.!\\n]{0,30}(?:may be added|can be added|per craft)",
+    "Greater (?:Orb of )?(?:Transmutation|Augmentation)[^.!\\n]{0,30}(?:floor|min(?:imum)?(?: level)?)[^.!\\n]{0,10}55",
+    "\\bany four modifiers?[^.!\\n]{0,20}Fractur",
+    "unrevealed[^.!\\n]{0,36}(?:fourth modifier|1.in.3 fracture)",
+    "Flux(?:es)?[^.!\\n]{0,28}(?:all|every)[^.!\\n]{0,12}resistances?",
+    "(?:quality cap|cap on quality)(?: (?:is|of|at))? 40%",
+    "sanctif(?:y|ication)[^.!\\n]{0,25}(?:80% to 120%|rerolls? first)",
+    "Astrid['’]s Creativity[^.!\\n]{0,28}(?:can be overwritten|then overwrite)",
+    "\\bVision Runes?\\b",
+    "(?:\\+[67][^.!\\n]{0,22}Spell(?: Skill)? Levels?[^.!\\n]{0,18}Staves|\\+[45][^.!\\n]{0,22}Spell(?: Skill)? Levels?[^.!\\n]{0,18}Wands)",
+    "\\bincreased Spell Damage prefixes\\b",
+    "flat critical(?: hit)? chance on martial weapons",
+    "\\bShields? (?:as|are) (?:a |one )?(?:single|unified|one)?\\s*class\\b",
+    "\\bCrimson (?:Copper|Leather|Silver)\\b",
+    "\\bReforging Bench\\b[^.!\\n]{0,12}(?:three|3) into (?:one|1)",
+    "\\b(?:Orb of (?:Scouring|Alteration)|Harvest Crafts?|Fossils?|Eldritch Currency|Veiled Orbs?|bench metamods?|imprints?)\\b",
+    "\\b1\\.0\\.0\\b[^.!\\n]{0,30}(?:ring|amulet)[^.!\\n]{0,24}(?:weights?|cast speed|life regeneration)"
+  ]
+}

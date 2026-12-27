@@ -1,0 +1,1085 @@
+{
+  "schema": 1,
+  "patch": "1.0.1",
+  "coverage": {
+    "essenceResults": "All 19 Essence families (Lesser/Normal/Greater/Perfect) and special Essences; exact per-class tier rolls mapped via craft-pack.",
+    "alloys": "All 13 released Verisium Alloys extracted from pinned MIT RePoE a81cb433.",
+    "catalysts": "All 13 released Breach Catalysts extracted from pinned MIT RePoE a81cb433.",
+    "bloodforged": "All 74 Bloodforged Conqueror suffixes extracted from pinned MIT RePoE a81cb433."
+  },
+  "floors": {
+    "Orb of Transmutation": {
+      "greater": 44,
+      "perfect": 70
+    },
+    "Orb of Augmentation": {
+      "greater": 44,
+      "perfect": 70
+    },
+    "Regal Orb": {
+      "greater": 35,
+      "perfect": 50
+    },
+    "Exalted Orb": {
+      "greater": 35,
+      "perfect": 50
+    },
+    "Chaos Orb": {
+      "greater": 35,
+      "perfect": 50
+    },
+    "Forgemark": {
+      "greater": 35,
+      "perfect": 50
+    },
+    "Ancient Bone": {
+      "ancient": 40
+    }
+  },
+  "essenceFamilies": {
+    "lesser": [
+      "Abrasion",
+      "Alacrity",
+      "Battle",
+      "Command",
+      "Electricity",
+      "Enhancement",
+      "Flames",
+      "Grounding",
+      "Haste",
+      "Ice",
+      "Insulation",
+      "Opulence",
+      "Ruin",
+      "Seeking",
+      "Sorcery",
+      "Thawing",
+      "the Body",
+      "the Infinite",
+      "the Mind"
+    ],
+    "normal": [
+      "Abrasion",
+      "Alacrity",
+      "Battle",
+      "Command",
+      "Electricity",
+      "Enhancement",
+      "Flames",
+      "Grounding",
+      "Haste",
+      "Ice",
+      "Insulation",
+      "Opulence",
+      "Ruin",
+      "Seeking",
+      "Sorcery",
+      "Thawing",
+      "the Body",
+      "the Infinite",
+      "the Mind"
+    ],
+    "greater": [
+      "Abrasion",
+      "Alacrity",
+      "Battle",
+      "Command",
+      "Electricity",
+      "Enhancement",
+      "Flames",
+      "Grounding",
+      "Haste",
+      "Ice",
+      "Insulation",
+      "Opulence",
+      "Ruin",
+      "Seeking",
+      "Sorcery",
+      "Thawing",
+      "the Body",
+      "the Infinite",
+      "the Mind"
+    ],
+    "perfect": [
+      "Abrasion",
+      "Alacrity",
+      "Battle",
+      "Command",
+      "Electricity",
+      "Enhancement",
+      "Flames",
+      "Grounding",
+      "Haste",
+      "Ice",
+      "Insulation",
+      "Opulence",
+      "Ruin",
+      "Seeking",
+      "Sorcery",
+      "Thawing",
+      "the Body",
+      "the Infinite",
+      "the Mind"
+    ]
+  },
+  "specialEssences": {
+    "Essence of Hysteria": {
+      "side": "byClass"
+    },
+    "Essence of Horror": {
+      "side": "suffix",
+      "level": 1
+    },
+    "Essence of Insanity": {
+      "side": "suffix",
+      "level": 1
+    },
+    "Essence of Delirium": {
+      "side": "prefix",
+      "level": 1
+    },
+    "Essence of the Abyss": {
+      "side": "either",
+      "level": 1
+    },
+    "Essence of the Breach": {
+      "side": "prefix",
+      "level": 72,
+      "crafted": true,
+      "fractured": true
+    },
+    "Essence of the Sanguar": {
+      "side": "suffix",
+      "level": 63,
+      "appliesTo": [
+        "Staves",
+        "Wands"
+      ]
+    },
+    "Bloodbound Essence": {
+      "side": "suffix",
+      "level": 63,
+      "appliesTo": [
+        "martial weapon"
+      ]
+    }
+  },
+  "alloys": [
+    "Adaptive Alloy",
+    "Celestial Alloy",
+    "Cyclonic Alloy",
+    "Expansive Alloy",
+    "Mystic Alloy",
+    "Prismatic Alloy",
+    "Protective Alloy",
+    "Runic Alloy",
+    "Sovereign Alloy",
+    "Swift Alloy",
+    "The Runebinder's Alloy",
+    "The Runefather's Alloy",
+    "Transcendent Alloy"
+  ],
+  "runes": {
+    "Serle's Triumph": {
+      "suffixBonus": 1
+    },
+    "Astrid's Creativity": {
+      "craftedBonus": 1,
+      "socketBound": true
+    },
+    "Kolr's Hunt": {
+      "opens": "Marksman",
+      "slot": "Gloves"
+    },
+    "Katla's Gloom": {
+      "opens": "Decay",
+      "slot": "Gloves"
+    },
+    "Vorana's Carnage": {
+      "opens": "Berserking",
+      "slot": "Helmets"
+    },
+    "Medved's Tending": {
+      "opens": "Soul",
+      "slot": "Body Armours"
+    },
+    "Uhtred's Sidereus": {
+      "opens": "Chronomancy",
+      "slot": "Boots"
+    },
+    "Thrud's Might": {
+      "opens": "Destruction",
+      "slot": "Weapons",
+      "excludes": [
+        "speed",
+        "critical"
+      ]
+    },
+    "Cadigan's Epiphany": {
+      "slot": "Gloves",
+      "replacesAugmentSocketsWithJewelSocket": true
+    }
+  },
+  "budgetRunes": {
+    "Greater Body Rune": {
+      "armourLife": 75
+    },
+    "Greater Desert Rune": {
+      "armourFireResistance": 18
+    },
+    "Greater Glacial Rune": {
+      "armourColdResistance": 18
+    },
+    "Greater Storm Rune": {
+      "armourLightningResistance": 18
+    },
+    "Greater Iron Rune": {
+      "armourDefences": 18,
+      "martialPhysicalDamage": 18,
+      "casterSpellDamage": 50
+    }
+  },
+  "bloodvials": {
+    "Bloodvial of Komaki": {
+      "side": "suffix",
+      "appliesTo": [
+        "weapon"
+      ]
+    },
+    "Bloodvial of Eldra": {
+      "side": "suffix",
+      "appliesTo": [
+        "armour",
+        "shield",
+        "focus",
+        "buckler"
+      ]
+    },
+    "Bloodvial of Rithva": {
+      "side": "suffix",
+      "appliesTo": [
+        "amulet",
+        "ring"
+      ]
+    },
+    "Bloodvial of Sevira": {
+      "side": "suffix",
+      "appliesTo": [
+        "amulet",
+        "belt"
+      ]
+    }
+  },
+  "baseOverrides": {
+    "Dusk Ring": [
+      1,
+      -1
+    ],
+    "Dusk Amulet": [
+      1,
+      -1
+    ],
+    "Gloam Ring": [
+      -1,
+      1
+    ],
+    "Gloam Amulet": [
+      -1,
+      1
+    ],
+    "Penumbra Ring": [
+      2,
+      -2
+    ],
+    "Penumbra Amulet": [
+      2,
+      -2
+    ],
+    "Tenebrous Ring": [
+      -2,
+      2
+    ],
+    "Tenebrous Amulet": [
+      -2,
+      2
+    ],
+    "Lament Amulet": [
+      -1,
+      0
+    ],
+    "Twisted Amulet": [
+      -1,
+      0
+    ],
+    "Portent Amulet": [
+      0,
+      -1
+    ],
+    "Distorted Amulet": [
+      0,
+      -1
+    ],
+    "Absent Amulet": [
+      -1,
+      -1
+    ]
+  },
+  "qualityOverrides": {
+    "Breach Ring": 20,
+    "Greatbow": 20,
+    "Warbow": 20
+  },
+  "additionalMarkets": {
+    "Currency": [
+      "Vaal Infuser",
+      "Orb of Extraction",
+      "Vaal Orb",
+      "Fracturing Orb",
+      "Divine Orb",
+      "Orb of Annulment",
+      "Orb of Alchemy",
+      "Orb of Chance",
+      "Artificer's Orb",
+      "Blacksmith's Whetstone",
+      "Armourer's Scrap",
+      "Arcanist's Etcher",
+      "Hinekora's Lock",
+      "Mirror of Kalandra",
+      "Architect's Orb"
+    ],
+    "Ritual": [
+      "Omen of Greater Exaltation",
+      "Omen of Sinistral Exaltation",
+      "Omen of Dextral Exaltation",
+      "Omen of Catalysing Exaltation",
+      "Omen of Whittling",
+      "Omen of Sinistral Erasure",
+      "Omen of Dextral Erasure",
+      "Omen of Sinistral Annulment",
+      "Omen of Dextral Annulment",
+      "Omen of Light",
+      "Omen of Sinistral Crystallisation",
+      "Omen of Dextral Crystallisation",
+      "Omen of Sinistral Necromancy",
+      "Omen of Dextral Necromancy",
+      "Omen of the Sovereign",
+      "Omen of the Liege",
+      "Omen of the Blackblooded",
+      "Omen of Abyssal Echoes",
+      "Omen of Putrefaction",
+      "Omen of the Blessed",
+      "Omen of Sanctification",
+      "Omen of Chance",
+      "Omen of the Ancients"
+    ],
+    "Abyss": [
+      "Gnawed Jawbone",
+      "Preserved Jawbone",
+      "Ancient Jawbone",
+      "Gnawed Rib",
+      "Preserved Rib",
+      "Ancient Rib",
+      "Gnawed Collarbone",
+      "Preserved Collarbone",
+      "Ancient Collarbone",
+      "Altered Collarbone",
+      "Preserved Cranium",
+      "Preserved Vertebrae"
+    ],
+    "Forgemarks": [
+      "Crimson Iron",
+      "Sanguine Iron",
+      "Sovereign Iron",
+      "Scarlet Hide",
+      "Incurable Hide",
+      "Undying Hide",
+      "Vermilion Gold",
+      "Auric Gold",
+      "Eternal Gold",
+      "Raw Bloodstone",
+      "Sanguar Resin",
+      "Sanguar Thread",
+      "Sanguar Oil"
+    ],
+    "Breach": [
+      "Adaptive Catalyst",
+      "Carapace Catalyst",
+      "Chayula's Catalyst",
+      "Esh's Catalyst",
+      "Flesh Catalyst",
+      "Necrotic Catalyst",
+      "Neural Catalyst",
+      "Reaver Catalyst",
+      "Sibilant Catalyst",
+      "Skittering Catalyst",
+      "Tul's Catalyst",
+      "Uul-Netol's Catalyst",
+      "Xoph's Catalyst"
+    ]
+  },
+  "bloodforgedSuffixes": [
+    {
+      "id": "ConquerorsAmuletBlindOnWarcry1",
+      "name": "of Blood",
+      "text": "Warcries inflict [Blind]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletBloodGroundBoost1",
+      "name": "of Blood",
+      "text": "Skills which can be boosted by Elemental Ground Surfaces can\nalso be Boosted by Blood Ground",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletGainDarknessChaosSkills1",
+      "name": "of Blood",
+      "text": "Gain 1 [Darkness] on [Hit] with [Chaos] Skills",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletImpurty1",
+      "name": "of Blood",
+      "text": "Grants Skill: Impurity",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletOpeningStrikeLeech1",
+      "name": "of Blood",
+      "text": "Opening Blows Leech 30% of [Physical] [Attack] Damage as Life",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletSigilOfPower1",
+      "name": "of Blood",
+      "text": "Grants Skill: Sigil of Power",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletSpellslinger1",
+      "name": "of Blood",
+      "text": "Grants Skill: Spellslinger",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletUnleash1",
+      "name": "of Blood",
+      "text": "Grants Skill: Unleash",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsAmuletWarcrySkillLevels1",
+      "name": "of Blood",
+      "text": "+(2-3) to Level of all [Warcry] Skill Gems",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltAdditionalCharmSlot1",
+      "name": "of Blood",
+      "text": "+1 [Charm] Slot",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltGrantsTriggerBloodNovaOnUsingLifeFlask1",
+      "name": "of Blood",
+      "text": "[Trigger] Blood Nova when you use a Life Flask",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltLeftRingEffect1",
+      "name": "of Blood",
+      "text": "(15-20)% increased bonuses gained from left Equipped Ring",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltMagebloodLegacy1",
+      "name": "of Blood",
+      "text": "Legacy of Legacy of &lt;Utility Flask&gt;",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltPurityOfFire1",
+      "name": "of Blood",
+      "text": "Grants Skill: Purity of Fire",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltPurityOfIce1",
+      "name": "of Blood",
+      "text": "Grants Skill: Purity of Ice",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltPurityOfLightning1",
+      "name": "of Blood",
+      "text": "Grants Skill: Purity of Lightning",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBeltRightRingEffect1",
+      "name": "of Blood",
+      "text": "(15-20)% increased bonuses gained from right Equipped Ring",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourAvoidArmourBreak1",
+      "name": "of Blood",
+      "text": "100% reduced Armour Break taken",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourDexAppliesToEle1",
+      "name": "of Blood",
+      "text": "(10-15)% of Evasion Rating also grants Elemental Damage reduction",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourGainLifeAsEnergyShield1",
+      "name": "of Blood",
+      "text": "Gain (5-10)% of maximum Life as Extra maximum Energy Shield",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourHeartOfIce1",
+      "name": "of Blood",
+      "text": "Grants Skill: Heart of Ice",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourImmuneToCorruptedBlood1",
+      "name": "of Blood",
+      "text": "Corrupted Blood cannot be inflicted on you",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourManaRecoupFromEle1",
+      "name": "of Blood",
+      "text": "(15-20)% of Elemental Damage taken Recouped as Life",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBodyArmourWitheringPresence1",
+      "name": "of Blood",
+      "text": "Grants Skill: Withering Presence",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBootsDecompose1",
+      "name": "of Blood",
+      "text": "Grants Skill: Decompose",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBootsImmuneToChill1",
+      "name": "of Blood",
+      "text": "Immune to Chill",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBootsImmuneToFreeze1",
+      "name": "of Blood",
+      "text": "Cannot be [Frozen]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBowAttacksRepeat1",
+      "name": "of Blood",
+      "text": "Repeatable Attacks have (15-25)% chance to [Repeat] an additional time",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBowNaturesArchonOnOvergrow1",
+      "name": "of Blood",
+      "text": "(20-30)% chance to gain Nature's Archon when your Plants Overgrow",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsBowPoisonOnHit1",
+      "name": "of Blood",
+      "text": "Always Poison on Hit with Attacks",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsCasterPhysicalSpellsInflictBleed1",
+      "name": "of Blood",
+      "text": "[Physical] [Spell] Hits inflict [Bleeding]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsCrossbowLastBoltBleeds1",
+      "name": "of Blood",
+      "text": "The final bolt of [Crossbow] Attacks inflicts [Bleeding] on [Hit]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsCrossbowMergingProjectiles1",
+      "name": "of Blood",
+      "text": "(15-25)% chance to double Projectiles of [Merging] Skills",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsDaggerAmbushingCorruptedBlood1",
+      "name": "of Blood",
+      "text": "[Ambushing] Hits inflict Corrupted Blood equal to (30-50)% of Damage",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsDaggerEngulfInDarknessChaosSkills1",
+      "name": "of Blood",
+      "text": "[Trigger] Engulf In Darkness on [Hit] with [Chaos] Skills",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGlovesApplyHauntedOnBlind1",
+      "name": "of Blood",
+      "text": "Inflict [Haunted] for 6 seconds on Blinding an enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGlovesBlindEffect1",
+      "name": "of Blood",
+      "text": "(40-50)% increased [Blind] Effect",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGlovesCriticalCullingStrike1",
+      "name": "of Blood",
+      "text": "Critical Strikes have Culling Strike",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGlovesPinConsumption1",
+      "name": "of Blood",
+      "text": "[Pinned] you inflict on Rare or Unique targets can be Consumed +1 time before being removed",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsSpendEnduranceChargeToTriggerCraterOnSlamLanding1",
+      "name": "of Blood",
+      "text": "Spend an Endurance Charge if able when you [Slam] to [Trigger] Crater",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsSpendFrenzyChargeToTriggerBuriedBladeOnHit1",
+      "name": "of Blood",
+      "text": "Spend a Frenzy Charge if able when Hitting an enemy to [Trigger] Buried Blade",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsSpendPowerChargeToTriggerMoonbeamOnHit1",
+      "name": "of Blood",
+      "text": "Spend a Power Charge if able when you [Hit] an enemy to [Trigger] Moonbeams",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerAcceleratedGrowthOnDrench1",
+      "name": "of Blood",
+      "text": "[Trigger] Accelerated Growth when you Drench an enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerBoneShrapnelOnPin1",
+      "name": "of Blood",
+      "text": "[Trigger] Bone Shrapnel when Pinning an enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerElementalDischargeOnConsumeIgnite1",
+      "name": "of Blood",
+      "text": "[Trigger] Elemental Discharge when you [Consume] [Ignite]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerFleshChunksOnKill1",
+      "name": "of Blood",
+      "text": "[Trigger] Flesh Chunks on kill",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerIceFragmentsOnHitVsFrozenEnemy1",
+      "name": "of Blood",
+      "text": "[Trigger] Ice Fragments when you [Hit] a [Frozen] enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerImpalingBladeOnHeavyStun1",
+      "name": "of Blood",
+      "text": "[Trigger] Impaling Blade when you Heavy Stun an enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerSkitteringStoneOnSlam1",
+      "name": "of Blood",
+      "text": "[Trigger] Skittering Stone on [Slam]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsGrantsTriggerToxicPustuleOnPoison1",
+      "name": "of Blood",
+      "text": "[Trigger] Toxic Pustule when you [Poison] an enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsHelmetGainGloryOnWarcry1",
+      "name": "of Blood",
+      "text": "Skills generate (3-5) [Glory] when you [Warcry]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsHelmetReducedCurseDuration1",
+      "name": "of Blood",
+      "text": "[Curse] Skills have (-30-50)% increased Skill Effect Duration",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsHelmetVampireShrines1",
+      "name": "of Blood",
+      "text": "[Shrine] Buffs you gain become Vampiric Shrine Buffs",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMaceSlamsInflictImpales1",
+      "name": "of Blood",
+      "text": "Impales (1-2) times on [Hit] with Slam Skills",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMarakethRingBreakArmourOnStun1",
+      "name": "of Blood",
+      "text": "Break (10-25)% of [Armour] on Heavy Stunning an Enemy",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMarakethRingEnemyStormElementalResistance1",
+      "name": "of Blood",
+      "text": "Enemies in your Storms have -(25-15)% to all Elemental [Resistances]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMarakethRingReservationEfficiency1",
+      "name": "of Blood",
+      "text": "(5-10)% increased [Reservation] [Efficiency] of Skills",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMarakethRingSkillSpeedInStorm1",
+      "name": "of Blood",
+      "text": "(10-12)% increased Skill Speed while in Storm Skills you use yourself",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMarakethRingWindSkillLevel1",
+      "name": "of Blood",
+      "text": "+1 to Level of all [Wind] Skill Gems",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsMeleeStrikesSplash1",
+      "name": "of Blood",
+      "text": "Strikes deal Splash Damage",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsQuarterstaffDazeOnHitChance1",
+      "name": "of Blood",
+      "text": "(10-20)% chance to [Daze] on [Hit]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsQuarterstaffFreezeConsumption1",
+      "name": "of Blood",
+      "text": "[Freeze] you inflict can be Consumed +1 times before being removed",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsSceptreAlliesGainRage1",
+      "name": "of Blood",
+      "text": "[Allies] in your [Presence] Regenerate 3 [Rage] per second if you have gained [Rage] [Recently]",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsSceptrePuppetMasterEffect1",
+      "name": "of Blood",
+      "text": "(20-30)% increased Effect of Puppet Master",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsShieldFociAdditionalTotem1",
+      "name": "of Blood",
+      "text": "+1 to maximum number of Summoned Totems",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsShieldFociCooldownRecovery1",
+      "name": "of Blood",
+      "text": "(20-30)% increased Cooldown Recovery Rate",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsShieldFociReducedCritDamageTaken1",
+      "name": "of Blood",
+      "text": "Hits against you have (75-100)% reduced Critical Damage Bonus",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsShieldMaxBlock1",
+      "name": "of Blood",
+      "text": "+(2-4)% to maximum [Block] chance",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsSpearCorruptedBlood1",
+      "name": "of Blood",
+      "text": "Inflicts Corrupted Blood equal to (25-35)% of [Physical] [Hit] Damage",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsSwordVampiricSandDisks1",
+      "name": "of Blood",
+      "text": "Your Sand Disks are Vampiric\n[Trigger] Blood Pool when your Sand Disks expire",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsTalismanAllFormsLunarBlessing1",
+      "name": "of Blood",
+      "text": "Lunar Blessing remains active in [Bear] and [Wyvern] Forms",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsTalismanAllFormsWalkingCalamity1",
+      "name": "of Blood",
+      "text": "Walking Calamity remains active in [Werewolf] and [Wyvern] Forms",
+      "level": 65
+    },
+    {
+      "id": "ConquerorsTrapExtractAdditionalImpale1",
+      "name": "of Blood",
+      "text": "(25-40)% [Surpassing] chance to extract an additional [Impale]",
+      "level": 65
+    }
+  ],
+  "metadataBaseIds": {
+    "abyssalbenchticketarmour": "Preserved Rib",
+    "abyssalbenchticketarmourhigh": "Ancient Rib",
+    "abyssalbenchticketarmourlow": "Gnawed Rib",
+    "abyssalbenchticketbreach": "Altered Collarbone",
+    "abyssalbenchticketjewel": "Preserved Cranium",
+    "abyssalbenchticketjewellery": "Preserved Collarbone",
+    "abyssalbenchticketjewelleryhigh": "Ancient Collarbone",
+    "abyssalbenchticketjewellerylow": "Gnawed Collarbone",
+    "abyssalbenchticketwaystone": "Preserved Vertebrae",
+    "abyssalbenchticketweapon": "Preserved Jawbone",
+    "abyssalbenchticketweaponhigh": "Ancient Jawbone",
+    "abyssalbenchticketweaponlow": "Gnawed Jawbone",
+    "conquerorsreforgearmour": "Incurable Hide",
+    "conquerorsreforgearmourhigh": "Undying Hide",
+    "conquerorsreforgearmourlow": "Scarlet Hide",
+    "conquerorsreforgearmourmodtier": "Sanguar Thread",
+    "conquerorsreforgeezomyte": "Bloodvial of Eldra",
+    "conquerorsreforgejewel": "Raw Bloodstone",
+    "conquerorsreforgejewellery": "Auric Gold",
+    "conquerorsreforgejewelleryhigh": "Eternal Gold",
+    "conquerorsreforgejewellerylow": "Vermilion Gold",
+    "conquerorsreforgejewellerymodtier": "Sanguar Oil",
+    "conquerorsreforgekarui": "Bloodvial of Komaki",
+    "conquerorsreforgemaraketh": "Bloodvial of Rithva",
+    "conquerorsreforgevampirejewellery": "Bloodvial of Sevira",
+    "conquerorsreforgeweapon": "Sanguine Iron",
+    "conquerorsreforgeweaponhigh": "Sovereign Iron",
+    "conquerorsreforgeweaponlow": "Crimson Iron",
+    "conquerorsreforgeweaponlowquest": "Sanguar Resin",
+    "conquerorsreforgeweaponmodtier": "Sanguar Resin",
+    "crimsoniron": "Sanguar Resin",
+    "currencyaddequipmentsocket": "Artificer's Orb",
+    "currencyaddmodtomagic": "Orb of Augmentation",
+    "currencyaddmodtomagic2": "Greater Orb of Augmentation",
+    "currencyaddmodtomagic3": "Perfect Orb of Augmentation",
+    "currencyaddmodtorare": "Exalted Orb",
+    "currencyaddmodtorare2": "Greater Exalted Orb",
+    "currencyaddmodtorare3": "Perfect Exalted Orb",
+    "currencyarmourquality": "Armourer's Scrap",
+    "currencyconquerorsbloodboundessence": "Bloodbound Essence",
+    "currencyconquerorssanguaressence": "Essence of the Sanguar",
+    "currencycorrupt": "Vaal Orb",
+    "currencycorruptedessenceabyss": "Essence of the Abyss",
+    "currencycorruptedessencebreach": "Essence of the Breach",
+    "currencycorruptedessencedelirium": "Essence of Delirium",
+    "currencycorruptedessencehorror": "Essence of Horror",
+    "currencycorruptedessencehysteria": "Essence of Hysteria",
+    "currencycorruptedessenceinsanity": "Essence of Insanity",
+    "currencyduplicate": "Mirror of Kalandra",
+    "currencyessenceally": "Essence of Command",
+    "currencyessenceattack": "Essence of Battle",
+    "currencyessenceattribute": "Essence of the Infinite",
+    "currencyessencecaster": "Essence of Sorcery",
+    "currencyessencechaos": "Essence of Ruin",
+    "currencyessencecold": "Essence of Ice",
+    "currencyessencecoldresist": "Essence of Thawing",
+    "currencyessencecritical": "Essence of Seeking",
+    "currencyessencedefences": "Essence of Enhancement",
+    "currencyessencefire": "Essence of Flames",
+    "currencyessencefireresist": "Essence of Insulation",
+    "currencyessencelife": "Essence of the Body",
+    "currencyessencelightning": "Essence of Electricity",
+    "currencyessencelightningresist": "Essence of Grounding",
+    "currencyessencemana": "Essence of the Mind",
+    "currencyessencephysical": "Essence of Abrasion",
+    "currencyessencerarity": "Essence of Opulence",
+    "currencyessencespeed": "Essence of Haste",
+    "currencyessencespeedcaster": "Essence of Alacrity",
+    "currencyfracturerare": "Fracturing Orb",
+    "currencygreateressenceally": "Greater Essence of Command",
+    "currencygreateressenceattack": "Greater Essence of Battle",
+    "currencygreateressenceattribute": "Greater Essence of the Infinite",
+    "currencygreateressencecaster": "Greater Essence of Sorcery",
+    "currencygreateressencechaos": "Greater Essence of Ruin",
+    "currencygreateressencecold": "Greater Essence of Ice",
+    "currencygreateressencecoldresist": "Greater Essence of Thawing",
+    "currencygreateressencecritical": "Greater Essence of Seeking",
+    "currencygreateressencedefences": "Greater Essence of Enhancement",
+    "currencygreateressencefire": "Greater Essence of Flames",
+    "currencygreateressencefireresist": "Greater Essence of Insulation",
+    "currencygreateressencelife": "Greater Essence of the Body",
+    "currencygreateressencelightning": "Greater Essence of Electricity",
+    "currencygreateressencelightningresist": "Greater Essence of Grounding",
+    "currencygreateressencemana": "Greater Essence of the Mind",
+    "currencygreateressencephysical": "Greater Essence of Abrasion",
+    "currencygreateressencerarity": "Greater Essence of Opulence",
+    "currencygreateressencespeed": "Greater Essence of Haste",
+    "currencygreateressencespeedcaster": "Greater Essence of Alacrity",
+    "currencyhinekoraslock": "Hinekora's Lock",
+    "currencyincursiondoublecorrupt": "Architect's Orb",
+    "currencyincursionextractallsocketablesbench": "Orb of Extraction",
+    "currencyincursionextractallsocketablescurrency": "Orb of Extraction",
+    "currencyjewelleryqualityattack": "Reaver Catalyst",
+    "currencyjewelleryqualityattribute": "Adaptive Catalyst",
+    "currencyjewelleryqualitycaster": "Sibilant Catalyst",
+    "currencyjewelleryqualitychaos": "Chayula's Catalyst",
+    "currencyjewelleryqualitycold": "Tul's Catalyst",
+    "currencyjewelleryqualitydefences": "Carapace Catalyst",
+    "currencyjewelleryqualityfire": "Xoph's Catalyst",
+    "currencyjewelleryqualitylife": "Flesh Catalyst",
+    "currencyjewelleryqualitylightning": "Esh's Catalyst",
+    "currencyjewelleryqualitymana": "Neural Catalyst",
+    "currencyjewelleryqualityminion": "Necrotic Catalyst",
+    "currencyjewelleryqualityphysical": "Uul-Netol's Catalyst",
+    "currencyjewelleryqualityspeed": "Skittering Catalyst",
+    "currencylesseressenceally": "Lesser Essence of Command",
+    "currencylesseressenceattack": "Lesser Essence of Battle",
+    "currencylesseressenceattribute": "Lesser Essence of the Infinite",
+    "currencylesseressencecaster": "Lesser Essence of Sorcery",
+    "currencylesseressencechaos": "Lesser Essence of Ruin",
+    "currencylesseressencecold": "Lesser Essence of Ice",
+    "currencylesseressencecoldresist": "Lesser Essence of Thawing",
+    "currencylesseressencecritical": "Lesser Essence of Seeking",
+    "currencylesseressencedefences": "Lesser Essence of Enhancement",
+    "currencylesseressencefire": "Lesser Essence of Flames",
+    "currencylesseressencefireresist": "Lesser Essence of Insulation",
+    "currencylesseressencelife": "Lesser Essence of the Body",
+    "currencylesseressencelightning": "Lesser Essence of Electricity",
+    "currencylesseressencelightningresist": "Lesser Essence of Grounding",
+    "currencylesseressencemana": "Lesser Essence of the Mind",
+    "currencylesseressencephysical": "Lesser Essence of Abrasion",
+    "currencylesseressencerarity": "Lesser Essence of Opulence",
+    "currencylesseressencespeed": "Lesser Essence of Haste",
+    "currencylesseressencespeedcaster": "Lesser Essence of Alacrity",
+    "currencymagicquality": "Arcanist's Etcher",
+    "currencymodvalues": "Divine Orb",
+    "currencyperfectessenceally": "Perfect Essence of Command",
+    "currencyperfectessenceattack": "Perfect Essence of Battle",
+    "currencyperfectessenceattribute": "Perfect Essence of the Infinite",
+    "currencyperfectessencecaster": "Perfect Essence of Sorcery",
+    "currencyperfectessencechaos": "Perfect Essence of Ruin",
+    "currencyperfectessencecold": "Perfect Essence of Ice",
+    "currencyperfectessencecoldresist": "Perfect Essence of Thawing",
+    "currencyperfectessencecritical": "Perfect Essence of Seeking",
+    "currencyperfectessencedefences": "Perfect Essence of Enhancement",
+    "currencyperfectessencefire": "Perfect Essence of Flames",
+    "currencyperfectessencefireresist": "Perfect Essence of Insulation",
+    "currencyperfectessencelife": "Perfect Essence of the Body",
+    "currencyperfectessencelightning": "Perfect Essence of Electricity",
+    "currencyperfectessencelightningresist": "Perfect Essence of Grounding",
+    "currencyperfectessencemana": "Perfect Essence of the Mind",
+    "currencyperfectessencephysical": "Perfect Essence of Abrasion",
+    "currencyperfectessencerarity": "Perfect Essence of Opulence",
+    "currencyperfectessencespeed": "Perfect Essence of Haste",
+    "currencyperfectessencespeedcaster": "Perfect Essence of Alacrity",
+    "currencyremovemod": "Orb of Annulment",
+    "currencyrerollrare": "Chaos Orb",
+    "currencyrerollrare2": "Greater Chaos Orb",
+    "currencyrerollrare3": "Perfect Chaos Orb",
+    "currencyupgrademagictorare": "Regal Orb",
+    "currencyupgrademagictorare2": "Greater Regal Orb",
+    "currencyupgrademagictorare3": "Perfect Regal Orb",
+    "currencyupgraderandomly": "Orb of Chance",
+    "currencyupgradetomagic": "Orb of Transmutation",
+    "currencyupgradetomagic2": "Greater Orb of Transmutation",
+    "currencyupgradetomagic3": "Perfect Orb of Transmutation",
+    "currencyupgradetorare": "Orb of Alchemy",
+    "currencyverisiumalloy1": "Runic Alloy",
+    "currencyverisiumalloy10": "Celestial Alloy",
+    "currencyverisiumalloy11": "Transcendent Alloy",
+    "currencyverisiumalloy12": "The Runebinder's Alloy",
+    "currencyverisiumalloy13": "The Runefather's Alloy",
+    "currencyverisiumalloy2": "Adaptive Alloy",
+    "currencyverisiumalloy3": "Protective Alloy",
+    "currencyverisiumalloy4": "Expansive Alloy",
+    "currencyverisiumalloy5": "Swift Alloy",
+    "currencyverisiumalloy6": "Cyclonic Alloy",
+    "currencyverisiumalloy7": "Prismatic Alloy",
+    "currencyverisiumalloy8": "Mystic Alloy",
+    "currencyverisiumalloy9": "Sovereign Alloy",
+    "currencyweaponquality": "Blacksmith's Whetstone",
+    "omenonabyssaddprefixes": "Omen of Sinistral Necromancy",
+    "omenonabyssaddsuffixes": "Omen of Dextral Necromancy",
+    "omenonabyssguarenteelichtypemod1": "Omen of the Sovereign",
+    "omenonabyssguarenteelichtypemod2": "Omen of the Liege",
+    "omenonabyssguarenteelichtypemod3": "Omen of the Blackblooded",
+    "omenonabyssrerolloptions": "Omen of Abyssal Echoes",
+    "omenonabyssveilallandcorrupt": "Omen of Putrefaction",
+    "omenonannulremoveabyssmod": "Omen of Light",
+    "omenonannulremoveprefixes": "Omen of Sinistral Annulment",
+    "omenonannulremovesuffixes": "Omen of Dextral Annulment",
+    "omenonchanceancientorb": "Omen of the Ancients",
+    "omenonchancenotdestroy": "Omen of Chance",
+    "omenonchaoslowestlevelmod": "Omen of Whittling",
+    "omenonchaosprefix": "Omen of Sinistral Erasure",
+    "omenonchaossuffix": "Omen of Dextral Erasure",
+    "omenondivinererollimplicits": "Omen of the Blessed",
+    "omenondivinesanctify": "Omen of Sanctification",
+    "omenonexaltaddprefixes": "Omen of Sinistral Exaltation",
+    "omenonexaltaddsuffixes": "Omen of Dextral Exaltation",
+    "omenonexaltaddtwomods": "Omen of Greater Exaltation",
+    "omenonexaltconsumequality": "Omen of Catalysing Exaltation",
+    "omenonperfectessenceprefix": "Omen of Sinistral Crystallisation",
+    "omenonperfectessencesuffix": "Omen of Dextral Crystallisation",
+    "runecold": "Glacial Rune",
+    "runecoldgreater": "Greater Glacial Rune",
+    "runecoldlesser": "Lesser Glacial Rune",
+    "runecoldperfect": "Perfect Glacial Rune",
+    "runeenhance": "Iron Rune",
+    "runeenhancegreater": "Greater Iron Rune",
+    "runeenhancelesser": "Lesser Iron Rune",
+    "runeenhanceperfect": "Perfect Iron Rune",
+    "runefire": "Desert Rune",
+    "runefiregreater": "Greater Desert Rune",
+    "runefirelesser": "Lesser Desert Rune",
+    "runefireperfect": "Perfect Desert Rune",
+    "runelife": "Body Rune",
+    "runelifegreater": "Greater Body Rune",
+    "runelifelesser": "Lesser Body Rune",
+    "runelifeperfect": "Perfect Body Rune",
+    "runelightning": "Storm Rune",
+    "runelightninggreater": "Greater Storm Rune",
+    "runelightninglesser": "Lesser Storm Rune",
+    "runelightningperfect": "Perfect Storm Rune",
+    "runewarpingadditionalcraftedmod": "Astrid's Creativity",
+    "runewarpingadditionalsuffix": "Serle's Triumph",
+    "runewarpingberserkerinfluence": "Vorana's Carnage",
+    "runewarpingcreatejewelsocket": "Cadigan's Epiphany",
+    "runewarpingdecayinfluence": "Katla's Gloom",
+    "runewarpingdestructioninfluence": "Thrud's Might",
+    "runewarpingmarksmaninfluence": "Kolr's Hunt",
+    "runewarpingsoulinfluence": "Medved's Tending",
+    "runewarpingtimeinfluence": "Uhtred's Sidereus"
+  }
+}

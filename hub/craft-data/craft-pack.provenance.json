@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "sourceRevision": "a81cb43314612d1f577f0ad08f413cc8a6f92f64",
+  "dataLicense": "MIT",
+  "approvalRef": "CHIEF-v23-CH6-REPOE-2026-12-27",
+  "inputHashes": {
+    "base_items.json": "6edd67b10939742279ee70cd5fe3823b97c146a6a72cd73620f6ad732d996914",
+    "mods.json": "0a8c8095f8d74c3689a9fa6422172c8dd511f92d8a534a5f9fb587d0b23dff0d",
+    "mods_by_base.json": "9dfd628c7777f0ab838aea16f7b48bb54a04106bf74ebc4f0ce37a0e51282404",
+    "LICENSE": "9b2634c6bb0725ccad41a75378656a988a3a425b240007f97a91cbf964507b7d"
+  },
+  "outputHashes": {
+    "craft-pack.json": "07132f7d3d84b3b36e609ddd00bee16c3c8e62327876b555a84ab32fdbc19b96",
+    "LICENSE_RePoE.txt": "ec78f1b763fb95809b1149917f07ea45934c8aaa4f59bbf12fa1fd2d743cbfa8"
+  }
+}

@@ -1,0 +1,203 @@
+'use strict';
+
+// Rules are versioned independently of market prices. No item or market I/O.
+const FLOOR_DATA = require('../../hub/craft-data/essences-and-floors.json');
+const LEDGER = require('../../hub/craft-data/rules-ledger.json');
+const LOCK = 1 << 16, CRAFT = 1 << 17, DESECRATE = 1 << 18;
+const MARK = 1 << 19, UP = 1 << 20, MG = 1 << 21, MP = 1 << 22, BLOOD = 1 << 23;
+const ID = LOCK - 1;
+const SIDES = ['prefix', 'suffix'];
+const key = x => typeof x === 'string' ? x.toLowerCase().replace(/[?']/g, '').replace(/[^a-z0-9]+/g, ' ').trim() : '';
+const idKey = x => typeof x === 'string' && /^[a-z0-9_./:-]{1,240}$/i.test(x);
+const own = (obj, name) => obj && Object.hasOwn(obj, name) ? obj[name] : undefined;
+const number = (x, lo, hi, label) => {
+  if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) fail('INPUT', 'Check ' + label + '.');
+  return x;
+};
+function fail(code, message) { throw Object.assign(new Error(message), { code }); }
+const rule = id => LEDGER.rules.find(row => row.id === id);
+
+function floorRows(rows, itemLevel, floor) {
+  if (itemLevel < floor) return [];
+  const families = new Map();
+  for (const row of rows) if (row.level <= itemLevel) {
+    const family = families.get(row.family) || [];
+    family.push(row); families.set(row.family, family);
+  }
+  return [...families.values()].flatMap(family => {
+    const passing = family.filter(row => row.level >= floor);
+    if (passing.length) return passing;
+    const top = Math.max(...family.map(row => row.level));
+    return family.filter(row => row.level === top);
+  });
+}
+
+const readLimits = (value, fallback) => {
+  const limits = value ?? fallback;
+  if (!Array.isArray(limits) || limits.length !== 2 || limits.some(n => !Number.isInteger(n) || n < 1 || n > 5) || limits[0] + limits[1] > 8) {
+    fail('INPUT', "Check the item's prefix and suffix limits.");
+  }
+  return limits;
+};
+
+function buildModel(request, { pack, weightProvider, exact=false } = {}) {
+  pack ||= require('../../hub/craft-data/craft-pack.json');
+  if (!request || !idKey(request.pool)) fail('INPUT', 'Choose a known crafting pool.');
+  const ids = own(pack.pools, request.pool);
+  if (!Array.isArray(ids) || !ids.length || ids.length > 1800) fail('INPUT', 'This crafting pool is unavailable.');
+  const base = request.baseId == null ? null : own(pack.bases, request.baseId);
+  if (request.baseId != null && base?.pool !== request.pool) fail('INPUT', 'The selected base does not belong to this crafting pool.');
+  const itemLevel = number(request.itemLevel, 1, 100, 'the item level');
+  if (!Number.isInteger(itemLevel) || itemLevel < (base?.level || 1)) fail('INPUT', 'Choose a legal item level for this base.');
+  const limits = readLimits(request.limits, [base?.prefixes || 3, base?.suffixes || 3]);
+  if (!Array.isArray(request.goals) || request.goals.length < 1 || request.goals.length > 6) fail('INPUT', 'Choose one to six goals.');
+  const goals = request.goals.map(g => {
+    if (!g || !SIDES.includes(g.side) || !Array.isArray(g.families) || !g.families.length || g.families.length > 12 ||
+      !g.families.every(idKey)) fail('INPUT', 'Choose a valid modifier family for every goal.');
+    const minLevel = number(g.minLevel ?? 0, 0, 100, 'the goal tier');
+    const count = number(g.count ?? 1, 1, 5, 'the number of goal slots');
+    if (!Number.isInteger(count)) fail('INPUT', 'Choose a whole number of goal slots.');
+    return { side: SIDES.indexOf(g.side), families: [...new Set(g.families)], minLevel, count };
+  });
+  for (const [i,g] of goals.entries()) {
+    if (goals.slice(0,i).some(h => h.side === g.side && h.families.some(f => g.families.includes(f)))) {
+      fail('INPUT', 'Combine overlapping goals so one modifier cannot count twice.');
+    }
+  }
+  if (SIDES.some((_,s) => goals.filter(g => g.side === s).reduce((n,g) => n + g.count, 0) > limits[s])) fail('INPUT', 'There are not enough modifier slots for those goals.');
+  const rows = [null], byId = new Map(), bases = new Set(), basis = new Set();
+  function add(id, data, extra = {}) {
+    if (!idKey(id) || !data || !SIDES.includes(data.side) || !idKey(data.family) ||
+        !Number.isInteger(data.level) || data.level < 1 || data.level > 100) fail('PACK', 'One modifier in this pool could not be verified.');
+    if (byId.has(id)) return rows[byId.get(id)];
+    const w = weightProvider?.resolve(id, { itemClass: base?.cls || '', stat: data.family }) || { weight: 1, basis: 'equal' };
+    if (!Number.isFinite(w.weight) || w.weight <= 0 || w.weight > 2e9) fail('INPUT', 'Check the local modifier weights.');
+    const row = { ...data, ...extra, index: rows.length, id, side: SIDES.indexOf(data.side), weight: w.weight };
+    row.goal = goals.findIndex(g => g.side === row.side && g.families.includes(row.family) && row.level >= g.minLevel);
+    if (!row.virtual) basis.add(w.basis);
+    rows.push(row); byId.set(id, row.index);
+    return row;
+  }
+  for (const id of ids) { add(id, own(pack.mods,id)); bases.add(id); }
+  const regular = rows.slice(1);
+  // Optional pools must be pinned by the bundled data, never filled in from labels or caller text.
+  const materialRules = [];
+  for (const [mat, entry] of Object.entries(pack.materialResults || {})) {
+    const selected = own(entry?.byPool, request.pool);
+    const grade = entry?.grade;
+    if (!selected || !['lesser','normal','greater','perfect','special','alloy'].includes(grade)) continue;
+    const id = typeof selected === 'string' ? selected : selected.id;
+    const mod = own(pack.mods,id);
+    if (!mod || (mod.from === 'roll' && !bases.has(id))) continue;
+    if (mod.level <= itemLevel) materialRules.push({ material: mat, grade, row: add(id,mod), fractured: entry.fractured === true });
+  }
+  const locked = SIDES.map(side => add('_hidden_' + side, { side, level: 1, family: '_unknown_' + side, name: 'Hidden modifier' }, { virtual: true }));
+  const revealRows = [[],[]];
+  for (const entry of (own(pack.revealResults, request.pool) || [])) {
+    const mod = own(pack.mods,entry?.id);
+    if (mod && mod.level <= itemLevel && ['ordinary','ulaman','amanamu','kurgal'].includes(entry.kind)) {
+      const row = add(entry.id, mod); revealRows[row.side].push({ row, kind: entry.kind });
+    }
+  }
+  for (const g of goals) {
+    const possible = new Set(rows.slice(1).filter(r => !r.virtual && r.side === g.side && r.level <= itemLevel && r.level >= g.minLevel &&
+      (bases.has(r.id) || materialRules.some(x => x.row === r) || revealRows.flat().some(x => x.row === r)) && g.families.includes(r.family)).map(r => r.family));
+    if (possible.size < g.count) fail('UNREACHABLE', 'One of the goals cannot roll at this item level in this verified pool.');
+  }
+  const floors = new Map([0,35,40,44,50,70].map(f => [f, floorRows(regular, itemLevel, f)]));
+  // Full-family model for small graphs; larger pools use the Blueprint's
+  // level-band/slot summary so ordinary junk does not explode the state count.
+  // Preserve exact families for all goals and verified guaranteed modifiers.
+  const compact = !exact && regular.length > 55;
+  const collapse = new Map(), buckets = new Map();
+  const keepFamilies = new Set([...goals.flatMap(g=>g.families),...materialRules.map(m=>m.row.family),
+    ...revealRows.flat().map(x=>x.row.family)]);
+  const exactFamilyKeep = new Set([...materialRules.map(m=>m.row.family),...revealRows.flat().map(x=>x.row.family)]);
+  const minGoalLevel = Math.min(...goals.map(g=>g.minLevel));
+  const junkFamilyCount = SIDES.map((_,s)=>new Set(regular.filter(r=>r.side===s&&!keepFamilies.has(r.family)).map(r=>r.family)).size);
+  if (compact) for (const row of regular) {
+    const preserveFamily=keepFamilies.has(row.family);
+    // Guaranteed modifiers keep their precise level for blocked-family and floor validation.
+    if (materialRules.some(m=>m.row===row) || revealRows.some(list=>list.some(x=>x.row===row))) continue;
+    const goalGroup = goals.findIndex(g => g.side === row.side && g.families.includes(row.family));
+    const useFlexGroup = goalGroup >= 0 && goals[goalGroup].families.length > 1 && !exactFamilyKeep.has(row.family);
+    const familyKey = useFlexGroup ? `_goal_group_${goalGroup}` : (preserveFamily ? row.family : '*');
+    const signature = [row.side,familyKey,row.goal,row.level<minGoalLevel?'lower':'other'].join(':');
+    let representative=buckets.get(signature);
+    if(!representative){
+      representative={ ...row,index:rows.length,abstract:true,junk:!preserveFamily,
+        flexCount: useFlexGroup ? goals[goalGroup].families.length : 1,
+        level:row.level,
+        family: useFlexGroup ? `_goal_group_${goalGroup}` : (preserveFamily?row.family:'_ordinary_unwanted_'+row.side),
+        name: preserveFamily?row.name:'Unwanted modifier' };
+      rows.push(representative);buckets.set(signature,representative);
+    }
+    representative.level=Math.min(row.level,representative.level);
+    collapse.set(row.index,representative.index);
+  }
+  const compactFloors = new Map();
+  if (compact) {
+    for (const [f, list] of floors) {
+      const byIdx = new Map();
+      for (const row of list) {
+        const idx = collapse.get(row.index) || row.index;
+        let entry = byIdx.get(idx);
+        if (!entry) {
+          entry = { idx, rep: rows[idx], baseWeight: 0, tagWeights: null };
+          byIdx.set(idx, entry);
+        }
+        entry.baseWeight += row.weight;
+        if (Array.isArray(row.tags) && row.tags.length) {
+          if (!entry.tagWeights) entry.tagWeights = new Map();
+          for (const t of row.tags) entry.tagWeights.set(t, (entry.tagWeights.get(t) || 0) + row.weight);
+        }
+      }
+      compactFloors.set(f, [...byIdx.values()]);
+    }
+  }
+  const canonical = list => list.map(slot=>(slot&~ID)|(collapse.get(slot&ID)||(slot&ID))).sort((a,b)=>a-b);
+  return { pack, base, pool:request.pool, goals, limits, itemLevel, byId, rows, floors, compactFloors, materialRules, revealRows,
+    compact,collapse,canonical,junkFamilyCount,keepFamilies,
+    hidden: locked.map(r => r.index | DESECRATE), basis: basis.size === 1 ? [...basis][0] : 'mixed estimates',
+    ruleVersion: LEDGER.ruleVersion + '/planner-2' };
+}
+
+function hitMask(model, slots) {
+  const hits = new Int8Array(model.goals.length);
+  for (const slot of slots) {
+    if (slot & MARK) continue;
+    const g = model.rows[slot & ID].goal;
+    if (g >= 0) hits[g]++;
+  }
+  return hits.reduce((mask,n,i) => n >= model.goals[i].count ? mask | (1 << i) : mask, 0);
+}
+function countBits(n) { let sum=0; for (;n;n &= n-1) sum++; return sum; }
+function rootState(model, item) {
+  if (!item) return { rarity:0, slots:[] };
+  const rarity = ['normal','magic','rare'].indexOf(key(item.rarity));
+  if (rarity < 0 || item.corrupted || item.sanctified || item.mirrored || item.unidentified || item.isShortFormat ||
+      item.unresolvedLines?.length || item.unreadLines?.length) fail('INPUT','Use an identified, unaltered full in-game copy.');
+  if (!Array.isArray(item.mods) || item.mods.length > 8 ||
+      (item.itemLevel != null && item.itemLevel !== model.itemLevel) ||
+      (item.baseId != null && item.baseId !== model.base?.id && own(model.pack.bases, item.baseId) !== model.base)) fail('INPUT','Check that the pasted item matches the plan base.');
+  const families = new Set();
+  const slots = item.mods.map(m => {
+    const side = SIDES.indexOf(m?.side);
+    let i = model.byId.get(m?.id);
+    const flagMark = ({normal:MARK,greater:MARK|MG,perfect:MARK|MP,upgrading:MARK|UP,blood:MARK|BLOOD})[m?.mark];
+    if (m?.unrevealed && side >= 0) return model.hidden[side];
+    if (flagMark && side >= 0 && !(flagMark & UP)) i ||= model.hidden[side] & ID;
+    const row = model.rows[i];
+    if (!row || row.side !== side || (row.virtual && !flagMark) || (m.mark && !flagMark) ||
+        (!row.virtual && !flagMark && families.has(row.family))) fail('UNVERIFIED_ITEM','A pasted modifier could not be safely matched to this pool.');
+    if (!row.virtual && !flagMark) families.add(row.family);
+    return i | (m.fractured ? LOCK : 0) | (m.crafted ? CRAFT : 0) | (m.desecrated ? DESECRATE : 0) | (flagMark || 0);
+  }).sort((a,b)=>a-b);
+  if ((rarity===0 && slots.length) || (rarity===1 && slots.length>2) ||
+      SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>model.limits[i]) ||
+      (rarity===1 && SIDES.some((_,i)=>slots.filter(s=>model.rows[s&ID].side===i).length>1))) fail('INPUT','The copied item has conflicting modifier slots.');
+  return { rarity, slots };
+}
+
+module.exports = { FLOOR_DATA, LEDGER, rule, key, own, number, fail, floorRows, buildModel, hitMask, countBits,
+  rootState, ID, LOCK, CRAFT, DESECRATE, MARK, UP, MG, MP, BLOOD, SIDES };

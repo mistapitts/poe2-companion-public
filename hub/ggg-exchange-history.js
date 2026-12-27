@@ -6,6 +6,8 @@ const UNPUBLISHED_RETRY_MS = 60_000;
 const HOUR = 3600;
 const MAX_FALLBACK_HOURS = 24;
 const finite = Number.isFinite;
+const CRAFTING_RETENTION_HOURS = 48;
+const CRAFT_MATERIALS = require('./craft-data/essences-and-floors.json');
 const key = value => String(value || '').trim().toLowerCase().replace(/['’]/g,'').replace(/[\s_]+/g,'-');
 function finishedHour(now=Date.now()) {return Math.floor(now/1000/HOUR)*HOUR-HOUR;}
 function exchangeUrl(hour,now=Date.now()){
@@ -96,8 +98,45 @@ const canonicalShort = raw => {
   if (DELIRIUM_ALIASES.has(id)) return DELIRIUM_ALIASES.get(id);
   return Object.hasOwn(SHORT_ALIASES,id) ? SHORT_ALIASES[id] : id;
 };
+const CRAFT_ITEMS = new Map();
+const CRAFT_ALIASES = new Map();
+function addCraftMaterial(name, category) {
+  const alias = key(name);
+  const id = Object.hasOwn(SHORT_ALIASES, alias) ? SHORT_ALIASES[alias] : alias;
+  CRAFT_ITEMS.set(id, { id, name, category });
+  for (const form of [alias, id, alias.replace(/-orb(?:-of)?(?=-|$)/, '')]) {
+    if (form) CRAFT_ALIASES.set(form, id);
+  }
+}
+for (const [category, names] of Object.entries(CRAFT_MATERIALS.additionalMarkets)) {
+  for (const name of names) addCraftMaterial(name, category);
+}
+for (const name of Object.keys(CRAFT_MATERIALS.floors).filter(name => /Orb/.test(name))) {
+  addCraftMaterial(name, 'Currency');
+  for (const grade of ['Greater', 'Perfect']) addCraftMaterial(grade + ' ' + name, 'Currency');
+}
+for (const [grade, families] of Object.entries(CRAFT_MATERIALS.essenceFamilies)) {
+  const prefix = grade === 'normal' ? '' : grade[0].toUpperCase() + grade.slice(1) + ' ';
+  for (const family of families) addCraftMaterial(prefix + 'Essence of ' + family, 'Essences');
+}
+for (const name of Object.keys(CRAFT_MATERIALS.specialEssences)) addCraftMaterial(name, 'Essences');
+for (const name of CRAFT_MATERIALS.alloys) addCraftMaterial(name, 'Currency');
+for (const name of Object.keys(CRAFT_MATERIALS.bloodvials)) addCraftMaterial(name, 'Forgemarks');
+for (const name of Object.keys(CRAFT_MATERIALS.runes)) addCraftMaterial(name, 'Runes');
+for (const family of ['Body', 'Desert', 'Glacial', 'Storm', 'Iron']) {
+  for (const grade of ['', 'Lesser ', 'Greater ', 'Perfect ']) addCraftMaterial(grade + family + ' Rune', 'Runes');
+}
+const craftingPriceKey = name => {
+  if (typeof name !== 'string' || name.length > 200) return null;
+  const slug = key(name);
+  const id = CRAFT_ALIASES.get(slug) || (Object.hasOwn(SHORT_ALIASES, slug) ? SHORT_ALIASES[slug] : slug);
+  return CRAFT_ITEMS.has(id) ? id : null;
+};
+
+const craftingMaterialName = value => CRAFT_ITEMS.get(craftingPriceKey(value))?.name || null;
+
 // Only explicit names are priced. Unknown IDs are never turned into display names.
-function marketItem(raw) {
+function marketItem(raw, crafting = false) {
   if (typeof raw!=='string' || raw.length>200) return null;
   const meta=/^Metadata\/Items\/(?:[a-z0-9_-]+\/)*([a-z0-9_-]+)$/i.exec(raw);
   if (!meta && !/^[a-z0-9_-]+$/i.test(raw)) return null;
@@ -108,11 +147,18 @@ function marketItem(raw) {
     const lineage=slug.replace(/^lineage-(?:support-gem-)?/,'');
     id=OTHER_ITEMS[lineage]?.[1] === 'LineageSupportGems' ? lineage : slug;
   }
+  if (crafting) {
+    if (meta && !id && CRAFT_MATERIALS.metadataBaseIds && Object.hasOwn(CRAFT_MATERIALS.metadataBaseIds, base)) {
+      id = craftingPriceKey(CRAFT_MATERIALS.metadataBaseIds[base]);
+    }
+    if (!meta) id = craftingPriceKey(raw) || id;
+    return CRAFT_ITEMS.get(id) || null;
+  }
   if (!id || !Object.hasOwn(EXCHANGE_ITEMS,id)) return null;
   const [name,category]=EXCHANGE_ITEMS[id];
   return {id,name,category};
 }
-function aggregate(markets,league) {
+function marketGraph(markets,league,crafting = false) {
   const sums=new Map(), items=new Map();
   for(const row of markets) {
     if(typeof row?.league!=='string' || key(row.league)!==key(league))continue;
@@ -121,7 +167,7 @@ function aggregate(markets,league) {
     const legs=Object.entries(traded);
     if (legs.length!==2) continue;
     const [[x,na],[y,nb]]=legs;
-    const left=marketItem(x), right=marketItem(y);
+    const left=marketItem(x,crafting), right=marketItem(y,crafting);
     if (!left || !right || left.id===right.id || !finite(na) || !finite(nb) || na<=0 || nb<=0) continue;
     const {id:a}=left, {id:b}=right;
     items.set(a,items.get(a) || left); items.set(b,items.get(b) || right);
@@ -133,6 +179,10 @@ function aggregate(markets,league) {
     };
     add(a,b,na,nb);add(b,a,nb,na);
   }
+  return { sums, items };
+}
+function aggregate(markets,league) {
+  const { sums, items } = marketGraph(markets,league);
   const price=(a,b)=>{
     const v=sums.get(a)?.get(b);
     return v?.every(Number.isFinite)&&v[0]>0 ? v[1]/v[0] : null;
@@ -151,6 +201,93 @@ function aggregate(markets,league) {
   rates.sort((a,b)=>b.exaltedValue-a.exaltedValue||a.name.localeCompare(b.name));
   return {rates,divineExaltedRate:divine,chaosExaltedRate:chaos};
 }
+function aggregateCrafting(markets, league) {
+  const { sums, items } = marketGraph(markets, league, true);
+  const ratio = (a,b) => {
+    const [base, quote] = sums.get(a)?.get(b) || [];
+    return finite(base) && finite(quote) && base > 0 && quote > 0 ? quote / base : null;
+  };
+  const anchors = new Map([['exalted', 1]]);
+  for (const id of ['chaos', 'divine']) {
+    const direct = ratio(id, 'exalted');
+    if (direct) anchors.set(id, direct);
+  }
+  for (const [id, other] of [['chaos','divine'], ['divine','chaos']]) {
+    const cross = ratio(id, other);
+    if (!anchors.has(id) && cross && anchors.has(other)) anchors.set(id, cross * anchors.get(other));
+  }
+  const rows = [];
+  for (const [id, pairs] of sums) {
+    let units = 0, value = 0;
+    for (const [against, [base, received]] of pairs) {
+      if (!anchors.has(against) || !finite(base) || !finite(received)) continue;
+      units += base;
+      value += received * anchors.get(against);
+    }
+    const ex = anchors.get(id) ?? (units > 0 ? value / units : null);
+    if (!finite(ex) || ex <= 0 || !finite(units) || units <= 0) continue;
+    rows.push({ ...items.get(id), ex, units });
+  }
+  return rows;
+}
+
+function estimateCraftingPrices(snapshots, { league, now = Date.now(), newLeague = false } = {}) {
+  const latestFinished = finishedHour(now);
+  const grouped = new Map();
+  const hours = new Set();
+  for (const snapshot of snapshots) {
+    const hour = snapshot?.hour;
+    if (!Number.isSafeInteger(hour) || hour < 0 || hour % HOUR || hour > latestFinished ||
+        now / 1000 - (hour + HOUR) > CRAFTING_RETENTION_HOURS * HOUR || hours.has(hour)) continue;
+    hours.add(hour);
+    for (const row of snapshot.rates || []) {
+      if (!row?.id || !finite(row.ex) || row.ex <= 0 || !finite(row.units) || row.units <= 0) continue;
+      if (!grouped.has(row.id)) grouped.set(row.id, new Map());
+      grouped.get(row.id).set(hour, { ...row, hour });
+    }
+  }
+  const rates = [];
+  const medianOf = values => {
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  };
+  for (const series of grouped.values()) {
+    const quotes = [...series.values()].sort((a,b) => b.hour - a.hour);
+    const latest = quotes[0];
+    const units = latest.hour === latestFinished ? latest.units : 0;
+    const thin = newLeague === true || units < 20;
+    const intervalHours = thin ? 24 : 6;
+    const window = quotes.filter(row => latest.hour - row.hour < intervalHours * HOUR);
+    const values = window.map(row => row.ex).sort((a,b) => a-b);
+    const median = medianOf(values);
+    const low = values[0], high = values[values.length-1], spread = high-low;
+    // The reference range is from hourly traded prices, not bid/ask quotes.
+    const buyEstimateEx = thin ? Math.max(high, median + spread/2) : median + spread/2;
+    const stale = now / 1000 - latest.hour > 3 * HOUR;
+    const day = quotes.filter(row => [23, 24, 25].includes((latest.hour-row.hour)/HOUR))
+      .sort((a,b) => Math.abs(latest.hour-a.hour-24*HOUR)-Math.abs(latest.hour-b.hour-24*HOUR))[0];
+    const move = day ? (latest.ex/day.ex) ** (24*HOUR / (latest.hour-day.hour)) - 1 : null;
+    rates.push({ id:latest.id,name:latest.name,category:latest.category,league,source:'ggg',hour:latest.hour,
+      updatedAt:new Date(latest.hour*1000).toISOString(),ex:median,low,high,spread,buyEstimateEx,sellEstimateEx:low,
+      exaltedValue:buyEstimateEx,exactExaltedValue:buyEstimateEx,exaltedConversionVerified:true,
+      units,observedUnits:latest.units,thin,stale,samples:window.length,trend:move > .25 ? 'rising' : move < -.25 ? 'falling' : null });
+  }
+  return rates.sort((a,b) => a.id.localeCompare(b.id));
+}
+
+const GOLD_PER_UNIT = new Map([['exalted',120],['chaos',160],['divine',800],['annul',1000]]);
+function estimateCraftingGold(items) {
+  let knownGold = 0;
+  const unpriced = [];
+  for (const row of (Array.isArray(items) ? items : []).slice(0, 300)) {
+    const id = craftingPriceKey(row?.id || row?.name);
+    if (!Number.isSafeInteger(row?.quantity) || row.quantity <= 0 || row.quantity > 10000000) continue;
+    if (!GOLD_PER_UNIT.has(id)) { unpriced.push(id || String(row?.id || row?.name || 'Unknown item').slice(0,120)); continue; }
+    knownGold += GOLD_PER_UNIT.get(id) * row.quantity;
+  }
+  return { knownGold, complete: !unpriced.length, unpriced: [...new Set(unpriced)] };
+}
+
 function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now,answerTimeoutMs=8000,downloadTimeoutMs=12000}={}) {
   async function deadline(work, ms, control) {
     let timer;
@@ -182,7 +319,7 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
   }
   const output=(snapshot,league,cached)=>({...aggregate(snapshot.markets,league),hour:snapshot.hour,cached,
     possiblyTruncated:snapshot.markets.length>=5000});
-  return async function exchangeHistory(league,{forceRefresh=false}={}) {
+  async function exchangeHistory(league,{forceRefresh=false}={}) {
     const hour=finishedHour(now());
     if (now() < rateLimitUntil) {
       if (freshFor(saved,hour)) return output(saved,league,true);
@@ -228,6 +365,31 @@ function createExchangeHistory({fetchImpl=(...args)=>fetch(...args),now=Date.now
       return output(snapshot,league,Boolean(newer) || completed.cached);
     }
     return output(saved,league,true);
+  }
+  // Cache compact crafting observations separately; never extend the Trade/Price Check cache.
+  // Collect only successfully published observations from existing calls, with no historical backfill.
+  const craftObservations = new Map();
+  exchangeHistory.getCraftingRates = async function getCraftingRates(league, { forceRefresh=false, newLeague=false } = {}) {
+    const leagueKey = key(league);
+    if (!leagueKey || leagueKey.length > 100) throw new RangeError('A league is required.');
+    let response, issue;
+    try { response = await exchangeHistory(league,{forceRefresh}); } catch (error) { issue=error; }
+    const hour=finishedHour(now());
+    const observations=craftObservations.get(leagueKey) || new Map();
+    if (response && saved?.hour===response.hour && (!observations.has(response.hour) || !response.cached)) {
+      const rates=aggregateCrafting(saved.markets,league);
+      if (rates.length) observations.set(response.hour,{hour:response.hour,rates,possiblyTruncated:response.possiblyTruncated});
+    }
+    for (const at of observations.keys()) if (at > hour || now()/1000-(at+HOUR) > CRAFTING_RETENTION_HOURS*HOUR) observations.delete(at);
+    craftObservations.delete(leagueKey);
+    if (observations.size) craftObservations.set(leagueKey,observations);
+    while (craftObservations.size > 8) craftObservations.delete(craftObservations.keys().next().value);
+    const rates=estimateCraftingPrices([...observations.values()],{league,now:now(),newLeague});
+    if (!rates.length && issue) throw issue;
+    return {league,source:'ggg',hour:rates.length ? Math.max(...rates.map(row=>row.hour)) : null,rates,
+      possiblyTruncated:[...observations.values()].some(row=>row.possiblyTruncated),usingLastKnown:Boolean(issue || response?.cached && response.hour!==hour)};
   };
+  return exchangeHistory;
 }
-module.exports={ deliriumEmotionId, USER_AGENT, ROOT, finishedHour, exchangeUrl, aggregate, createExchangeHistory };
+module.exports={ deliriumEmotionId, USER_AGENT, ROOT, finishedHour, exchangeUrl, aggregate, createExchangeHistory,
+  aggregateCrafting, estimateCraftingPrices, estimateCraftingGold, craftingPriceKey, craftingMaterialName };
