@@ -49,7 +49,7 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
       assert.match(String(url),/^https:\/\/generativelanguage\.googleapis\.com\//,'No provider except the synthetic model fixture');
       const body=JSON.parse(init.body || '{}');
       calls.push(body);
-      return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(response)}]},finishReason:'STOP'}]}),
+      return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(typeof response==='function'?response(calls.length):response)}]},finishReason:'STOP'}]}),
         {headers:{'content-type':'application/json'}});
     },
   });
@@ -61,7 +61,7 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
   const configured=await post('/api/settings',{...apiSettings,...extraSettings});
   assert.equal(configured.status,200);
   const ask=async question=>{const result=await post('/api/build/chat',{build,...question}); assert.equal(result.status,200); return result.json();};
-  return {calls,lookedUp,post,ask};
+  return {calls,lookedUp,post,ask,base};
 }
 
 test('an authenticated mention loads only the matching read-only saved snapshot and sends only the compact diff',async t=>{
@@ -289,4 +289,237 @@ test('the desktop reader never follows a linked file or accepts a mismatched own
     assert.equal(bridge.readCoachSavedBuild(linked),null);
     assert.equal(fs.readFileSync(other,'utf8'),before);
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// RC1 audit findings, through the real Hub and the real overlay page
+// ---------------------------------------------------------------------------------------------------------------
+const {parsePobXml}=require('../hub/pob-parser');
+const promptOf=call=>call.contents.flatMap(row=>row.parts).map(part=>part.text || '').join('\n');
+const codesOf=result=>result.verificationWarnings.map(row=>row.code);
+/** One question whose first reply asks for calculations, and the follow-up with the results of the desktop. */
+async function askWithSims(t,{simRequests,simulationResults,answer,changes=[],own=build,change={}}) {
+  const hub=await makeHub(t,{response:call=>call===1?{answer:'',simRequests}:{answer,changes,simRequests:[]}});
+  const question='What should I change on this character?';
+  const first=await hub.ask({build:own,question});
+  assert.ok(first.simFollowupToken);
+  const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,simulationResults,...change});
+  return {result,prompt:promptOf(hub.calls.at(-1))};
+}
+
+test('RC2-01 an explicit refusal sends no search tool, whatever else the question says',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const question of ['Do not verify this online','Please check my build without searching the web','Check the patch notes, but offline only.']) {
+    await hub.ask({question,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined,question);
+  }
+  await hub.ask({question:'Please check my build without searching the web',webSearch:true});
+  assert.equal(hub.calls.at(-1).tools,undefined,'The written refusal also wins over the box');
+  await hub.ask({question:"Don't check my old build, only this one.",webSearch:true});
+  assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],'This is no refusal of the web');
+});
+
+const gearXml=(name,roll)=>pobXml({name}).replace(/<Items[\s\S]*<\/Items>/,()=>{
+  const items=[['Weapon 1',`Rarity: RARE\nFixture Pike\nHardwood Spear\n--------\nItem Level: 70\n${roll}% increased Physical Damage`],
+    ...['Amulet','Belt','Helmet','Ring 1','Ring 2'].map(slot=>[slot,`Rarity: RARE\nFixture ${slot}\nIron Crown\n--------\nItem Level: 70\n+20 to maximum Life`]),
+    ['Flask 2',"Rarity: UNIQUE\nLavianga's Spirits\nUltimate Mana Flask\n--------\nItem Level: 60\n50% increased Amount Recovered"]];
+  return '<Items activeItemSet="1">'+items.map(([,text],i)=>`<Item id="${i+1}">${text}</Item>`).join('')+
+    '<ItemSet id="1">'+items.map(([slot],i)=>`<Slot name="${slot}" itemId="${i+1}"/>`).join('')+'</ItemSet></Items>';
+});
+const imported=(name,roll)=>({...parsePobXml(gearXml(name,roll),{overrideCharacterName:name}),importSource:'pob2'});
+
+test('RC2-02 RC2-03 two imports with the same gear and flask differ only in the weapon that got worse',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},ai:[sampleAnswer],
+    builds:[imported('Hero',108),imported(savedName,212)]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.deepEqual(saved.flasks.map(row=>[row.slot,row.name]),[['Flask 2',"Lavianga's Spirits"]]);
+  assert.equal(saved.equipmentComplete,true);
+  await ask(page,'Compare my current setup with fixture lightning spear.');
+  const comparison=page.prompts.at(-1).split('[Saved Build Comparison]')[1];
+  assert.match(comparison,/Gear: Weapon 1: Fixture Pike → Fixture Pike \(Physical Damage roll: 212% increased Physical Damage → 108% increased Physical Damage\)\./);
+  assert.match(comparison,/flasks: Flask 2: Lavianga's Spirits/);
+  assert.doesNotMatch(comparison,/Flask 2: empty|\nFlasks:|(?:Amulet|Belt|Helmet|Ring \d): Fixture [^;]*→/);
+});
+
+test('RC2-03 a malformed flask row makes the saved gear incomplete instead of disappearing',async t=>{
+  const broken={...imported(savedName,212)};
+  broken.flasks=[...broken.flasks,{slot:'Flask 1',name:'<b>x</b>'},{slot:'Pocket',name:'Fixture'}];
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),broken]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.deepEqual([saved.flasks.length,saved.equipmentComplete],[1,false]);
+});
+
+const proofBuild={...build,stats:{...build.stats,energyShield:500}};
+const proofRequest={kind:'whatif',label:'Swap the shield node',removeNodeNames:['Fixture Shield Node']};
+const passiveChange={kind:'passive_remove',nodeName:'Fixture Shield Node'};
+const planProof=(more={})=>{
+  const skills=[{name:'Elemental Weakness',socketGroupIndex:1,enabled:true,metric:'dps',value:10}];
+  return {ok:true,kind:'whatif',label:'Swap the shield node',characterName:build.characterName,source:'pob2',measurementType:'passives',changes:[passiveChange],
+    before:proofBuild.stats,after:{...proofBuild.stats,energyShield:250},anointments:{before:[],after:[]},skills:{before:skills,after:skills},...more};
+};
+const planAnswer={answer:'Unallocate Fixture Shield Node.',changes:[passiveChange],own:proofBuild,simRequests:[proofRequest]};
+
+test('RC2-05 a complete measurement the Hub asked for shows what the plan costs, in the answer and in the report',async t=>{
+  const {result}=await askWithSims(t,{...planAnswer,simulationResults:[planProof()]});
+  assert.deepEqual(codesOf(result),['net_swap_worse']);
+  assert.match(result.answer,/gives up Energy Shield/);
+  assert.ok(result.coachBugBundle.checks.some(row=>row.code==='net_swap_worse'));
+  assert.deepEqual(result.coachBugBundle.lookups,[{tool:'run_pob_whatif',status:'returned'}]);
+});
+
+test('RC2-05 forged, mismatched, incomplete and unrequested measurements stay unverified',async t=>{
+  const cases={
+    'another label':[planProof({label:'Another check'})],
+    'another character':[planProof({characterName:'Somebody Else'})],
+    'no character':[planProof({characterName:undefined})],
+    'another change than requested':[planProof({changes:[{kind:'passive_remove',nodeName:'Another Node'}]})],
+    'not from PoB2':[planProof({source:'model'})],
+    'no measurement type':[planProof({measurementType:undefined})],
+    'no skills':[planProof({skills:undefined})],
+    'no anoints':[planProof({anointments:{before:[]}})],
+    'not everything applied':[planProof({partiallyApplied:true})],
+    'not run':[{...planProof(),ok:false,notRun:true}],
+    'one result too many':[planProof(),planProof()],
+  };
+  for (const [name,simulationResults] of Object.entries(cases)) {
+    const {result}=await askWithSims(t,{...planAnswer,simulationResults});
+    assert.deepEqual(codesOf(result),['passives_unverified'],name);
+  }
+  const mixed=await askWithSims(t,{...planAnswer,simRequests:[{...proofRequest,configOverrides:{conditionHitMeleeRecently:true}}],simulationResults:[planProof()]});
+  assert.deepEqual(codesOf(mixed.result),['passives_unverified'],'A measurement under other combat settings');
+  const hub=await makeHub(t,{response:planAnswer});
+  assert.deepEqual(codesOf(await hub.ask({build:proofBuild,question:'What now?',simulationResults:[planProof()]})),['passives_unverified'],'Nothing was requested');
+});
+
+test('RC2-05 a measured item swap has to be the requested slot and item',async t=>{
+  const swap={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band',fromItemName:'Fixture Ring'};
+  const request={kind:'whatif',label:'Ring',slot:'Ring 1',itemText:'Rarity: RARE\nBetter Band\nIron Ring'};
+  const run=async(itemText,slot='Ring 1')=>codesOf((await askWithSims(t,{own:proofBuild,answer:'Use Better Band.',changes:[swap],simRequests:[{...request,itemText,slot}],
+    simulationResults:[planProof({label:'Ring',measurementType:'whole_item',changes:[swap]})]})).result);
+  assert.deepEqual(await run(request.itemText),['net_swap_worse']);
+  assert.deepEqual(await run('Rarity: RARE\nAnother Band\nIron Ring'),['gear_unverified']);
+  assert.deepEqual(await run(request.itemText,'Ring 2'),['gear_unverified']);
+});
+
+const allocatedNodes=Array.from({length:129},(_,i)=>({id:String(20000+i),name:i?'Fixture passive '+i:'Crystal Elixir',type:i?'Normal':'Notable',allocated:true,
+  stats:[i?'10% increased Fire Damage':'20% increased Damage if you have used a Flask in the past 8 seconds']}));
+const flaskBuild={...build,passives:undefined,flasks:[{slot:'Flask 2',name:"Lavianga's Spirits",type:'mana',active:true}]};
+
+test('RC2-06 all 129 allocated passives and the flask they depend on reach the provider',async t=>{
+  const simRequests=[{kind:'query',label:'My tree',queryType:'passives',allocatedOnly:true},{kind:'query',label:'My stats',queryType:'stats'}];
+  const simulationResults=[{ok:true,kind:'query',label:'My tree',queryType:'nodes',query:'',matchCount:129,results:allocatedNodes},
+    {ok:true,kind:'query',label:'My stats',queryType:'stats',stats:{spiritUnreserved:45},flasks:flaskBuild.flasks}];
+  for (const own of [flaskBuild,{...flaskBuild,flasks:[]}]) {
+    const {prompt}=await askWithSims(t,{own,simRequests,simulationResults,answer:'Keep it.'});
+    assert.doesNotMatch(prompt,/15 of 129/);
+    assert.match(prompt,/129 allocated: Crystal Elixir/);
+    assert.match(prompt,/Fixture passive 128/);
+    assert.match(prompt.split('[Verified Build Coach Lessons]')[1],/Crystal Elixir — disputed_check_needed: Lavianga's Spirits counts for this wording/);
+  }
+  const lessons=async(change)=>(await askWithSims(t,{own:flaskBuild,simRequests:[simRequests[0]],simulationResults:[{...simulationResults[0],...change}],answer:'Keep it.'}))
+    .prompt.split('[Verified Build Coach Lessons]')[1] || '';
+  for (const change of [{label:'Another lookup'},{characterName:'Somebody Else'},{queryType:'gems'},{ok:false},{results:allocatedNodes.map(row=>({...row,allocated:false}))}]) {
+    assert.doesNotMatch(await lessons(change),/Crystal Elixir — /,JSON.stringify(change).slice(0,60));
+  }
+});
+
+test('RC2-06 the desktop reads the whole tree when the AI asks for the allocated passives',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},
+    ai:[{answer:'',simRequests:[{kind:'query',label:'My tree',queryType:'nodes',allocatedOnly:true,limit:15}]},sampleAnswer],
+    answers:{'pob:engine-query':({limit})=>({ok:true,queryType:'nodes',query:'',matchCount:129,results:allocatedNodes.slice(0,limit)})}});
+  await ask(page,'Which of my passives do nothing?');
+  assert.match(page.prompts.at(-1),/129 allocated: Crystal Elixir/);
+});
+
+// ---- Replies of the player's own agent ----
+const agentFolder=t=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poe2-coach-agent-')); t.after(()=>fs.rmSync(dir,{recursive:true,force:true})); return dir;};
+const agentPage=t=>openHero(t,{subTab:'coach',settings:{aiMode:'agent-inbox',checkLocalKbFirst:false,agentInboxDir:agentFolder(t)}});
+const helmetAdvice='Replace your helmet with a Fixture Crown. '+privateFixture;
+async function agentReplies(page,deliver) {
+  const seen=page.events.length;
+  await deliver();
+  await page.app.waitFor(()=>page.events.slice(seen).includes('agent:answer'),'the reply to arrive');
+  await page.idle();
+}
+const coachReply=page=>page.app.pobBridge.loadCharacterMemory('Hero').chatMessages.find(row=>row.role==='assistant'&&!row.pendingLocalAgent);
+
+test('RC2-07 RC2-11 an agent reply is verified, and its three corrections work',async t=>{
+  const page=await agentPage(t);
+  const inbox=page.app.agentInbox;
+  await ask(page,'How could I improve?');
+  const [question]=inbox.listQuestions({feature:'buildCoach'});
+  const hero=page.app.pobBridge.loadBuild?.('Hero');
+  assert.doesNotMatch(JSON.stringify(question),/coachVerification|requirementsByLevel/,'question.json stays as it was');
+  const kept=fs.readFileSync(path.join(question.questionDir,'coach-verification.json'),'utf8');
+  assert.match(kept,/Old Crown/);
+  assert.doesNotMatch(kept,/rawXml|PathOfBuilding2|token|apiKey/i);
+  await agentReplies(page,()=>inbox.recordAnswer(question.id,{answer:helmetAdvice,agentName:'Codex'}));
+  assert.match(page.text('build-coach-thread'),/Replace your helmet.*Check before making these changes.*not identified in a measured item comparison/);
+  const stored=coachReply(page);
+  assert.equal(stored.forChar,'Hero');
+  assert.ok(stored.forImportedAt);
+  if (hero?.importedAt) assert.equal(stored.forImportedAt,hero.importedAt);
+  assert.deepEqual(stored.coachBugBundle.checks,[{code:'unstructured_advice'}]);
+
+  await trusted(page,byText(page,'Correct this'));
+  await trusted(page,byText(page,'Remember my playstyle (this character)'));
+  page.all('.coach-correction-fields textarea')[0].value='I avoid bosses because my gear is weak.';
+  await trusted(page,byText(page,'Save for this character'));
+  const [habit]=page.app.pobBridge.loadCharacterMemory('Hero').habitNotes;
+  assert.deepEqual([habit.entityKind,habit.status,habit.rationale],['playstyle','active','I avoid bosses because my gear is weak.']);
+
+  if (!page.all('.coach-correction-fields')[0]) await trusted(page,byText(page,'Correct this'));
+  await trusted(page,byText(page,'Flag wrong advice (save redacted report)'));
+  await trusted(page,byText(page,'Copy redacted report'));
+  const [copied]=page.sent('overlay:copy-clipboard');
+  assert.match(JSON.stringify(copied),/build_coach_bug_report.*unstructured_advice/);
+  assert.doesNotMatch(JSON.stringify(copied),/DO_NOT_SEND_TEST_TEXT|Hero|Crown/);
+});
+
+test('RC2-07 answer files are verified like posted answers, once, and also after a restart of the inbox',async t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const inboxDir=agentFolder(t), options={inboxDir,dataDir:agentFolder(t)};
+  const secretBuild={...build,importedAt:'2026-12-27T10:00:00.000Z',rawXml:privateFixture,sessionToken:privateFixture};
+  const make=()=>new AgentInboxManager(options).createQuestion({feature:'buildCoach',question:'Question: What now?',characterName:build.characterName,
+    coachVerification:captureCoachVerification({build:secretBuild})});
+  const advice='Drop Ring 1 and raise Elemental Weakness to level 18.';
+  for (const [extension,body] of [['json',JSON.stringify({answer:advice})],['md',advice]]) {
+    const question=make();
+    assert.doesNotMatch(fs.readFileSync(path.join(question.questionDir,'coach-verification.json'),'utf8'),/DO_NOT_SEND_TEST_TEXT/);
+    fs.writeFileSync(path.join(inboxDir,'answers',question.id+'.'+extension),body);
+    const inbox=new AgentInboxManager(options);
+    const [record]=inbox.scanAnswersFolder();
+    assert.deepEqual(record.coachBugBundle.checks.map(row=>row.code),['gear_unverified','gem_attribute_shortfall','gem_plan_unverified']);
+    assert.equal(record.coachBugBundle.checks[1].available,65);
+    assert.deepEqual([record.characterName,record.importedAt],[build.characterName,secretBuild.importedAt]);
+    assert.deepEqual(inbox.scanAnswersFolder(),[]);
+    // Sent again, plain or as delivered: still the same answer.
+    for (const answer of [advice,record.answer]) assert.equal(inbox.recordAnswer(question.id,{answer}).answerRevision,1);
+    assert.equal(record.answer.split('Check before making these changes').length,2);
+  }
+  // Without the kept build nothing counts as verified.
+  const lost=make();
+  fs.rmSync(path.join(lost.questionDir,'coach-verification.json'));
+  assert.match(new AgentInboxManager(options).recordAnswer(lost.id,{answer:'Replace your helmet.'}).answer,/Check before making these changes/);
+});
+
+test('RC2-07 the HTTP answer route returns the verified record, and listed changes are checked',async t=>{
+  const hub=await makeHub(t,{extraSettings:{aiMode:'agent-inbox',agentInboxDir:agentFolder(t)}});
+  const queued=await hub.ask({question:'What should I change?'});
+  const response=await hub.post(`/api/agent/questions/${queued.pendingQuestionId}/answer`,{answer:'Here is my plan.',changes:[{kind:'passive_add',nodeName:'Chaos Inoculation'}]});
+  const {answer}=await response.json();
+  assert.deepEqual(answer.coachBugBundle.checks,[{code:'passives_unverified'}]);
+  assert.match(answer.answer,/^Here is my plan\.\n\n\*\*Check before making these changes\*\*/);
+});
+
+test('RC2-11 the correction form saves "because" notes for provider answers as well',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,answers:{'POST /api/build/chat':reply('Try a boss.')}});
+  await ask(page,'What next?');
+  await trusted(page,byText(page,'Correct this'));
+  await trusted(page,byText(page,'Remember my playstyle (this character)'));
+  const words='I keep my distance because of slow dodges, because my gear is weak and because bosses hit hard.';
+  page.all('.coach-correction-fields textarea')[0].value=words;
+  await trusted(page,byText(page,'Save for this character'));
+  assert.equal(page.app.pobBridge.loadCharacterMemory('Hero').habitNotes.find(row=>row.entityKind==='playstyle').rationale,words);
 });

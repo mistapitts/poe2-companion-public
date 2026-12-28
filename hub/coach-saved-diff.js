@@ -1,4 +1,5 @@
 'use strict';
+const { UNCOUNTED_PASSIVE_NODES } = require('./pob-parser');
 
 // Read-only projections. A current question may identify a saved label but
 // never supplies a file name; only the caller's canonical saved labels leave this module.
@@ -66,7 +67,9 @@ function slotted(build) {
     const old = rows.get(norm(slot));
     if (!old || norm(nameOf(old.item)) === norm(nameOf(item))) rows.set(norm(slot), {slot:quote(slot),item:{...old?.item,...item}});
   }
-  return {rows, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
+  // Saves without a flask list say nothing about flasks. That is not the same as empty flask slots.
+  const flasksKnown=Array.isArray(build?.flasks) || [...rows.keys()].some(key=>/^flask\b/.test(key));
+  return {rows, flasksKnown, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
 }
 
 function itemShape(item) {
@@ -77,7 +80,7 @@ function itemShape(item) {
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:quote(item?.flaskType || item?.type),
-    traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]):item?.[k] ?? null),
+    traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
     runes:sorted(array(item?.runes).slice(0,12).map(nameOf).filter(Boolean))};
 }
 const listDiff = (now, old) => ({added:now.filter(v=>!old.includes(v)),removed:old.filter(v=>!now.includes(v)),shared:now.filter(v=>old.includes(v))});
@@ -87,10 +90,14 @@ const physical = lines => lines.find(row=>/^\s*[+]?\d+(?:\.\d+)?% increased phys
 function diffGear(active, saved) {
   const now=slotted(active), old=slotted(saved);
   const gear={changed:[],unchanged:[],unknown:[]}, flasks={changed:[],unchanged:[],unknown:[]};
-  for (const key of sorted([...now.rows.keys(),...old.rows.keys()])) {
+  // Weapons first: only the first few changes are written out, and a weapon matters most.
+  const isWeapon=key=>/^(?:weapon|main hand|off hand)\b/.test(key);
+  const keys=sorted([...now.rows.keys(),...old.rows.keys()]);
+  for (const key of [...keys.filter(isWeapon),...keys.filter(key=>!isWeapon(key))]) {
     const a=now.rows.get(key), b=old.rows.get(key), slot=a?.slot || b.slot;
     const out=/^flask\b/.test(key)?flasks:gear;
-    if ((!a && !now.complete) || (!b && !old.complete)) { out.unknown.push(slot); continue; }
+    const known=side=>side.complete && (out===gear || side.flasksKnown);
+    if ((!a && !known(now)) || (!b && !known(old))) { out.unknown.push(slot); continue; }
     const current=a && itemShape(a.item), previous=b && itemShape(b.item);
     const name = row => row ? row.name || row.base || 'unnamed item' : 'empty';
     const activeText = row => row?.active===true?'active':row?.active===false?'inactive':'active state unknown';
@@ -148,7 +155,8 @@ function diffSkills(active,saved) {
   const out={changed:[],unchanged:[],unknown:[]};
   const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
     (g.enabled?'':' (disabled)'));
-  const desc=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+(row.enabled?'':' (disabled)')+
+  const desc=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
+    (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)')+
     (row.slot?' in '+row.slot:'')+(row.sets.length?' [weapon set '+row.sets.join('/')+']':'')+
     (row.supports.length?' with '+display(gems(row.supports)):'')+(row.otherGems.length?' plus '+display(gems(row.otherGems)):'');
   for (const key of sorted([...a.rows.keys(),...b.rows.keys()])) {
@@ -170,7 +178,10 @@ function diffSkills(active,saved) {
 function passiveShape(build) {
   const receipt=record(build?.passives)?build.passives:{};
   const ids=new Set(), names=new Set();
-  const id = value => {if (/^\d{1,16}$/.test(String(value ?? ''))) ids.add(String(value));};
+  // Class starts and other free nodes are not in the saved point count, so they are left out of the IDs as well.
+  const id = value => {
+    if (/^\d{1,16}$/.test(String(value ?? '')) && !UNCOUNTED_PASSIVE_NODES.has(Number(value))) ids.add(String(value));
+  };
   const node = v => {
     if (record(v)) {
       if (v.allocated===false) return;

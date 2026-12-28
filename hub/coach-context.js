@@ -6,6 +6,7 @@ const { solveBreakEven } = require('./coach-core/breakeven-solver');
 const { matchPatchDiffs } = require('./coach-core/state-unused-engine');
 const { habitDecision, normalizeHabitNotes } = require('./coach-core/habit-memory-bridge');
 const { compactCoachScan } = require('./coach-scan-receipt');
+const { normalizeQueryType } = require('./coach-sim-schema');
 
 const COACH_1_0_1_RULES = [
   'Ask why the player keeps a choice before calling it weak when the calculation finds no effect. Never nag them to remove a kept choice.',
@@ -313,8 +314,41 @@ function normalizeBuildEvidence(input) {
   return finishCoachBuild(next);
 }
 
-function formatVerifiedCoachSimContext({verifiedRequests, simulationResults, ...context}={}) {
-  const submitted=array(simulationResults).filter(row=>row?.notRun!==true);
+/** A copy of the build with what this turn's own passive, skill and stat lookups returned. */
+function withVerifiedQueries(build, requests, submitted) {
+  if (!plain(build) || submitted.length!==requests.length) return build;
+  const owner=characterLabel(build).toLowerCase();
+  const rows=requests.flatMap((request,i)=>{
+    const type=request?.kind==='query' ? normalizeQueryType(request.queryType) : '';
+    const result=submitted[i];
+    const measuredOwner=characterLabel(result?.characterName || result?.character).toLowerCase();
+    return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&
+      result.label===String(request.label || request.queryType).slice(0,80) && (!measuredOwner || measuredOwner===owner) ? [{type,result}] : [];
+  });
+  if (!rows.length) return build;
+  const next=normalizeBuildEvidence(build);
+  for (const {type,result} of rows) {
+    // A tree search also returns passives the character does not have. Only rows marked as allocated count.
+    if (type==='nodes') collectAllocated(next,{results:result.results},false);
+    else if (type==='skills') collectSkillGroups(next.skills,{skills:result.skills});
+    else {
+      if (plain(result.stats)) next.stats={...next.stats,...result.stats};
+      const flasks=new Map(array(next.flasks).filter(plain).map(row=>[nameKey(row.slot) || nameKey(row.name),row]));
+      for (const flask of array(result.flasks).filter(plain).slice(0,12)) {
+        const slot=nameKey(flask.slot) || nameKey(flask.name), known=flasks.get(slot);
+        flasks.set(slot,known && nameKey(known.name)===nameKey(flask.name) ? {...known,...flask} : flask);
+      }
+      if (flasks.size) next.flasks=[...flasks.values()];
+    }
+  }
+  return finishCoachBuild(next);
+}
+
+function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simulationResults, ...context}={}) {
+  const skipped=new Set(array(verifiedSkips).map(row=>JSON.stringify([row?.label,row?.error])));
+  const submitted=array(simulationResults).filter(row=>row?.notRun!==true &&
+    !(row?.ok===false && skipped.has(JSON.stringify([row.label,row.error]))));
+  context={...context,build:withVerifiedQueries(context.build,array(verifiedRequests),submitted)};
   const verified=array(verifiedRequests).flatMap((request,i)=>{
     if (request?.kind!=='synergy') return [];
     const result=submitted[i];
@@ -470,15 +504,22 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
     row.passive+' — '+row.status+': '+row.detail);
   const patches=matchPatchDiffs(pack, array(activeSources).slice(0,1024),q).filter(row=>clean(row.name))
     .map(row=>'Patch change: '+clean(row.name)+'. Verify the current wording before comparing it.');
-  const all=[...mechanicRows,...conditions,...possibleUnusedCapacity(build,q),...patches,...rows,...candidates];
   const summary=[];
-  let remaining=2800;
-  for (const line of all) {
-    if (line.length+1 > remaining-52) continue;
+  let remaining=2800-(patches.length ? 60 : 0), omitted=false;
+  const lengthOf = lines => lines.reduce((sum,line)=>sum+line.length+1,0);
+  const fit = (lines, keepFree=0) => lines.reduce((count,line)=>{
+    if (line.length+1 > remaining-52-keepFree) return count;
     summary.push(line);
     remaining-=line.length+1;
-  }
-  if (summary.length<all.length) summary.push('Additional local evidence was omitted for length.');
+    return count+1;
+  },0);
+  const before=[...mechanicRows,...conditions,...possibleUnusedCapacity(build,q)], after=[...rows,...candidates];
+  if (fit(before)<before.length) omitted=true;
+  // Patch notes fill the room that the evidence after them does not need. The first five go before that evidence.
+  const unlisted=patches.length-fit(patches.slice(0,5))-fit(patches.slice(5),lengthOf(after));
+  if (unlisted) summary.push('(+'+unlisted+' more patch-changed passive'+(unlisted===1?'':'s')+' not listed)');
+  if (fit(after)<after.length) omitted=true;
+  if (omitted) summary.push('Additional local evidence was omitted for length.');
   const evidence=exactLocalPoE2Evidence(q);
   return [card.prompt, evidence, summary.length?'Local conditional checks and context:\n'+summary.join('\n'):''].filter(Boolean).join('\n\n');
 }

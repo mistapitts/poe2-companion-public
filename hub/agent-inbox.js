@@ -4,6 +4,7 @@ const path = require('path');
 const EventEmitter = require('events');
 const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 const { atomicWriteText } = require('./kb');
+const { verifyAgentCoachAnswer, withoutWarnings } = require('./coach-agent-verification');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -25,6 +26,8 @@ const OPEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const OPEN_MAX_COUNT = 20;
 /** An answer file that is still unusable this long after its last change is not just being written. */
 const SETTLE_MS = 5000;
+/** Next to question.json: what the Hub checks a Build Coach answer against. Not part of the question. */
+const VERIFICATION_FILE = 'coach-verification.json';
 const ROUTES_FILE = '.poe2-inbox-routes.json';
 const MAX_ROUTES = 50;
 const AGENT_TAG_RE = /^(?:mainAgent|agent_[0-9a-f]{8})$/;
@@ -370,6 +373,7 @@ Always name the character the question is about: \`"characterName"\` from \`ques
 2. **Recognize the player's real damage skills independently** from their full skill list (don't assume the Shopper checkbox selection is right; tell them if it looks wrong).
 3. **Catch PoB-warrior traps:** check charge/infusion sustain, Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus disabling ailments, Rakiata's Flow vs Penetration/Curses, 0% Penetration floor, Chaos 2x damage to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop-off, and Mana sustain.
 4. **Audit Upgrade Shopper recommendations:** Build Coach questions include the player's current Upgrade Shopper plan — verify or call out anything questionable with real PoB2 math.
+5. **List your changes (optional):** Add \`"changes"\` to a JSON answer so PoE2 Companion can check them, for example \`[{ "kind": "gem_level", "gemName": "exact name", "targetLevel": 18 }, { "kind": "gear_swap", "slot": "Ring 1", "itemName": "exact name" }, { "kind": "passive_add", "nodeName": "exact name" }]\`. Unverified changes are shown to the player with a warning.
 
 ## Important Rules for Answering
 1. **Path of Exile 2 ONLY:** Never mix in Path of Exile 1 mechanics (no armour skill gem sockets, no PoE1 Crafting Bench, no Scouring/Alteration orbs, no PoE1 Acts 1-10).
@@ -689,6 +693,7 @@ class AgentInboxManager extends EventEmitter {
     itemText = '',
     askPobMeasured = false,
     coachTradeContext = null,
+    coachVerification = null,
     screenshotBase64 = null,
     screenshots = [],
     audioBase64 = null,
@@ -714,7 +719,7 @@ class AgentInboxManager extends EventEmitter {
       this._ensureWorkspace();
       ensureDir(qDir);
       this._rememberRoutes([target]);
-      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, pictures, audioBase64, audioMimeType });
+      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, coachVerification, pictures, audioBase64, audioMimeType });
     } catch (err) {
       // The chosen folder is the only place this question may go. Nothing half-written stays behind either.
       try { fs.rmSync(qDir, { recursive: true, force: true }); } catch { /* the drive is gone */ }
@@ -722,7 +727,7 @@ class AgentInboxManager extends EventEmitter {
     }
   }
 
-  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, pictures, audioBase64, audioMimeType }) {
+  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, coachVerification, pictures, audioBase64, audioMimeType }) {
     const files = { item: null, screenshot: null, screenshots: [], voice: null };
     if (itemText && String(itemText).trim()) {
       const itemPath = path.join(qDir, 'item.txt');
@@ -778,6 +783,10 @@ class AgentInboxManager extends EventEmitter {
       answer: null,
     };
 
+    // First, so that an agent that answers at once never meets a question without it.
+    if (target.featureKey === 'buildCoach' && coachVerification) {
+      fs.writeFileSync(path.join(qDir, VERIFICATION_FILE), JSON.stringify(coachVerification), 'utf8');
+    }
     fs.writeFileSync(path.join(qDir, 'question.json'), JSON.stringify(meta, null, 2), 'utf8');
 
     const mdLines = [
@@ -888,7 +897,9 @@ class AgentInboxManager extends EventEmitter {
       throw err;
     }
     const q = found.meta;
-    const answerText = answerTextOf(payload);
+    const feature = q.feature || normalizeFeatureKey(payload.feature);
+    const sentText = answerTextOf(payload);
+    const answerText = feature === 'buildCoach' ? withoutWarnings(sentText) : sentText;
     if (!answerText) throw new Error('answer text is required');
 
     const incomingSource = payload.source === 'file' ? 'file' : 'api';
@@ -908,10 +919,10 @@ class AgentInboxManager extends EventEmitter {
     const firstLine = answerText.split('\n').find((l) => l.trim()) || '';
     // Build Coach puts the player's question behind everything about the character.
     const asked = String(q.question || '').match(/^Question: .+$/gm)?.at(-1).slice('Question: '.length) || q.question;
-    const feature = q.feature || normalizeFeatureKey(payload.feature);
     const summary = String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 300);
     const itemContext = [q.askItemRarity && 'Rarity: ' + q.askItemRarity, q.askItemWidowhail && 'Widowhail'].filter(Boolean).join('\n');
     let guarded = { answer: answerText, summary };
+    let coachFields = {};
     if (feature === 'askAi') guarded = require('./ask-mechanics').guardAnswer(guarded, asked, itemContext,
       { pobUnavailable: q.askPobMeasured !== true });
     if (feature === 'buildCoach') {
@@ -920,6 +931,13 @@ class AgentInboxManager extends EventEmitter {
         answer: [answerText, summary].filter(Boolean).join('\n'), question: asked, memory: q.question, build: q.coachTradeContext,
       });
       if (check.blocked) guarded = { answer: answerText + '\n\n' + check.caveat, summary: check.caveat };
+      let context = null;
+      try { context = JSON.parse(readTextFile(path.join(path.dirname(found.jsonPath), VERIFICATION_FILE))); } catch { /* checked as an unknown build */ }
+      const { warningText, coachBugBundle, importedAt } = verifyAgentCoachAnswer({
+        context, characterName: q.characterName, answer: answerText, changes: Array.isArray(payload.changes) ? payload.changes : undefined,
+      });
+      if (warningText) guarded = { ...guarded, answer: guarded.answer + '\n\n' + warningText };
+      coachFields = { coachBugBundle, ...(importedAt ? { importedAt } : {}) };
     }
     const record = {
       questionId: cleanId,
@@ -929,6 +947,7 @@ class AgentInboxManager extends EventEmitter {
       tldr: String(guarded.summary || guarded.answer.split(/\r?\n/).find(line => line.trim()) || '').slice(0, 170),
       zone: String(payload.zone || '').trim().replace(/^Optional zone name$/i, '') || q.zone || '',
       characterName: (q.characterName && String(q.characterName).trim()) || (payload.characterName !== undefined ? payload.characterName : null),
+      ...coachFields,
       league: q.league || null,
       agentName: String(payload.agentName || 'Local AI Agent').trim(),
       saveToKb: payload.saveToKb !== false,

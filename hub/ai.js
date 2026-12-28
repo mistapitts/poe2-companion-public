@@ -847,9 +847,26 @@ function councilNeedsNuance(question) {
     .test(typeof question === 'string' ? question.slice(0,16000) : '');
 }
 
+const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would)(?: not|n't)|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
+  // "I don't know, search the web" asks for a search.
+  "\\b(?!\\s+(?:know|understand|remember)\\b)[^.!?\\r\\n]{0,80}\\b";
+const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|ing)|googl(?:e|ing)|online|web|internet)\\b", 'i');
+const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:look(?:ing)?\\b[^.!?\\r\\n]{0,30}\\bup|check(?:ing)?|verify(?:ing)?|us(?:e|ing)|patch (?:notes|news))\\b", 'i');
+const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?)\b|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b/i;
+
+/**
+ * Whether the player asks to stay off the web. It always outranks a word like "verify" or "online" elsewhere in the
+ * question. `webOnly` leaves out refusals that do not name the web ("don't check my old build"), for a turn whose
+ * web search box is ticked.
+ */
+function refusesCoachWebSearch(question, { webOnly = false } = {}) {
+  const q=typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'';
+  return NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
+}
+
 function requestsCoachWebSearch(question) {
   const q=typeof question==='string'?question.slice(0,16000):'';
-  if (/\b(?:do not|don't|no need to|never|without)\b[^.!?\r\n]{0,45}\b(?:look up|search|check|browse|use)\b/i.test(q)) return false;
+  if (refusesCoachWebSearch(q)) return false;
   return /\b(?:search|browse|check|look up|verify|use)\b[^.!?\r\n]{0,42}\b(?:the web|the internet|online|(?:official |latest |current )?patch notes|patch news|official announcement)\b/i.test(q);
 }
 
@@ -1183,6 +1200,7 @@ async function runPublicModelCouncil({
 module.exports = {
   councilNeedsNuance,
   requestsCoachWebSearch,
+  refusesCoachWebSearch,
   finishPublicCoachReply,
   answerQuestion,
   consolidateBuildMemory,

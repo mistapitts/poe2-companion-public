@@ -295,13 +295,14 @@
             if (reason.length<3) { note.textContent='Write a short note about what you do in play.'; return; }
             const linked=coachText(tag.value,90);
             const entityKind=linked?kind.value:'playstyle';
-            const entityName=linked || reason.slice(0,70);
-            const playerText='Remember: I keep '+entityKind+' '+entityName+' because '+reason;
-            const command=window.POE2_COACH_HABITS?.operationFromExplicitText?.(playerText);
+            const entityName=linked || reason.slice(0,70).trim();
+            // Sent as separate fields: the player's own words may contain "because".
+            const playerNote={entityKind,entityName,rationale:reason};
+            const command=window.POE2_COACH_HABITS?.operationFromPlayerNote?.(playerNote);
             if (!command || command.entityName!==entityName) { note.textContent='Use a simple skill or notable name and a short plain-text note.'; return; }
             save.disabled=true;
             try {
-              const saved=await persistMemoryPatch({habitNoteOps:{playerText}},message.forChar);
+              const saved=await persistMemoryPatch({habitNoteOps:{playerNote}},message.forChar);
               const applied=saved && saved.ok!==false && Array.isArray(saved.habitNotes) && saved.habitNotes.some(row=>
                 row?.entityKind===entityKind && row.entityName===entityName && row.rationale===reason && row.status==='active');
               note.textContent=applied?'Saved for this character. Build Coach can use it next time.':'The note was not saved. Try again.';
@@ -6101,7 +6102,8 @@
                   rawXml: turnBuild.rawXml,
                   queryType: qType,
                   query: typeof sr.query === 'string' ? sr.query : '',
-                  limit: Number(sr.limit || 15),
+                  // The character's own passives and skills are read in full, whatever page size the AI copied from the example.
+                  limit: qType === 'nodes' && sr.allocatedOnly ? 1024 : qType === 'skills' ? 30 : Number(sr.limit || 15),
                   selectedSkillGroups: querySelectedGroups,
                   ...(exactSkill ? { exactSkill } : {}),
                   supportOnly: Boolean(sr.supportOnly),
@@ -7767,6 +7769,15 @@
             questionId: qid || null,
             pendingLocalAgent: false,
           };
+          const isLoaded = isSameCharName(bState.build?.characterName, owner);
+          const waiting = isLoaded && qid
+            ? [...(bState.memory?.chatMessages || []), ...(bState.memory?.chatArchive || [])].find((m) => m?.role === 'assistant' && String(m.questionId || '').trim() === qid)
+            : null;
+          const coachBugBundle = clippedCoachBugBundle(rec.coachBugBundle);
+          // The correction actions under a reply need to know whose build it was about, and which import of it.
+          msg.forChar = isLoaded ? bState.build.characterName : owner;
+          msg.forImportedAt = rec.importedAt || waiting?.forImportedAt || (isLoaded ? bState.build?.importedAt : null) || null;
+          if (coachBugBundle) msg.coachBugBundle = coachBugBundle;
           return enqueueForKey(owner.toLowerCase(), async () => {
             const saveSeq = ++memorySaveSeq;
             try {

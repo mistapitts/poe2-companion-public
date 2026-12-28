@@ -132,3 +132,32 @@ test('the spell-level rule requires post-change attributes; native code keeps bo
   assert.match(lua,/pcall\(restore\)/);
   assert.match(lua,/result\.stateRestored, result\.truncated, result\.budgetMsUsed = true, truncated, used/);
 });
+
+test('RC2-10 patch matches fill the room that is left, and those that do not fit are counted', () => {
+  const names=[...new Set(pack.patchDiffs.entries.map(row=>row.name))];
+  const patchLines=count=>formatCoachContext({question:'What changed?',build:{characterName:activeName,allocatedPassives:names.slice(0,count).map((name,i)=>({id:i+1,name,allocated:true}))}});
+  const listed=text=>(text.match(/^Patch change: /gm) || []).length;
+  const unlisted=text=>Number(/^\(\+(\d+) more patch-changed passives? not listed\)$/m.exec(text)?.[1] || 0);
+  assert.deepEqual([listed(patchLines(8)),unlisted(patchLines(8))],[8,0]);
+  const many=patchLines(120);
+  assert.ok(listed(many)>8);
+  assert.ok(unlisted(many)>0);
+  assert.equal(listed(many)+unlisted(many),pack.patchDiffs.entries.filter(row=>names.slice(0,120).includes(row.name)).length);
+});
+
+test('RC2-06 verified lookups join the build without changing it, and unusable results add nothing', () => {
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const build={characterName:activeName,flasks:[{slot:'Flask 2',name:"Lavianga's Spirits",type:'mana',active:true}],skills:[{index:1,activeSkill:{name:'Fixture cast'}}]};
+  const before=structuredClone(build);
+  const verifiedRequests=[{kind:'query',label:'Tree',queryType:'nodes'},{kind:'query',label:'Skills',queryType:'skills'}];
+  const results=[{ok:true,kind:'query',label:'Tree',queryType:'nodes',results:nodes(129).map(row=>({...row,id:String(row.id)}))},
+    {ok:true,kind:'query',label:'Skills',queryType:'skills',skills:[{socketGroupIndex:11,activeSkill:cull.name,gems:[cull,rage]}]}];
+  const skip={label:'Too many',error:'Not calculated: one pass runs at most 6 checks.'};
+  const text=formatVerifiedCoachSimContext({build,verifiedRequests,verifiedSkips:[skip],simulationResults:[{ok:false,...skip},...results,{ok:false,label:'x',notRun:true}]});
+  assert.match(text,/Crystal Elixir — disputed_check_needed/);
+  assert.match(text,/Stalk and Leap — met_by_build_source: Cull The Weak \+ Rage III/);
+  assert.deepEqual(build,before);
+  for (const bad of [[results[1],results[0]],[results[0]],results.map(row=>({...row,ok:false}))]) {
+    assert.doesNotMatch(formatVerifiedCoachSimContext({build,verifiedRequests,simulationResults:bad}),/Crystal Elixir — /);
+  }
+});

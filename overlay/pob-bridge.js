@@ -1,5 +1,5 @@
 const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
-const { operationFromExplicitText } = require('../hub/coach-habit-command');
+const { operationFromHabitPatch } = require('../hub/coach-habit-command');
 const { normalizeSavedBuildKey } = require('../hub/coach-saved-diff');
 
 const fs = require('fs');
@@ -239,17 +239,8 @@ const coachWithin = (a,b) => path.relative(a,b)==='';
 
 function projectCoachSavedSnapshot(saved,label) {
   const strings=(rows,max,length)=>coachRows(rows).slice(0,max).map(value=>coachLine(typeof value==='string'?value:value?.name,length)).filter(Boolean);
-  const equipment=coachRecord(saved.equipped)?saved.equipped:null;
-  const equipped={};
-  const slots=Object.keys(equipment || {});
-  let gearComplete=Boolean(equipment)&&saved.equipmentComplete!==false&&slots.length<=80;
-  for (const slot of slots.slice(0,80)) {
-    const row=equipment[slot];
-    if (row==null) continue;
-    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
-      gearComplete=false;
-      continue;
-    }
+  // The item as far as the comparison needs it, or null when a part of it cannot be kept.
+  const projectItem=row=>{
     const result={};
     let itemComplete=true;
     for (const key of ['name','baseType','rarity','type','flaskType','anointment','anoint','anointedPassive']) {
@@ -262,7 +253,7 @@ function projectCoachSavedSnapshot(saved,label) {
     if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;
     for (const key of ['quality','itemLevel','sockets']) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
-      if (value!=='') result[key]=value;
+      if (value!=='') result[key]=value; // No sockets reads the same as sockets that were never saved.
     }
     for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','anointments','runes']) {
       const raw=coachRows(row[key]);
@@ -270,8 +261,31 @@ function projectCoachSavedSnapshot(saved,label) {
       if (lines.length) result[key]=lines;
       if (raw.length!==lines.length) itemComplete=false;
     }
-    if (itemComplete) equipped[slot]=result;
+    return itemComplete?result:null;
+  };
+  const equipment=coachRecord(saved.equipped)?saved.equipped:null;
+  const equipped={};
+  const slots=Object.keys(equipment || {});
+  let gearComplete=Boolean(equipment)&&saved.equipmentComplete!==false&&slots.length<=80;
+  for (const slot of slots.slice(0,80)) {
+    const row=equipment[slot];
+    if (row==null) continue;
+    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
+      gearComplete=false;
+      continue;
+    }
+    const result=projectItem(row);
+    if (result) equipped[slot]=result;
     else gearComplete=false; // A partially recorded item is not proof that the slot was unchanged.
+  }
+  // Imports keep flasks in a list of their own.
+  const flasks=[];
+  if (coachRows(saved.flasks).length>12 || saved.flasks!=null && !Array.isArray(saved.flasks)) gearComplete=false;
+  for (const row of coachRows(saved.flasks).slice(0,12)) {
+    const slot=coachRecord(row)?coachLine(row.slot,32):'';
+    const result=/^flask(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)?projectItem(row):null;
+    if (result) flasks.push({slot,...result});
+    else gearComplete=false;
   }
   const gem=(value)=>{
     const name=coachLine(typeof value==='string'?value:value?.name,100);
@@ -336,7 +350,7 @@ function projectCoachSavedSnapshot(saved,label) {
     }
   }
   if (ids.size>1500) treeTruncated=true;
-  const snapshot={characterName:label,equipped,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+  const snapshot={characterName:label,equipped,...(Array.isArray(saved.flasks)?{flasks}:{}),equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated}};
   return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=COACH_SNAPSHOT_BYTES?snapshot:null;
@@ -1625,6 +1639,12 @@ class Pob2Bridge {
       const idx = qid
         ? nextMsgs.findIndex((m) => m && m.role === 'assistant' && String(m.questionId || '').trim() === qid)
         : -1;
+      // The waiting message knows which build the question was about, so a reply that does not say so inherits it.
+      const waitingMsg = idx >= 0 ? nextMsgs[idx]
+        : nextArchive.find((m) => qid && m && m.role === 'assistant' && String(m.questionId || '').trim() === qid);
+      for (const field of ['forChar', 'forImportedAt']) {
+        if (!incomingMsg[field] && waitingMsg?.[field]) incomingMsg[field] = waitingMsg[field];
+      }
       // Only non-pending archived assistant entries count as already delivered!
       const archivedFinal = qid
         ? nextArchive.find((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid)
@@ -2194,8 +2214,8 @@ class Pob2Bridge {
     }
     const preserveExistingGoalsOnDream = Boolean(patch.isDreamConsolidation);
     // A model, latent preview or memory snapshot cannot author habit edits.
-     // Re-read only the player's explicit local command and use the current saved character.
-     const requestedHabit = operationFromExplicitText(patch.habitNoteOps?.playerText);
+     // Re-read only the player's explicit local command or form and use the current saved character.
+     const requestedHabit = operationFromHabitPatch(patch.habitNoteOps);
      const habitResult = requestedHabit ? applyHabitNote(cur, requestedHabit, {
       playerConfirmed: true, characterId: cur.memoryId || cur.characterName,
     }) : cur;

@@ -4260,6 +4260,43 @@ function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
   return text;
 }
 
+// How much of each passive the Coach sees: stat lines of notables, then of small passives. Names are kept the longest.
+const COACH_NODE_DETAIL = [[3, 3], [3, 1], [2, 0], [1, 0], [0, 0]];
+const COACH_LOOKUP_LENGTH = 9000;
+
+/** Joins what fits and says how much does not. */
+function joinWithin(rows, separator, noun) {
+  const shown = [];
+  let length = 0;
+  for (const row of rows) {
+    length += row.length + separator.length;
+    if (length > COACH_LOOKUP_LENGTH) break;
+    shown.push(row);
+  }
+  return shown.join(separator) + (shown.length < rows.length ? `${separator}(+${rows.length - shown.length} more ${noun} not listed)` : '');
+}
+
+/** All allocated passives of a lookup. Small ones with the same name and stats share an entry. */
+function formatAllocatedNodes(nodes) {
+  const isMajor = (n) => /keystone|notable|ascendancy/i.test(n.type || '');
+  const statsOf = (n, count) => (Array.isArray(n.stats) ? n.stats : []).slice(0, count).join('; ');
+  let text = '';
+  for (const [majorStats, smallStats] of COACH_NODE_DETAIL) {
+    const small = new Map();
+    for (const n of nodes.filter((node) => !isMajor(node))) {
+      const key = [n.name, statsOf(n, smallStats)].filter(Boolean).join(': ');
+      small.set(key, (small.get(key) || 0) + 1);
+    }
+    const rows = [
+      ...nodes.filter(isMajor).map((n) => [`${n.name} (${n.type}, ALLOCATED)`, statsOf(n, majorStats)].filter(Boolean).join(': ')),
+      ...[...small].map(([key, count]) => (count > 1 ? `${count}x ${key}` : key)),
+    ];
+    text = joinWithin(rows, ' | ', 'allocated passive entries');
+    if (rows.join(' | ').length <= COACH_LOOKUP_LENGTH) break;
+  }
+  return text;
+}
+
 function formatSimulationResultsForCoach(simulationResults = []) {
   if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
   return simulationResults.map((s, idx) => {
@@ -4275,19 +4312,24 @@ function formatSimulationResultsForCoach(simulationResults = []) {
     if (s.kind === 'query') {
       const search = (rows) => `"${s.query || ''}"${s.matchCount > rows.length ? `, ${rows.length} of ${s.matchCount} matches` : ''}`;
       if (s.queryType === 'skills') {
-        const rows = (s.skills || []).slice(0, 14).map((r) => {
+        const rows = (s.skills || []).map((r) => {
           const lv = Number.isFinite(Number(r.level)) && Number(r.level) > 0 ? `Lv${r.level}` : 'Lv?';
           return `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (${lv}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`;
         });
-        return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${rows.join('\n    * ') || 'None'}`;
+        return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${joinWithin(rows, '\n    * ', 'skill groups') || 'None'}`;
       }
       if (s.queryType === 'gems') {
         const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}${g.reqLevel ? `, reqLv${g.reqLevel}` : ''}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}`);
         return `- [${idx + 1}] PoB2 Gems Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'nodes') {
-        const rows = (s.results || []).slice(0, 15).map((n) => `${n.name} (${n.type}${n.allocated ? ', ALLOCATED' : (n.pathDist != null ? `, ${n.pathDist} pts away` : '')}): ${(n.stats || []).slice(0, 3).join('; ')}`);
-        return `- [${idx + 1}] PoB2 Tree Nodes Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
+        // What the character has is never cut to a search page. Passives it could take are.
+        const found = Array.isArray(s.results) ? s.results : [];
+        const allocated = found.filter((n) => n?.allocated === true);
+        const others = found.filter((n) => n && n.allocated !== true).slice(0, Math.max(0, 15 - allocated.length));
+        const rows = others.map((n) => `${n.name} (${n.type}${n.pathDist != null ? `, ${n.pathDist} pts away` : ''}): ${(n.stats || []).slice(0, 3).join('; ')}`);
+        const parts = [allocated.length && `${allocated.length} allocated: ${formatAllocatedNodes(allocated)}`, ...rows].filter(Boolean);
+        return `- [${idx + 1}] PoB2 Tree Nodes Query (${search([...allocated, ...others])}): ${parts.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'uniques') {
         const rows = (s.results || []).slice(0, 8).map((u) => `${u.name} (${u.base || u.category}): ${String(u.summary || '').slice(0, 600)}`);
@@ -4366,6 +4408,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 module.exports = {
   activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet, preferredWeaponSkillGroup,
   POB_PARSER_VERSION,
+  UNCOUNTED_PASSIVE_NODES,
   isPob2BuildXml,
   hashCharacterName,
   isUnnamedCharacterLabel,

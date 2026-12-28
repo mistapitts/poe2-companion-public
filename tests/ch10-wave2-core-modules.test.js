@@ -235,3 +235,143 @@ test('the goal nudge is deterministic and never overwrites valid saved goals or 
   assert.equal(detectStaleCharacterGoal(profile,{level:69}),null);
   assert.equal(detectStaleCharacterGoal(profile,{}),null);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// RC1 audit findings
+// ---------------------------------------------------------------------------------------------------------------
+const fs=require('node:fs');
+const path=require('node:path');
+const {operationFromExplicitText,operationFromHabitPatch}=require('../hub/coach-habit-command');
+const {UNCOUNTED_PASSIVE_NODES,formatSimulationResultsForCoach}=require('../hub/pob-parser');
+const {matchPatchDiffs}=require('../hub/coach-core/state-unused-engine');
+const {requestsCoachWebSearch,refusesCoachWebSearch}=require('../hub/ai');
+const codes=result=>result.warnings.map(row=>row.code);
+
+test('RC2-01 any refusal to go online outranks trigger words elsewhere in the question',()=>{
+  for (const question of ['Do not verify this online','Please check my build without searching the web','Never look this up online.',
+    'Offline only: verify the latest patch notes','No web please, check the current patch notes.','I don’t want online results. Verify the patch notes.',
+    'Check the patch notes online? No, don\'t search.','Use my local build instead of searching the web for patch notes.']) {
+    assert.equal(requestsCoachWebSearch(question),false,question);
+    assert.equal(refusesCoachWebSearch(question),true,question);
+  }
+  for (const question of ['Check official patch notes for the current curse rules.','Search the web for this boss.',"I don't know if this is right, search the web."]) {
+    assert.equal(requestsCoachWebSearch(question),true,question);
+  }
+  assert.equal(refusesCoachWebSearch("Don't check my old build.",{webOnly:true}),false,'It says nothing about the web');
+});
+
+test('RC2-02 an empty trait equals a missing one, so identical gear cannot hide the weapon downgrade',()=>{
+  const slots=['Amulet','Belt','Helmet','Ring 1','Ring 2'];
+  const gear=(sockets,roll)=>({...Object.fromEntries(slots.map(slot=>[slot,{name:'Fixture '+slot,rarity:'RARE',sockets,mods:['+20 to maximum Life']}])),
+    'Weapon 1':{name:'Fixture Spear',sockets,mods:[roll+'% increased Physical Damage']}});
+  for (const empty of ['','  ',null]) {
+    const result=diffBuildsForCoach({equipped:gear(empty,108)},{equipped:gear(undefined,212)},fixtureSaved);
+    assert.equal(result.gear.changed.length,1);
+    assert.deepEqual(result.gear.unchanged.map(row=>row.split(':')[0]),slots);
+    assert.match(result.text,/Physical Damage roll: 212% increased Physical Damage → 108% increased Physical Damage/);
+  }
+  // Six real changes: the weapon is still among the five that are written out.
+  const other=Object.fromEntries(slots.map(slot=>[slot,{name:'Other '+slot}]));
+  assert.match(diffBuildsForCoach({equipped:gear('',108)},{equipped:{...other,'Weapon 1':gear('',212)['Weapon 1']}},fixtureSaved).text,/212% increased Physical Damage/);
+});
+
+test('RC2-03 a save without a flask list does not claim that its flask slots were empty',()=>{
+  const flask={slot:'Flask 2',name:"Lavianga's Spirits",type:'mana'};
+  const unknown=diffBuildsForCoach({equipped:{},flasks:[flask]},{equipped:{}},fixtureSaved);
+  assert.deepEqual([unknown.flasks.changed,unknown.flasks.unknown],[[],['Flask 2']]);
+  const added=diffBuildsForCoach({equipped:{},flasks:[flask]},{equipped:{},flasks:[]},fixtureSaved);
+  assert.match(added.flasks.changed[0],/Flask 2: empty → Lavianga's Spirits/);
+});
+
+test('RC2-04 gear and gem advice in one sentence is checked as one plan',()=>{
+  const build=buildFixture();
+  for (const answer of ['Drop Ring 1 and raise Elemental Weakness to level 18','Raise Elemental Weakness to level 18 and drop Ring 1.',
+    'Drop Ring 1, then raise Elemental Weakness to 18 for better damage.']) {
+    const result=verifyCoachRecommendations({build,answer});
+    assert.equal(result.checkedCount,2,answer);
+    assert.deepEqual(codes(result),['gear_unverified','gem_attribute_shortfall','gem_plan_unverified'],answer);
+    const shortfall=result.warnings.find(row=>row.code==='gem_attribute_shortfall');
+    assert.deepEqual([shortfall.available,shortfall.required],[65,70]);
+  }
+  assert.deepEqual(codes(verifyCoachRecommendations({build,answer:'Replace Ring 1 with a better one and raise Elemental Weakness to level 18'})),
+    ['unstructured_advice','gem_plan_unverified']);
+  assert.equal(verifyCoachRecommendations({build,answer:"Don't drop Ring 1 and raise Elemental Weakness to level 18"}).ok,true);
+  assert.equal(verifyCoachRecommendations({build,answer:"Don't drop Ring 1, but raise Elemental Weakness to level 18"}).checkedCount,1);
+});
+
+test('RC2-12 everyday wording for gem levels and passives is recognised, ordinary sentences are not',()=>{
+  const build=buildFixture();
+  build.skills[0]={socketGroupIndex:1,activeSkill:{...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]}};
+  for (const wording of ['Upgrade Elemental Weakness to Lv 18','Upgrade Elemental Weakness to Lv. 18.','Level up Elemental Weakness to lvl 18','Bump Elemental Weakness to level 18',
+    'Raise Elemental Weakness to 18']) {
+    const [warning,...more]=verifyCoachRecommendations({build,answer:wording}).warnings;
+    assert.deepEqual([warning?.code,warning?.available,warning?.required,more.length],['gem_attribute_shortfall',75,90,0],wording);
+  }
+  for (const wording of ['Allocate Chaos Inoculation','Take the Chaos Inoculation keystone','Take Chaos Inoculation.','Spec into Crystal Elixir','Path to Crystal Elixir',
+    'Unallocate Focused Thrust','Respec Focused Thrust']) assert.deepEqual(codes(verifyCoachRecommendations({build,answer:wording})),['unstructured_advice'],wording);
+  assert.deepEqual(codes(verifyCoachRecommendations({build,answer:'Allocate Chaos Inoculation.',changes:[{kind:'passive_add',nodeName:'Chaos Inoculation'}]})),['passives_unverified']);
+  for (const wording of ['Raise Fire Resistance to 75%.','Take a look at your passive tree.','Allocate more Spirit to auras.','You take 20% less damage.','Use Path of Building to check it.',
+    'Do not allocate Chaos Inoculation.']) assert.equal(verifyCoachRecommendations({build,answer:wording}).ok,true,wording);
+});
+
+test('RC2-08 class starts are left out of the IDs as they are left out of the count, and incomplete trees still fail closed',()=>{
+  assert.ok(UNCOUNTED_PASSIVE_NODES.has(54447));
+  const tree=(...ids)=>({passiveNodeCount:2,passiveNodes:ids});
+  const swap=diffBuildsForCoach(tree('54447','1001','1003'),tree('54447','1001','1002'),fixtureSaved);
+  assert.deepEqual([swap.passives.complete,swap.passives.sharedCount,swap.passives.addedCount,swap.passives.removedCount],[true,1,1,1]);
+  assert.match(swap.text,/2 → 2; 1 shared \(1 added, 1 removed\)/);
+  const partial=diffBuildsForCoach(tree('54447','1001'),tree('54447','1001','1002'),fixtureSaved);
+  assert.deepEqual([partial.passives.complete,partial.passives.addedCount,partial.passives.removedCount],[false,null,null]);
+});
+
+test('RC2-13 a changed quality of the main gem is written out',()=>{
+  const spark=quality=>({skills:[{socketGroupIndex:1,activeSkill:{name:'Spark',level:16,quality}}]});
+  assert.match(diffBuildsForCoach(spark(20),spark(0),fixtureSaved).text,/Spark lv 16, 0% quality → Spark lv 16, 20% quality/);
+  assert.equal(diffBuildsForCoach(spark(undefined),spark(undefined),fixtureSaved).skills.unchanged[0],'Spark lv 16');
+});
+
+test('RC2-09 every combat switch in the synergy scanner exists in the shipped registries',()=>{
+  const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
+  const runtime=JSON.parse(read('overlay/pob-headless/coach_pack_runtime.json'));
+  const registry=new Set(JSON.parse(read('kb/packs/poe2-1.0/pob2_switches.json')).switches.map(row=>row.var));
+  const lua=read('overlay/pob-headless/coach_synergy.lua');
+  const used=new Set([...lua.matchAll(/\badd\("(\w+)"/g),...lua.matchAll(/\b((?:condition|multiplier)[A-Z]\w+)/g)].map(match=>match[1]));
+  assert.ok(used.has('conditionHitMeleeRecently')&&used.has('multiplierRage'));
+  for (const name of used) assert.ok(registry.has(name)&&runtime.switches[name]&&runtime.stateGraph[name],name);
+  assert.deepEqual([runtime.switches.conditionHitMeleeRecently[0],runtime.switches.multiplierRage[0]],['bool','number']);
+});
+
+test('RC2-10 the shared matcher returns every patch match',()=>{
+  const entries=Array.from({length:8},(_,i)=>({name:'Fixture passive '+i,changeType:'numbers'}));
+  assert.equal(matchPatchDiffs({patchDiffs:{entries}},entries.map(row=>row.name)).length,8);
+});
+
+test('RC2-11 a note from the correction form may contain "because"; text commands stay as they were',()=>{
+  const rationale='I avoid bosses because my gear is weak.';
+  const playerNote={entityKind:'playstyle',entityName:rationale,rationale};
+  assert.deepEqual(operationFromHabitPatch({playerNote}),{op:'add',...playerNote});
+  for (const bad of [null,[],{...playerNote,entityKind:'item'},{...playerNote,rationale:'<b>x</b>'},{...playerNote,entityName:' '},{...playerNote,rationale:'x'.repeat(321)}]) {
+    assert.equal(operationFromHabitPatch({playerNote:bad}),null);
+  }
+  const playerText='Remember: I keep skill Spark because it is fun';
+  assert.deepEqual(operationFromHabitPatch({playerText}),operationFromExplicitText(playerText));
+  assert.equal(operationFromHabitPatch({playerText:'Retire my kept skill: Spark'}).op,'retire');
+});
+
+test('RC2-06 lookups list everything the character has, within a size limit that is never silent',()=>{
+  const query=(queryType,rows)=>formatSimulationResultsForCoach([{ok:true,kind:'query',queryType,query:'',...rows}]);
+  const node=(i,more)=>({id:String(i),name:'Small '+(i%9),type:'Normal',allocated:true,stats:['10% increased Fire Damage'],...more});
+  const nodes=[...Array.from({length:128},(_,i)=>node(i)),node(200,{name:'Crystal Elixir',type:'Notable'})];
+  const text=query('nodes',{results:nodes,matchCount:129});
+  assert.match(text,/129 allocated: Crystal Elixir \(Notable, ALLOCATED\)/);
+  assert.match(text,/15x Small 0/);
+  assert.doesNotMatch(text,/15 of 129/);
+  const search=query('nodes',{results:nodes.map(row=>({...row,allocated:false,pathDist:2})),matchCount:129});
+  assert.match(search,/15 of 129 matches/,'Passives the character could take are still a search page');
+  const skills=count=>query('skills',{skills:Array.from({length:count},(_,i)=>({socketGroupIndex:i+1,activeSkill:'Skill '+(i+1),level:1,supports:['Support '.repeat(20)]}))});
+  assert.match(skills(20),/#20 Skill 20/);
+  assert.match(skills(100),/\(\+\d+ more skill groups not listed\)/);
+  const long=query('nodes',{results:Array.from({length:900},(_,i)=>node(i,{name:'Long fixture notable name '+i,type:'Notable'})),matchCount:900});
+  assert.ok(long.length<10_000);
+  assert.match(long,/900 allocated: .*\(\+\d+ more allocated passive entries not listed\)/);
+});

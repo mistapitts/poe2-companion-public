@@ -15,5 +15,17 @@
     if(r && r[2].trim()) return {op:'retire',entityKind:r[1].toLowerCase(),entityName:r[2].trim()};
     return null;
   }
-  return Object.freeze({operationFromExplicitText});
+  // The correction form sends its fields apart, so no word of the player's note can be taken for the command around it.
+  function operationFromPlayerNote(note) {
+    if (!note || typeof note!=='object' || Array.isArray(note)) return null;
+    const {entityKind,entityName,rationale}=note;
+    const plain=(value,min,max)=>typeof value==='string' && value.trim().length>=min && value.length<=max &&
+      !/[\u0000-\u001f\u007f-\u009f<>]/.test(value);
+    if (!new RegExp('^'+KINDS+'$').test(entityKind) || !plain(entityName,1,120) || !plain(rationale,3,320)) return null;
+    return {op:'add',entityKind,entityName:entityName.trim(),rationale:rationale.trim()};
+  }
+  function operationFromHabitPatch(ops) {
+    return operationFromExplicitText(ops?.playerText) || operationFromPlayerNote(ops?.playerNote);
+  }
+  return Object.freeze({operationFromExplicitText,operationFromPlayerNote,operationFromHabitPatch});
 }));

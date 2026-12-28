@@ -303,7 +303,7 @@ local function equippedAppliers(build, expired)
             usable = true
             if (tags.melee or tags.Melee) and (tags.attack or tags.Attack) then
               attack = true
-              add("conditionMeleeHitRecently","skill",gd.name)
+              add("conditionHitMeleeRecently","skill",gd.name)
             end
             lineSources(effect.description,"skill",gd.name)
           end
@@ -315,7 +315,7 @@ local function equippedAppliers(build, expired)
           local effect = gd and gd.grantedEffect
           if gem.enabled ~= false and effect and effect.support then
             -- Support evidence is just a candidate until PoB2 verifies that it affects the active skill.
-            if attack and tostring(gd.name or ""):match("^Rage") then add("conditionHaveRage","linked support",gd.name) end
+            if attack and tostring(gd.name or ""):match("^Rage") then add("multiplierRage","linked support",gd.name) end
           end
         end
       end

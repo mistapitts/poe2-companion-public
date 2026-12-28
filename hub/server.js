@@ -15,10 +15,11 @@ const { AgentInboxManager } = require('./agent-inbox');
 const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_TRANSCRIBE_MODEL, OPENAI_TRANSCRIBE_MODEL, PROVIDERS } = require('./providers');
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
-  councilNeedsNuance, requestsCoachWebSearch } = require('./ai');
+  councilNeedsNuance, requestsCoachWebSearch, refusesCoachWebSearch } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
-const { verifyCoachRecommendations, formatVerificationWarnings } = require('./coach-action-verifier');
+const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings } = require('./coach-action-verifier');
+const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass } = require('./coach-sim-schema');
 const {
   parsePoe2Item,
@@ -2657,6 +2658,7 @@ function createLocalHubServer({
         const queued = askAgent({
           feature: 'buildCoach',
           question: fullQ,
+          coachVerification: captureCoachVerification({ build }),
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -3455,11 +3457,54 @@ function createLocalHubServer({
     return ordered.length ? '[Saved Build Comparison]\nThe matched save could not be read safely. Do not guess what changed.' : '';
   }
 
-  function verifiedCoachGemLookups(results, requests, skipped, build) {
+  /** The results of this turn's requests, one per request in the same order, or [] when they do not line up. */
+  function executedCoachRows(results, requests, skipped, build) {
     if (!Array.isArray(results) || !Array.isArray(requests) || !requests.length || !build?.characterName) return [];
     const queued = new Set(skipped.map(({ label,error })=>JSON.stringify([label,error])));
     const used=results.filter(row=>!(row?.ok===false&&(row.notRun===true||queued.has(JSON.stringify([row.label,row.error])))));
-    if (used.length!==requests.length) return [];
+    return used.length===requests.length ? used : [];
+  }
+
+  // Only a complete measurement of exactly what the Hub asked for in this turn can prove a gear or passive change.
+  // The numbers in it are judged by the verifier. A plan with other changes in it (gems, anoints, combat settings) proves
+  // nothing about the listed ones.
+  function verifiedCoachWholePlanProofs(results, requests, skipped, build) {
+    const used=executedCoachRows(results,requests,skipped,build);
+    const isRecord=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
+    const norm=value=>String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+    const listed=value=>(Array.isArray(value)?value:[]).map(norm).filter(Boolean);
+    return used.flatMap((row,index)=>{
+      const request=requests[index];
+      if (String(request?.kind || 'whatif').toLowerCase()!=='whatif' || row?.kind!=='whatif' || row.ok!==true || row.notRun===true ||
+          row.label!==String(request.label || request.queryType || 'whatif').slice(0,80) ||
+          norm(row.characterName)!==norm(build.characterName) || row.source!=='pob2' ||
+          !['whole_item','passives','combined'].includes(row.measurementType) ||
+          !Array.isArray(row.changes) || !row.changes.length || !isRecord(row.before) || !isRecord(row.after) ||
+          ![row.anointments,row.skills].every(part=>Array.isArray(part?.before)&&Array.isArray(part?.after))) return [];
+      if (request.gemChanges?.length || Object.keys(request.configOverrides || {}).length ||
+          ['anointNotable','addSupportName','removeSupportName'].some(key=>norm(request[key]))) return [];
+      const items=[...(Array.isArray(request.items)?request.items:[]),...(request.itemText || request.listingId ? [request] : [])];
+      const expected=[...listed(request.addNodeNames).map(name=>'passive_add:'+name),...listed(request.removeNodeNames).map(name=>'passive_remove:'+name),
+        ...items.map(item=>'gear_swap:'+normalizeSlot(item?.slot))].sort();
+      const measured=row.changes.map(change=>change?.kind==='gear_swap' ? 'gear_swap:'+normalizeSlot(change.slot)
+        : change?.kind+':'+norm(change?.nodeName || change?.passiveName)).sort();
+      if (!expected.length || JSON.stringify(expected)!==JSON.stringify(measured)) return [];
+      const isRequestedItem=change=>{
+        const item=items.find(entry=>normalizeSlot(entry?.slot)===normalizeSlot(change.slot));
+        const name=norm(change.itemName || change.toItemName);
+        return Boolean(name) && change.remove!==true && (!item.itemText || norm(item.itemText).includes(name));
+      };
+      if (!row.changes.filter(change=>change.kind==='gear_swap').every(isRequestedItem)) return [];
+      const fields=['changes','before','after','anointments','skills','source','measurementType','measurementKey','notApplied','partiallyApplied',
+        'failedItemCount','unrecognizedMods','unappliedReasons'];
+      return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
+        ...Object.fromEntries(fields.flatMap(key=>row[key]===undefined?[]:[[key,row[key]]]))}}];
+    });
+  }
+
+  function verifiedCoachGemLookups(results, requests, skipped, build) {
+    const used=executedCoachRows(results,requests,skipped,build);
+    if (!used.length) return [];
     return requests.flatMap((request,index)=>{
       const row=used[index], type=String(request?.queryType||'').toLowerCase();
       if (request?.kind!=='query' || !['gems','skills'].includes(type) || row?.kind!=='query' || row.ok!==true ||
@@ -3510,7 +3555,9 @@ function createLocalHubServer({
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
       const nuanceDetected=councilNeedsNuance(question);
-      const webSearchRequested=webSearch===true || requestsCoachWebSearch(question);
+      // A question that says to stay off the web wins, even over a ticked box.
+      const webSearchRequested=requestsCoachWebSearch(question) ||
+        webSearch===true && !refusesCoachWebSearch(question,{webOnly:true});
       const allowCoachWebSearch=webSearchRequested && Number(simRound || 0)===0 &&
         isSimFollowup!==true && !String(simFollowupToken||'').trim() && cfg.geminiSearchGrounding!==false;
       const staleCharacterGoal=detectStaleCharacterGoal(characterMemory?.coreProfile,build);
@@ -3786,9 +3833,11 @@ function createLocalHubServer({
       if (settingsRevision!==coachAdmissionSettingsRevision || isLegalAccepted()!==true) {
         return res.status(409).json({ok:false,code:'PROVIDER_CHANGED',error:'AI settings changed. Review your question and send it again.'});
       }
-      const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,simulationResults,
+      const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,verifiedSkips,simulationResults,
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
+      const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build);
+      const wholePlanProofs=verifiedCoachWholePlanProofs(simulationResults,verifiedRequests,verifiedSkips,build);
       const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
         ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
@@ -3820,6 +3869,7 @@ function createLocalHubServer({
               spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
               isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
             })) },
+          coachVerification: captureCoachVerification({ build, gemLookups, wholePlanProofs }),
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -3854,7 +3904,7 @@ function createLocalHubServer({
      (swap: "gemName" is the NEW gem and "replaceGemName" the gem it replaces; toggle without a "gemName" switches the whole skill group)
    - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
-   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 }
+   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 } (for "nodes", add "allocatedOnly": true to get every passive this character has)
    - { "kind": "history", "label": "...", "query": "keyword from earlier chat" }
    - { "kind": "synergy", "label": "Check conditional synergies", "skillGroupIndex": 1 } (optional selected skill; local, read-only, and not evidence of combat uptime)
 3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].
@@ -3959,11 +4009,6 @@ Return STRICT JSON ONLY (no markdown fences):
       const proof = checkCoachTradeOff({ answer: writtenAnswer, question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build);
-      // The existing receipt binds requested calculations, but doesn't attest
-      // all whole-plan attributes, defenses, anoints and dependent skills.
-      // Do not promote a browser or model claim to a proved swap.
-      const wholePlanProofs=[];
       const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,changes:parsed?.changes,whatIfResults:wholePlanProofs});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const baseAnswer=proof.blocked ? proof.answer : writtenAnswer;
@@ -3972,7 +4017,7 @@ Return STRICT JSON ONLY (no markdown fences):
         councilMeta?.councilUsed===true ? 'council' : councilMeta ? 'solo_council_fallback' :
           nuanceDetected && useCouncil!==true ? 'solo_auto_council_off' : 'solo';
       const coachBugBundle=writtenAnswer ? buildRedactedCoachBugBundle({
-        build,verification,lookups:gemLookups,changes:parsed?.changes,
+        build,verification,lookups:[...gemLookups,...wholePlanProofs],changes:parsed?.changes,
         actualExecutionMode:actualExecutionMode.startsWith('solo')?'solo':actualExecutionMode,
       }) : null;
       const canRequestMoreSims = safeRound < 2;

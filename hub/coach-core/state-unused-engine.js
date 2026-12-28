@@ -56,6 +56,7 @@ function unusedSources(pack, build = {}, families) {
   return Object.fromEntries(Object.entries(result).map(([slot, costs]) => [slot, Object.fromEntries(Object.entries(costs)
     .sort(([a],[b]) => (tier.indexOf(a)+1 || 999)-(tier.indexOf(b)+1 || 999) || a.localeCompare(b)))]));
 }
+/** Every match, the most telling first. A caller that has room for fewer has to say how many it left out. */
 function matchPatchDiffs(pack, inputs, question = '') {
   const ids = tokens(inputs), q = norm(question);
   const weight = k => ({ condition: 0, wording: 1, numbers: 2 })[k] ?? 3;
@@ -64,6 +65,6 @@ function matchPatchDiffs(pack, inputs, question = '') {
     return names.some(key => ids.has(key)) || [row.name,row.normalizedName,row.normalizedKey].map(norm).some(name =>
       name.length >= 4 && (' ' + q.replace(/[^\p{L}\p{N}' -]+/gu,' ') + ' ').includes(' ' + name + ' '));
   }).sort((a,b) => weight(a.changeType || a.kind || a.classification)-weight(b.changeType || b.kind || b.classification)
-    || String(a.name).localeCompare(String(b.name))).slice(0,5);
+    || String(a.name).localeCompare(String(b.name)));
 }
 module.exports = { classifyStates, unusedSources, matchPatchDiffs, mutuallyExclusive, norm };
