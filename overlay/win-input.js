@@ -536,6 +536,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   clearPointPoe2Target() {
     this._lastPointPoe2Hwnd = 0;
+    this._lastPointPoe2Pid = 0;
     this._lastPointPoe2At = 0;
     this._lastPointPoe2Session = null;
   }
@@ -547,15 +548,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const y = Math.round(point?.y);
     if (![x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647) || !Number.isInteger(overlayPid) || overlayPid <= 0) return false;
     const answer = await this._askWindowOrder('POE_UNDER_POINT', x + ' ' + y + ' ' + overlayPid);
-    if (answer?.underPoint === 'poe2') {
+    if (answer?.underPoint === 'poe2' || answer?.underPoint === 'poe2-elevated') {
       if (Number.isSafeInteger(answer.hwnd) && answer.hwnd > 0) {
         this._lastPointPoe2Hwnd = answer.hwnd;
+        this._lastPointPoe2Pid = Number.isSafeInteger(answer.pid) && answer.pid > 0 ? answer.pid : 0;
         this._lastPointPoe2At = Date.now();
         this._lastPointPoe2Session = this.focusSession || 0;
       }
-      return true;
+      return answer.underPoint === 'poe2' ? true : 'elevated';
     }
-    if (answer?.underPoint === 'poe2-elevated') return 'elevated';
     return false;
   }
 
@@ -743,7 +744,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       return false;
     }
     const targetHwnd = !popup && this._lastPointPoe2Hwnd > 0 &&
-      this._lastPointPoe2Session === generation && Date.now() - (this._lastPointPoe2At || 0) < 2000
+      this._lastPointPoe2Session === generation && Date.now() - (this._lastPointPoe2At || 0) < 15000
       ? this._lastPointPoe2Hwnd
       : 0;
     const ticket = this.usingNativeHelper && !this.legacyFocus

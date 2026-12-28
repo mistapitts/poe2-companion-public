@@ -2704,7 +2704,9 @@ function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedN
   };
   const snap = () => {
     if (el.scrollHeight > 0) el.scrollTop = el.scrollHeight;
-    const composer = el.id === 'build-coach-thread' ? el.parentElement?.querySelector?.('.build-coach-composer') : null;
+    const composer = el.id === 'build-coach-thread'
+      ? el.parentElement?.querySelector?.('.build-coach-composer')
+      : (el.id === 'ask-chat-thread' ? $('ask-input') : null);
     for (const parent of parents) {
       if (parent.scrollHeight <= parent.clientHeight || !parent.clientHeight) continue;
       const elBottom = el.getBoundingClientRect().bottom;
@@ -5625,6 +5627,9 @@ async function saveAiSettings() {
           && ollamaModelKey(slot.model) === ollamaModelKey(before.model)) slot.model = after.model;
     }
   }
+  for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
+    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
+  }
   fillAiSetup({ reloadModels: false });
   const { aiProvider = '', aiModel = '' } = state.hubSettings || {};
   const skippedAddress = !serverEdited && server !== savedServer && isEditedAddress;
@@ -8329,7 +8334,10 @@ async function init() {
     try {
       // Whenever it is asked for the settings, the hub tries a folder again that it could not use.
       await refreshHubSettings();
-      fillAiSetup({ reloadModels: false });
+      for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
+    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
+  }
+  fillAiSetup({ reloadModels: false });
       const isSingle = $('agent-single-inbox-chk').checked;
       const endSentEdits = noteSentEdits('ai-agent-panel');
       const res = await saveHubSettings({
@@ -8342,7 +8350,10 @@ async function init() {
       }, '/api/agent/config');
       state.agentInstructions = res.instructions;
       endSentEdits();
-      fillAiSetup({ reloadModels: false });
+      for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
+    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
+  }
+  fillAiSetup({ reloadModels: false });
       $('agent-status-line').textContent = isSingle
         ? `✓ Saved! Watching ${res.instructions.answersDir}`
         : '✓ Saved! Watching default + per-feature Agent Inbox folders.';

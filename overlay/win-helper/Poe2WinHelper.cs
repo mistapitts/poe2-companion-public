@@ -597,10 +597,10 @@ namespace Poe2WinHelper
     // instead of at its next regular check.
     internal sealed class ForegroundChangeWatcher
     {
-        private readonly Action _onChanged;
+        private readonly Action<IntPtr> _onChanged;
         private Native.WinEventProc _callback; // Windows keeps calling this, so it must not be collected.
 
-        public ForegroundChangeWatcher(Action onChanged)
+        public ForegroundChangeWatcher(Action<IntPtr> onChanged)
         {
             _onChanged = onChanged;
         }
@@ -613,7 +613,7 @@ namespace Poe2WinHelper
                 {
                     _callback = (hook, eventType, hWnd, idObject, idChild, threadId, time) =>
                     {
-                        try { _onChanged(); } catch { }
+                        try { _onChanged(hWnd); } catch { }
                     };
                     if (Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _callback, 0, 0, Native.WINEVENT_OUTOFCONTEXT) != IntPtr.Zero)
                     {
@@ -935,9 +935,8 @@ namespace Poe2WinHelper
 
         // An empty title says nothing about ownership. Only the desktop, the
         // shell's taskbars and our own browser process are safe handoff points.
-        private static string ForegroundOwner()
+        private static string WindowOwner(IntPtr hwnd)
         {
-            var hwnd = Native.GetForegroundWindow();
             if (hwnd == IntPtr.Zero || hwnd == Native.GetDesktopWindow() || hwnd == Native.GetShellWindow()) return "shell";
             uint pid;
             Native.GetWindowThreadProcessId(hwnd, out pid);
@@ -948,8 +947,13 @@ namespace Poe2WinHelper
                 Native.GetWindowThreadProcessId(Native.GetShellWindow(), out shellPid);
                 if (shellPid == pid) return "shell";
             }
-            if (GetVerifiedPoe2ForegroundWindow() == hwnd) return "game";
+            if (GetVerifiedPoe2ForegroundWindow() == hwnd || IsVerifiedPoe2Window(hwnd)) return "game";
             return pid.ToString();
+        }
+
+        private static string ForegroundOwner()
+        {
+            return WindowOwner(Native.GetForegroundWindow());
         }
 
         private static bool IsFocusHandoffAllowed(string front, long session, uint owner)
@@ -1223,9 +1227,10 @@ namespace Poe2WinHelper
                 var hwnd = FindNonOverlayWindowUnderPoint(x, y, overlayPid);
                 if (hwnd != IntPtr.Zero && IsVerifiedPoe2Window(hwnd))
                 {
-                    return IsOutOfReach((int)GetWindowProcessId(hwnd))
-                        ? "{\"ok\":true,\"underPoint\":\"poe2-elevated\",\"hwnd\":" + hwnd.ToInt64() + "}"
-                        : "{\"ok\":true,\"underPoint\":\"poe2\",\"hwnd\":" + hwnd.ToInt64() + "}";
+                    var pid = GetWindowProcessId(hwnd);
+                    return IsOutOfReach((int)pid)
+                        ? "{\"ok\":true,\"underPoint\":\"poe2-elevated\",\"hwnd\":" + hwnd.ToInt64() + ",\"pid\":" + pid + "}"
+                        : "{\"ok\":true,\"underPoint\":\"poe2\",\"hwnd\":" + hwnd.ToInt64() + ",\"pid\":" + pid + "}";
                 }
                 return "{\"ok\":true,\"underPoint\":\"other\"}";
             }
@@ -2816,7 +2821,7 @@ namespace Poe2WinHelper
                 (keyName, id) => { if (!_inputClosed) writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id); }
             );
 
-            new ForegroundChangeWatcher(() => { if (!_inputClosed) writeStdout("EVENT|FOREGROUND|" + ForegroundOwner()); }).Start();
+            new ForegroundChangeWatcher((hwnd) => { if (!_inputClosed) writeStdout("EVENT|FOREGROUND|" + WindowOwner(hwnd)); }).Start();
 
             var stdinQueue = new ConcurrentQueue<QueuedCommand>();
             var stdinSignal = new AutoResetEvent(false);

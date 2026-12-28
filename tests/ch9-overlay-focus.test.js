@@ -895,19 +895,43 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   assert.equal((await elevSwitchOwner.run()).ok, false);
   assert.equal(elevSwitchOwner.sandbox.modalOrEditInteractive, true, 'owner mismatch / foreground transition must override earlier game title');
 
-  // 26. Single delayed Program Manager foreground notification (EVEN WITH poll title-diff double bump!) STILL allows shell retry
+  // 26. Single delayed Program Manager foreground notification (EVEN WITH poll title-diff double bump!) STILL allows shell retry,
+  // while two OS foreground events (even if replayed as shell, shell) STILL block retry!
   const delayedShell = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
   delayedShell.sandbox.foregroundTransitionGen = 10;
-  delayedShell.sandbox.nonShellFgEventGen = 5;
+  delayedShell.sandbox.osFgEventGen = 5;
   delayedShell.sandbox.externalAppSeenGen = 0;
   delayedShell.sandbox.setTimeout = (fn, ms) => {
     delayedShell.waits.push(ms);
-    delayedShell.sandbox.foregroundTransitionGen += 2; // EVENT|FOREGROUND|shell + checkFrontWindow title diff
-    // nonShellFgEventGen stays 5 because owner === 'shell'!
+    delayedShell.sandbox.osFgEventGen += 1; // single EVENT|FOREGROUND|shell
+    delayedShell.sandbox.foregroundTransitionGen += 2; // event + checkFrontWindow title diff
     setImmediate(fn);
   };
   assert.equal((await delayedShell.run()).ok, true);
-  assert.deepEqual(delayedShell.focusRequests, [handoff, handoff], 'delayed EVENT|FOREGROUND|shell + poll must not block 1-click PoE 2 retry');
+  assert.deepEqual(delayedShell.focusRequests, [handoff, handoff], 'single delayed EVENT|FOREGROUND|shell + poll must not block 1-click PoE 2 retry');
+
+  const doubleOsEvent = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
+  doubleOsEvent.sandbox.foregroundTransitionGen = 10;
+  doubleOsEvent.sandbox.osFgEventGen = 5;
+  doubleOsEvent.sandbox.externalAppSeenGen = 0;
+  doubleOsEvent.sandbox.setTimeout = (fn, ms) => {
+    doubleOsEvent.waits.push(ms);
+    doubleOsEvent.sandbox.osFgEventGen += 2; // two OS events (Chrome -> desktop)
+    doubleOsEvent.sandbox.foregroundTransitionGen += 2;
+    setImmediate(fn);
+  };
+  assert.equal((await doubleOsEvent.run()).ok, true);
+  assert.deepEqual(doubleOsEvent.focusRequests, [handoff], 'two OS foreground events must still suppress retry even if both resolve to shell');
+
+  // 31. Elevated-game backdrop rejects a DIFFERENT PoE 2 client (300:400 when clicked client was HWND 100)
+  const elevWrongClient = mockBackdrop({ under: 'elevated', identities: ['300:400'], front: 'shell' });
+  elevWrongClient.sandbox.foregroundTransitionGen = 0;
+  elevWrongClient.sandbox.isPoe2GameTitle = (t) => /^path of exile 2$/i.test(String(t || '').trim());
+  elevWrongClient.sandbox.winInput._lastPointPoe2Hwnd = 100;
+  elevWrongClient.sandbox.winInput.getActiveWindowTitle = async () => 'Path of Exile 2';
+  elevWrongClient.sandbox.winInput.getForegroundOwner = async () => '400';
+  assert.equal((await elevWrongClient.run()).ok, false);
+  assert.equal(elevWrongClient.sandbox.modalOrEditInteractive, true, 'elevated backdrop must not close when another PoE 2 client is active');
 
   // 30. Clicked PoE 2 HWND 100 refuses to close if a DIFFERENT PoE 2 client (300:400) is foreground, and clears target in finally
   const wrongClient = mockBackdrop({ under: true, identities: ['300:400', '300:400'], front: 'shell' });
