@@ -5,6 +5,9 @@ const ATTR_LABEL = {str:'Strength',dex:'Dexterity',int:'Intelligence'};
 const KINDS = new Set(['gem_level','gear_swap','passive_add','passive_remove']);
 const DEFENSES = ['life','energyShield','fireRes','coldRes','lightningRes','chaosRes'];
 const OFFENSE = ['combinedDps','fullDps','dps','averageHit'];
+const isSpiritShortageWarning = value => typeof value==='string' &&
+  /\b(?:(?:not enough|insufficient|too little|lack of)\s+(?:unreserved\s+)?Spirit\b|(?:unreserved\s+)?Spirit\s+(?:shortfall|shortage|deficit)\b|(?:breaks?|cannot meet)\s+(?:the\s+)?Spirit reservation\b|unreserved Spirit:[^;\r\n]{0,60},\s*-\d+(?:\.\d+)?\s+after\b)/i
+  .test(value.slice(0,300));
 const RECENT_VERB = /\b(?:raise|level(?:\s+up)?|upgrade|bump(?: up)?|increase|swap|replace|switch|drop|remove|take|grab|pick up|equip|respec|allocate|unallocate|spec|path|instead of|max(?: out)?|bring|use|run)\b/i;
 const NEGATED = /^\s*(?:[-*>]\s*)*(?:please\s+)?(?:do not|don['’]t|avoid|never|no need to)\b/i;
 // "to 75%" and "to 3000" are no gem levels.
@@ -154,8 +157,9 @@ function suggestedInText(answer, gems, gear, existing, build) {
     const found=gemNames.filter(name=>mentions(safe,name));
     // "Rage III" also mentions "Rage".
     const targets=found.filter(name=>!found.some(other=>other!==name && mentions(other,name)));
+    const takesGemToLevel=targets.length>0 && /\btake\s+.{1,140}?\bto\s+(?:level\s+)?\d{1,2}\b/i.test(safe);
     const isGem=levels.length>0 && (/\b(?:raise|level|upgrade|bring|bump)\b/i.test(safe) ||
-        /\bincrease\b/i.test(safe) && (targets.length>0 || /\blevel\b/i.test(safe))) ||
+        takesGemToLevel || /\bincrease\b/i.test(safe) && (targets.length>0 || /\blevel\b/i.test(safe))) ||
       /\bmax(?: out)?\b/i.test(safe) && /\bgem\b/i.test(safe) ||
       /\b(?:use|run|equip)\b[^\n]{0,60}\blevel\s+\d{1,2}\b/i.test(safe);
     if (isGem) {
@@ -163,10 +167,12 @@ function suggestedInText(answer, gems, gear, existing, build) {
       if (targets.length===1 && safeInt(targetLevel,1,40)) actions.push({kind:'gem_level',name:targets[0],level:targetLevel});
       else needsReview.push('gem');
     }
-    if (/\b(?:replace|swap|switch|drop|remove|take off|equip)\b|\binstead of\b/i.test(safe)) {
+    const gearText=safe.replace(/\b(?:swap|switch)(?:\s+(?:back|over))?\s+to\s+(?:(?:the|your)\s+)?weapon[- ]set\s+(?:[123]|III|II|I)\b|\bweapon[- ]set\s+swap\b/gi,'');
+    const gearLower=gearText.toLowerCase();
+    if (/\b(?:replace|swap|switch|drop|remove|take off|equip)\b|\binstead of\b/i.test(gearText)) {
       const candidates=Object.entries(gear).map(([label,item])=>[normalizeSlot(label),named(item)])
-        .filter(([slot,label])=>slot && (label && lower.includes(label.toLowerCase()) || lower.includes(slot)));
-      const gearHint=candidates.length || !isGem && /\bequip\b/i.test(safe) || /\b(?:amulet|rings?|weapons?|shields?|main[- ]hand|off[- ]hand|belt|gloves|boots|helmet)\b/i.test(safe);
+        .filter(([slot,label])=>slot && (label && gearLower.includes(label.toLowerCase()) || gearLower.includes(slot)));
+      const gearHint=candidates.length || !isGem && /\bequip\b/i.test(gearText) || /\b(?:amulet|rings?|weapons?|shields?|main[- ]hand|off[- ]hand|belt|gloves|boots|helmet)\b/i.test(gearText);
       if (gearHint) {
         const relevant=existing.filter(row=>row.kind==='gear_swap' && (
           row.remove && candidates.some(([slot])=>row.slot===slot) || row.itemName && lower.includes(row.itemName.toLowerCase())));
@@ -279,9 +285,20 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey)
   if (visibleActive.some(label=>![...skillsBefore.values()].some(skill=>key(skill.name)===key(label)))) return null;
   const regressions=[];
   const gains=[];
+  const reportedFree = [after.spiritUnreserved,proof.spiritDelta?.freeAfter].filter(finite);
+  const freeAfter = reportedFree.length ? Math.min(...reportedFree) : null;
+  const spiritIssue=freeAfter!==null && freeAfter<0
+    ? 'Spirit reservation (unreserved Spirit '+(finite(before.spiritUnreserved)&&before.spiritUnreserved===freeAfter?'remains at ':'drops to ')+freeAfter+')'
+    : array(proof.warnings).some(isSpiritShortageWarning) ? 'Spirit reservation (the local check reports a shortage)' : '';
   const delta=(label,a,b)=>{if (b<a) regressions.push(label); else if(b>a) gains.push(label);};
   for (const field of DEFENSES) delta(({life:'Life',energyShield:'Energy Shield',fireRes:'Fire Resistance',coldRes:'Cold Resistance',
     lightningRes:'Lightning Resistance',chaosRes:'Chaos Resistance'})[field],before[field],after[field]);
+  // Keep Spirit and lost dependencies visible even when several other stats change.
+  const dependencyLoss=[spiritIssue,
+    array(proof.lostSkills).some(value=>Boolean(one(value)))?'dependent skills stopped working':'',
+    array(proof.lostTriggers).some(value=>Boolean(one(value)))?'trigger links stopped working':'',
+  ].filter(Boolean);
+  regressions.splice(Math.min(1,regressions.length),0,...dependencyLoss);
   for (const field of OFFENSE) if (finite(before[field])&&finite(after[field])) delta('measured damage',before[field],after[field]);
   for (const attr of ATTR) delta(ATTR_LABEL[attr],attribute(before,attr),attribute(after,attr));
   const afterNames = uniqueNames(anointsAfter);
@@ -293,7 +310,17 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey)
     else if (item.metric===next.metric) delta(item.name,item.value,next.value);
     else return null; // Average hit and damage per second are not comparable.
   }
-  return {after,regressions:[...new Set(regressions)],gains:[...new Set(gains)]};
+  const uniqueLoss=[...new Set(regressions)], uniqueGain=[...new Set(gains)];
+  // Compare all outcome dimensions this verifier can trust, independent of row order.
+  const outcome=JSON.stringify([
+    ATTR.map(field=>attribute(after,field)),
+    Object.entries(after).filter(([field,value])=>/^[a-z][a-z0-9]{0,40}$/i.test(field) && finite(value))
+      .sort(([a],[b])=>a.localeCompare(b)).slice(0,180),
+    freeAfter, [...afterNames.keys()].sort(),
+    [...skillsAfter.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>[id,row.enabled,row.value,row.metric]),
+    [...uniqueLoss].sort(), [...uniqueGain].sort(),
+  ]);
+  return {after,regressions:uniqueLoss,gains:uniqueGain,outcome};
 }
 
 function verifyCoachRecommendations({build,lookups,answer,changes,whatIfResults}={}) {
@@ -328,13 +355,17 @@ function verifyCoachRecommendations({build,lookups,answer,changes,whatIfResults}
 
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
-  const measurement = structural.length&&!conflict ? receipts.map(row=>measures(row,structural,owner,current,worn,gems,data.measurementKey)).find(Boolean) : null;
+  const matches = structural.length&&!conflict
+    ? receipts.map(row=>measures(row,structural,owner,current,worn,gems,data.measurementKey)).filter(Boolean) : [];
+  const ambiguous = matches.some(row=>row.outcome!==matches[0].outcome);
+  const measurement = ambiguous ? null : matches[0] || null;
   const fromGear=structural.filter(row=>row.kind==='gear_swap');
   if (structural.length&&!measurement) {
     for (const gear of fromGear) {
       const lost=anoints(worn[gear.slot]);
       warn('gear_unverified',slotLabel(gear.slot)+' is not a proven upgrade. Check the whole item in Path of Building, including attributes, defenses and dependent skills'+
-        (lost.length?' and account for these anoints: '+lost.slice(0,6).join(', '):'')+'.');
+        (lost.length?' and account for these anoints: '+lost.slice(0,6).join(', '):'')+'.'+
+        (ambiguous?' The matching measurements disagree. Check the exact version of the item.':''));
     }
     if (structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified','Check the combined passive changes in Path of Building before presenting them as an upgrade.');
   } else if (measurement) {
@@ -391,4 +422,4 @@ function formatVerificationWarnings(result) {
   return lines.length ? ['**Check before making these changes**',...lines.map(line=>'- '+line)].join('\n') : '';
 }
 
-module.exports = { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, byImportance };
+module.exports = { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, byImportance, isSpiritShortageWarning };

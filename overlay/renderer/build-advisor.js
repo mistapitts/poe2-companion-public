@@ -295,11 +295,11 @@
             if (reason.length<3) { note.textContent='Write a short note about what you do in play.'; return; }
             const linked=coachText(tag.value,90);
             const entityKind=linked?kind.value:'playstyle';
-            const entityName=linked || reason.slice(0,70).trim();
             // Sent as separate fields: the player's own words may contain "because".
-            const playerNote={entityKind,entityName,rationale:reason};
+            const playerNote={entityKind,entityName:linked,rationale:reason,...(!linked?{untagged:true}:{})};
             const command=window.POE2_COACH_HABITS?.operationFromPlayerNote?.(playerNote);
-            if (!command || command.entityName!==entityName) { note.textContent='Use a simple skill or notable name and a short plain-text note.'; return; }
+            const entityName=command?.entityName;
+            if (!command || (linked && entityName!==linked)) { note.textContent='Use a simple skill or notable name and a short plain-text note.'; return; }
             save.disabled=true;
             try {
               const saved=await persistMemoryPatch({habitNoteOps:{playerNote}},message.forChar);
@@ -4302,7 +4302,8 @@
         </div>
       `).join('');
       if (!checks.length) return `<details class="coach-sim-receipt"><summary>Chat history and notes</summary>${rows}</details>`;
-      const headline = okCount ? '✓ Verified in local PoB2' : '⚠ Local PoB2 checks failed';
+      const cautionCount = checks.filter(v => v.ok && v.hasProblems).length;
+      const headline = cautionCount ? '⚠ Local PoB2 found issues' : okCount ? '✓ Verified in local PoB2' : '⚠ Local PoB2 checks failed';
       return `
         <details class="coach-sim-receipt${okCount ? '' : ' failed'}">
           <summary>${headline} (${okCount}/${checks.length} calculation${checks.length === 1 ? '' : 's'}) ▾</summary>
@@ -5724,7 +5725,10 @@
         : { items, single };
     }
 
-    const hasSimProblems = (sim) => Boolean(sim?.warnings?.length || sim?.unrecognizedMods?.length);
+    const simSpiritShortfall = sim => [sim?.after?.spiritUnreserved, sim?.spiritDelta?.freeAfter]
+      .filter(value=>Number.isFinite(value) && value<0).sort((a,b)=>a-b)[0];
+    const hasSimProblems = (sim) => Boolean(sim?.warnings?.length || sim?.unrecognizedMods?.length ||
+      sim?.lostSkills?.length || sim?.lostTriggers?.length || simSpiritShortfall(sim)!==undefined);
 
     function summarizeSimForReceipt(sr, res) {
       // Older workers may still return internal configuration keys.
@@ -5749,7 +5753,7 @@
         ? ` [${res.perSkill.slice(0, 3).map((p) => `${p.skillName}: ${damage(p.metricLabel, p)}`).join(', ')}]`
         : '';
       const warn = hasSimProblems(res)
-        ? ` · ⚠ ${[...(res.warnings || []).map(playerText), unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
+        ? ` · ⚠ ${[...(res.warnings || []).map(playerText), simSpiritShortfall(res)!==undefined ? 'Unreserved Spirit drops to '+simSpiritShortfall(res) : '', res.lostSkills?.length ? 'A dependent skill stopped working' : '', res.lostTriggers?.length ? 'A trigger link stopped working' : '', unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
         : '';
       const gain = res.perSkill?.length === 1 && res.perSkill[0].fromZero ? res.perSkill[0] : null;
       return `${damage(gain?.metricLabel || res.dpsMetricLabel, gain || res)}${per} · EHP ${fmtDelta(res.ehpDeltaPct)}${warn}`;
@@ -5828,6 +5832,9 @@
       const mismatch = answeringFor && findAnswerMismatch(answeringFor);
       if (mismatch) return { ok: false, reply: mismatch, modelLabel: 'Build Coach' };
       if (['coach','ask'].includes(source) && window.POE2_COACH_HABITS?.operationFromExplicitText?.(q)) {
+        // A local-only submit still consumes a one-turn choice made in this composer.
+        const localSearchChoice = $('build-coach-web-once');
+        if (localSearchChoice) localSearchChoice.checked=false;
         const localHabitReply = await tryPlayerHabitCommand(q);
         if (localHabitReply) return localHabitReply;
       }

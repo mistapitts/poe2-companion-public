@@ -50,7 +50,9 @@ const wordingRules={
   },
   flaskEvidence(flask={},scope) {
     const constant=key(flask.name)==="lavianga's spirits";
-    const kind=constant?'mana':key(flask.type);
+    const reported=[flask.flaskType,flask.type].map(key).find(value=>['life','mana','utility'].includes(value));
+    const label=key(flask.baseType)+' '+key(flask.name);
+    const kind=constant?'mana':reported || (/\blife flask\b/.test(label)?'life':/\bmana flask\b/.test(label)?'mana':/\bflask\b/.test(label)?'utility':'');
     const relevant=scope==='any_flask'||['mana','life','utility'].includes(kind)&&scope===(kind+'_flask');
     return { relevant, appliesInCalculator:relevant&&flask.active===true&&(flask.used===true||constant),
       requiresLiveCheck:constant&&relevant, untickedActive:relevant&&flask.active===false,

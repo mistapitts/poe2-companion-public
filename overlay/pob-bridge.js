@@ -251,6 +251,8 @@ function projectCoachSavedSnapshot(saved,label) {
     const active=row.flaskActive ?? row.active;
     if (typeof active==='boolean') result.active=active;
     if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;
+    if (typeof row.corrupted==='boolean') result.corrupted=row.corrupted;
+    if (Number.isSafeInteger(row.openSlots) && row.openSlots>=0 && row.openSlots<=12) result.openSlots=row.openSlots;
     for (const key of ['quality','itemLevel','sockets']) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
       if (value!=='') result[key]=value; // No sockets reads the same as sockets that were never saved.

@@ -633,10 +633,154 @@ test('RC3-08 sending a delivered answer again never drops what was found out abo
   assert.equal(other.answer.split('Check before making these changes').length,2);
   // A different answer is judged on its own.
   assert.doesNotMatch(inbox.recordAnswer(id,{answer:'Keep your current build.'}).answer,/Check before/);
-  // The same plan, now measured in full, replaces the open check.
+  // A proven but different passive cannot clear a warning about the originally named node.
   const better=planProof({after:{...proofBuild.stats,energyShield:600}});
   const proven=make({wholePlanProofs:[{tool:'run_pob_whatif',ok:true,data:better}]}).id;
   inbox.recordAnswer(proven,{answer:'My plan.',changes:[{kind:'passive_remove',nodeName:'Another Node'}]});
   const done=inbox.recordAnswer(proven,{answer:'My plan.',changes:[passiveChange]});
-  assert.deepEqual([done.answer,done.coachBugBundle.checks],['My plan.',[]]);
+  assert.match(done.answer,/combined passive changes/);
+  assert.ok(done.coachBugBundle.checks.some(row=>row.code==='passives_unverified'));
+});
+
+test('RC4-01 past reading does not turn on search, and explicit refusals outrank a ticked box',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const question of ['I read the patch notes. Why did my Spark DPS fall?',
+    'I checked the patch notes yesterday. Why is my build slower?',
+    'I saw in the patch notes that something changed. What level is my Spark?']) {
+    await hub.ask({question,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined,question);
+  }
+  for (const rule of ['Keep web search off','Leave web search off','Web search off','Turn web search off',
+    'No web search','No search',"Don't use web search"]) {
+    for(const webSearch of [false,true]) {
+      await hub.ask({question:rule+'. What changed in the latest patch?',webSearch});
+      assert.equal(hub.calls.at(-1).tools,undefined,rule);
+    }
+  }
+  await hub.ask({question:'I read the patch notes. Please check the official patch notes for the exact number.'});
+  assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+});
+
+const positiveRingProof=()=>{
+  const before={...workerResponse.before,spiritUnreserved:10};
+  return {...workerResponse,kind:'whatif',label:ringRequest.label,before,
+    after:{...before,life:before.life+60},warnings:[],lostSkills:[],lostTriggers:[]};
+};
+test('RC4-02 life gained cannot hide broken Spirit or disabled dependencies, in the answer or its receipt',async t=>{
+  const positive=positiveRingProof();
+  for(const receipt of [
+    {...positive,after:{...positive.after,spiritUnreserved:-20}},
+    {...positive,spiritDelta:{freeBefore:10,freeAfter:-20,freeChange:-30}},
+    {...positive,warnings:['Not enough Spirit to activate skills.']},
+    {...positive,lostSkills:['Spark'],lostTriggers:['Comet']},
+  ]) {
+    const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 1. This is a straight upgrade.',
+      simulationResults:[receipt]});
+    assert.deepEqual(codesOf(result),['net_swap_worse']);
+    assert.match(result.answer,/Spirit reservation|dependent skills stopped working/i);
+    assert.doesNotMatch(result.answer,/\bThis is a straight upgrade\b/i);
+  }
+  const ui=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
+  assert.match(ui,/cautionCount \? '⚠ Local PoB2 found issues'/);
+  assert.match(ui,/simSpiritShortfall\(sim\)!==undefined/);
+});
+
+test('RC4-03 and RC4-06 stat alias and verified gem requirements are used in the answering model and verifier',async t=>{
+  const own={...build,stats:{...build.stats,int:100}};
+  const gem={name:'Elemental Weakness',level:9,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]};
+  const simRequests=[{kind:'query',queryType:'stat'},{kind:'query',queryType:'gems',label:'Curse catalog'},
+    {kind:'query',queryType:'skills',label:'Equipped skills'}];
+  const simulationResults=[
+    {kind:'query',ok:true,queryType:'stats',label:'stats',stats:{str:112,dex:165,int:65}},
+    {kind:'query',ok:true,queryType:'gems',label:'Curse catalog',results:[gem]},
+    {kind:'query',ok:true,queryType:'skills',label:'Equipped skills',skills:[{socketGroupIndex:1,activeSkill:'Elemental Weakness',gems:[gem]}]},
+  ];
+  const {result,prompt}=await askWithSims(t,{own,simRequests,simulationResults,
+    answer:'Raise Elemental Weakness to level 18.'});
+  assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',65,90]]);
+  assert.match(prompt,/Latest matched local checks[\s\S]*Str 112 \/ Dex 165 \/ Int 65[\s\S]*Lv18 req 90 Int/);
+});
+
+test('RC4-04 a favorable same-name ring receipt never masks a worse variant',async t=>{
+  const favorable=positiveRingProof();
+  const weakRequest={...ringRequest,label:'Cheaper ring',itemText:ringRequest.itemText.replace('+60 to maximum Life','+6 to maximum Life')};
+  const weaker={...favorable,label:weakRequest.label,after:{...favorable.after,energyShield:250}};
+  for(const pairs of [[[ringRequest,favorable],[weakRequest,weaker]],[[weakRequest,weaker],[ringRequest,favorable]]]) {
+    const {result}=await askWithSims(t,{...ringPlan,simRequests:pairs.map(([request])=>request),
+      simulationResults:pairs.map(([,row])=>row)});
+    assert.deepEqual(codesOf(result),['gear_unverified']);
+    assert.match(result.answer,/matching measurements disagree/);
+  }
+});
+
+test('RC4-05 contextual Build Ask respects a refusal and warns on unaffordable gem advice',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true},response:{answer:'Raise Elemental Weakness to level 18.'}});
+  const endpoint='/api/build/ask';
+  for (const webSearch of [false,true]) {
+    const res=await hub.post(endpoint,{build,question:'Do not search the web. Should I level my curse?',webSearch});
+    assert.equal(res.status,200);
+    const answer=await res.json();
+    assert.equal(hub.calls.at(-1).tools,undefined);
+    assert.ok(codesOf(answer).includes('gem_attribute_shortfall'));
+    assert.match(answer.answer,/90 Intelligence/);
+  }
+  const asked=await hub.post(endpoint,{build,question:'Please check the official patch notes.'});
+  assert.equal(asked.status,200);
+  assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+});
+
+test('RC4-08 saved snapshots retain corruption and real open crafting slots without reading raw XML',async t=>{
+  const oldName='Fixture_Lightning_Spear';
+  const armor={name:'Fixture Crown',baseType:'Iron Crown',mods:['+20 to maximum Life'],corrupted:false,openSlots:2};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(oldName,{
+    build:{parserVersion:1,rawXml:'<private-test-xml/>',equipped:{Helmet:armor},passiveNodes:['1001','1002'],passiveNodeCount:2},
+  })]});
+  const older=page.app.pobBridge.readCoachSavedBuild(oldName);
+  assert.deepEqual([older.equipped.Helmet.corrupted,older.equipped.Helmet.openSlots],[false,2]);
+  assert.ok(!Object.hasOwn(older,'rawXml'));
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const current={...older,equipped:{Helmet:{...armor,corrupted:true,openSlots:0}}};
+  const text=diffBuildsForCoach(current,older,oldName).text;
+  assert.match(text,/not corrupted → corrupted/);
+  assert.match(text,/open crafting slots: 2 → 0/);
+  assert.match(diffBuildsForCoach(older,current,oldName).text,/corrupted → not corrupted/);
+});
+
+test('RC4-11 the Local Agent HTTP route does not strip an authored warning heading',async t=>{
+  const hub=await makeHub(t,{extraSettings:{aiMode:'agent-inbox',agentInboxDir:agentFolder(t)}});
+  const queued=await hub.ask({question:'What should I check?'});
+  const authored='**Check before making these changes**\n- Check the slot in game.';
+  const response=await hub.post('/api/agent/questions/'+queued.pendingQuestionId+'/answer',{answer:authored});
+  assert.equal(response.status,200);
+  const {answer}=await response.json();
+  assert.equal(answer.answer,authored);
+  assert.ok(!Object.hasOwn(answer,'coachCheck'));
+});
+
+test('RC4-12 a same-text agent replay adds the ring warning without losing the amulet and anoint warning',t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const options={inboxDir:agentFolder(t),dataDir:agentFolder(t)};
+  const inbox=new AgentInboxManager(options);
+  const {id}=inbox.createQuestion({feature:'buildCoach',question:'Question: What now?',characterName:build.characterName,
+    coachVerification:captureCoachVerification({build:proofBuild})});
+  const authored='Here is my plan.';
+  const first=inbox.recordAnswer(id,{answer:authored,changes:[{kind:'gear_swap',slot:'Amulet',itemName:"Hinekora's Sight"}]});
+  assert.match(first.answer,/Amulet.*Fixture A, Fixture B, Fixture C/);
+  const later=new AgentInboxManager(options).recordAnswer(id,{answer:first.answer,changes:[{kind:'gear_swap',slot:'Ring 1',itemName:'Better Band'}]});
+  assert.match(later.answer,/Amulet.*Fixture A, Fixture B, Fixture C/);
+  assert.match(later.answer,/Ring 1 is not a proven upgrade/);
+  assert.equal(later.answer.split('Check before making these changes').length,2);
+  assert.doesNotMatch(JSON.stringify(later.coachBugBundle),/Fixture A|Better Band|Strugglescream/);
+});
+
+test('RC4-17 a local habit command consumes the checkbox without sending anything to a provider',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,answers:{'POST /api/build/chat':reply('Local build review.')}});
+  const box=page.el('build-coach-web-once');
+  box.checked=true;
+  await ask(page,'Remember I keep skill Spark because I use it when moving.');
+  assert.equal(page.sent('POST /api/build/chat').length,0);
+  assert.equal(box.checked,false);
+  await ask(page,'What should I improve on this character?');
+  assert.notEqual(page.sent('POST /api/build/chat').at(-1).webSearch,true);
 });

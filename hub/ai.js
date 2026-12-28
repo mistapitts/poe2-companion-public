@@ -858,6 +858,9 @@ const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|
   "|(?:check|verify)(?:ing)?\\s+(?:anything|elsewhere))\\b", 'i');
 const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:check(?:ing)?|verify(?:ing)?|us(?:e|ing))\\b", 'i');
 const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?|look(?:ing)?[\s-]?(?:it |this |that |things |anything )?ups?)\b(?!\s+(?:version|app|client|build|planner|tool)\b)|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b|\b(?:stay|keep)\s+off\s+(?:of\s+)?(?:the\s+)?(?:web|internet|google)\b/i;
+const WEB_SWITCH_OFF_RE = /\b(?:(?:keep|leave|turn|switch)\s+(?:the\s+)?)?(?:web|online|internet)\s+search(?:ing)?\s+off\b/i;
+// A report about what the player did is not a request for the model to do it.
+const PAST_COACH_WEB_RE = /\b(?:I|we)\s+(?:(?:have|had|just|already|recently|previously)\s+)*(?:read|checked|saw|searched|browsed|looked up)\b/gi;
 // "No. Just use my build": the refusal can be in the sentence before.
 const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:know|understand|remember|sure)\b)[\s\S]{0,100}?\b(?:(?:just|only|simply)\s+use|use\s+(?:just|only))\s+(?:my|the|this|what)\b/i;
 
@@ -868,7 +871,8 @@ const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:k
  */
 function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   const q=(typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'').replace(PLAY_ONLINE_RE,' ');
-  return NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) || ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
+  return WEB_SWITCH_OFF_RE.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
+    ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
 
 // Where "online" ends a request to look something up ("check this online for me"), and not "an online build" or "online friends".
@@ -891,7 +895,7 @@ const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?
 function requestsCoachWebSearch(question) {
   const q=typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'';
   if (refusesCoachWebSearch(q)) return false;
-  const asked=q.replace(PLAY_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
+  const asked=q.replace(PAST_COACH_WEB_RE,' ').replace(PLAY_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
   return ASKS_FOR_WEB_RE.some(pattern=>pattern.test(asked));
 }
 

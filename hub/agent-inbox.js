@@ -4,7 +4,7 @@ const path = require('path');
 const EventEmitter = require('events');
 const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 const { atomicWriteText } = require('./kb');
-const { verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck } = require('./coach-agent-verification');
+const { verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck, recordedCoachFooter, coachPlanIdentity, coachCheckMetadata } = require('./coach-agent-verification');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -857,7 +857,7 @@ class AgentInboxManager extends EventEmitter {
     if (tag) features = this._featuresOf(tag);
     const records = this._readQuestions();
     this._retireStale(records);
-    return records.map(({ meta }) => meta)
+    return records.map(({ meta:{coachCheck,...meta} }) => meta)
       .filter((meta) => (!status || meta.status === status) && (!features || features.includes(meta.feature || 'askAi')));
   }
 
@@ -899,7 +899,10 @@ class AgentInboxManager extends EventEmitter {
     const q = found.meta;
     const feature = q.feature || normalizeFeatureKey(payload.feature);
     const sentText = answerTextOf(payload);
-    const answerText = feature === 'buildCoach' ? withoutWarnings(sentText) : sentText;
+    const replayingDelivered = feature==='buildCoach' && q.status==='answered' &&
+      String(q.answer?.answer || '').replace(/\r\n/g,'\n').trim()===sentText.replace(/\r\n/g,'\n').trim();
+    const answerText = replayingDelivered
+      ? withoutWarnings(sentText,recordedCoachFooter(q.answer.answer,q.coachCheck)) : sentText;
     if (!answerText) throw new Error('answer text is required');
 
     const incomingSource = payload.source === 'file' ? 'file' : 'api';
@@ -922,7 +925,7 @@ class AgentInboxManager extends EventEmitter {
     const summary = String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 300);
     const itemContext = [q.askItemRarity && 'Rarity: ' + q.askItemRarity, q.askItemWidowhail && 'Widowhail'].filter(Boolean).join('\n');
     let guarded = { answer: answerText, summary };
-    let coachFields = {};
+    let coachFields = {}, coachCheck;
     if (feature === 'askAi') guarded = require('./ask-mechanics').guardAnswer(guarded, asked, itemContext,
       { pobUnavailable: q.askPobMeasured !== true });
     if (feature === 'buildCoach') {
@@ -936,8 +939,10 @@ class AgentInboxManager extends EventEmitter {
       const changes = Array.isArray(payload.changes) ? payload.changes : undefined;
       const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: answerText, changes });
       const { warningText, importedAt } = checked;
-      const kept = q.status === 'answered' ? keepEarlierCheck(q.answer, { answer: answerText, guardedAnswer: guarded.answer, changes, checked }) : null;
+      const kept = q.status === 'answered'
+        ? keepEarlierCheck(q.answer, { answer:answerText, guardedAnswer:guarded.answer, changes, checked, metadata:q.coachCheck }) : null;
       guarded = { ...guarded, answer: kept?.answer || [guarded.answer, warningText].filter(Boolean).join('\n\n') };
+      coachCheck = kept ? kept.metadata : coachCheckMetadata(warningText,coachPlanIdentity(changes));
       coachFields = { coachBugBundle: (kept || checked).coachBugBundle, ...(importedAt ? { importedAt } : {}) };
     }
     const record = {
@@ -973,6 +978,7 @@ class AgentInboxManager extends EventEmitter {
     q.answerRevision = nextRevision;
     q.answerSource = incomingSource;
     q.answer = record;
+    if (coachCheck) q.coachCheck = coachCheck;
     saveQuestion(found.jsonPath, q);
 
     this.emit('answer', record);

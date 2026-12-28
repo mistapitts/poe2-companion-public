@@ -181,3 +181,38 @@ test('RC3-01 RC3-04 RC3-06 the native worker sends the whole-plan proof, every a
   assert.match(worker,/takeBestMatches\(results, limit, req\.allocatedOnly == true\)/);
   assert.match(read('overlay/pob-headless/coach_synergy.lua'),/type\(effect\.description\) == "string" and effect\.description ~= "" and effect\.description or gd\.description/);
 });
+
+test('RC4-09 only a restored, matching, attainable worker skill is credited as a melee source',()=>{
+  const {compactCoachScan}=require('../hub/coach-scan-receipt');
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const owner={...fixture(),skills:[]};
+  const row={switchId:'conditionHitMeleeRecently',status:'build_attainable',sourceName:'Cull The Weak',sourceKind:'skill',
+    sources:[{name:'Fixture Skill',kind:'skill'},{name:'https://example.invalid/private',kind:'skill'}]};
+  const raw={kind:'synergy',label:'Local check',ok:true,stateRestored:true,character:owner.characterName,states:[row]};
+  const scan=compactCoachScan(compactCoachScan(raw));
+  assert.equal(scan.states[0].sourceName,'Cull The Weak');
+  assert.equal(scan.states[0].sourceKind,'skill');
+  assert.deepEqual(scan.states[0].sources,[{sourceName:'Fixture Skill',sourceKind:'skill'}]);
+  const render=result=>formatVerifiedCoachSimContext({question:'What enables Stalk and Leap?',build:owner,
+    verifiedRequests:[{kind:'synergy',label:raw.label}],simulationResults:[result]});
+  assert.match(render(raw),/Stalk and Leap — met_by_build_source: Cull The Weak[\s\S]*Live hits and uptime are not measured/);
+  for(const unproven of [{...raw,stateRestored:false},{...raw,character:'Another Character'},
+    {...raw,states:[{...row,status:'scenario_only'}]},{...raw,states:[{...row,sourceKind:'gear',sources:[]}]}]) {
+    assert.doesNotMatch(render(unproven),/Stalk and Leap — met_by_build_source/);
+  }
+});
+
+test('RC4-10 an untyped imported Life Flask is a potential source for Strong Brew, not proven recent use',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const xml='<PathOfBuilding2><Build level="82"/><Items activeItemSet="1"><Item id="1">Rarity: MAGIC\nFixture Life Flask\nUltimate Life Flask\n--------\n+10 to maximum Life</Item>'+
+    '<ItemSet id="1"><Slot name="Flask 1" itemId="1"/></ItemSet></Items></PathOfBuilding2>';
+  const parsed=parsePobXml(xml);
+  assert.deepEqual([parsed.flasks[0].type,parsed.flasks[0].flaskType],['life','life']);
+  const bare={slot:'Flask 1',name:'Fixture Flask',baseType:'Ultimate Life Flask'};
+  const {passives,...owner}=fixture();
+  const state=buildConditionSatisfactionSummary(normalizeBuildEvidence({...owner,equipped:{},flasks:[bare]}))
+    .find(row=>row.passive==='Strong Brew');
+  assert.equal(state.status,'disputed_check_needed');
+  assert.equal(pack.wordingRules.flaskEvidence(bare,'life_flask').relevant,true);
+  assert.equal(pack.wordingRules.flaskEvidence(bare,'mana_flask').relevant,false);
+});

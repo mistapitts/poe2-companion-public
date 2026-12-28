@@ -536,9 +536,12 @@ function mergeCoachHabitRows(...sources) {
 const normalizeHabitNotes = raw => mergeCoachHabitRows(raw);
 const mergeHabitNotes = (older,newer) => mergeCoachHabitRows(older,newer);
 
-function formatHabitBlock(memory, limit=500) {
-  const rows=normalizeHabitNotes(memory?.habitNotes).filter(row=>row.status==='active');
-  const max=Math.max(0,Math.min(500,limit));
+function formatHabitBlock(memory, limit=1200) {
+  const rows=normalizeHabitNotes(memory?.habitNotes).map((row,index)=>({row,index}))
+    .filter(({row})=>row.status==='active')
+    .sort((a,b)=>noteAge(b.row).localeCompare(noteAge(a.row)) || b.index-a.index)
+    .map(({row})=>row);
+  const max=Math.max(0,Math.min(1200,limit));
   if (!rows.length||max<2) return '';
   const heading='[PLAYER HABITS & KEPT PICKS — THIS CHARACTER ONLY]';
   if (max<=heading.length) return '';
@@ -547,12 +550,12 @@ function formatHabitBlock(memory, limit=500) {
   for (const row of rows) {
     const tags=HABIT_TAGS.flatMap(kind=>(row.tags?.[kind] || []).slice(0,3));
     const line='- '+row.entityName+': '+row.rationale+(tags.length?' (Related: '+tags.join(', ')+')':'');
-    if (line.length+1>remaining) {
-      if (lines.length===1) lines.push(line.slice(0,remaining-2).replace(/[\ud800-\udbff]$/,'')+'…');
-      break;
-    }
-    lines.push(line);
-    remaining-=line.length+1;
+    const budget=Math.min(260,remaining-1);
+    // Keep whole labels so a truncated tail never becomes a misleading note.
+    if (budget<row.entityName.length+12) break;
+    const fitted=line.length<=budget ? line : line.slice(0,budget-1).replace(/[\ud800-\udbff]$/,'')+'…';
+    lines.push(fitted);
+    remaining-=fitted.length+1;
   }
   return lines.join('\n');
 }

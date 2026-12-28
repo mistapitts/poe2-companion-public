@@ -87,7 +87,9 @@ function itemShape(item) {
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:quote(item?.flaskType || item?.type),
-    traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
+    corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
+     openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
+     traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
     // Two of the same rune are not one.
     runes:array(item?.runes).slice(0,12).map(nameOf).filter(Boolean).sort(compare)};
 }
@@ -116,6 +118,11 @@ function diffGear(active, saved) {
     }
     const itemChange=slot+': '+name(previous)+' → '+name(current);
     const details=[];
+    const corruption=row=>row.corrupted===true?'corrupted':row.corrupted===false?'not corrupted':'corruption not reported';
+    if (previous && current && previous.corrupted!==current.corrupted)
+      details.push(corruption(previous)+' → '+corruption(current));
+    if (previous && current && previous.openSlots!==current.openSlots)
+      details.push('open crafting slots: '+(previous.openSlots ?? 'not reported')+' → '+(current.openSlots ?? 'not reported'));
     const mods=listDiff(current?.lines || [],previous?.lines || []);
     const oldPhys=physical(previous?.lines || []), newPhys=physical(current?.lines || []);
     if (oldPhys && newPhys && oldPhys!==newPhys) details.push('Physical Damage roll: '+oldPhys+' → '+newPhys);
@@ -166,10 +173,11 @@ function diffSkills(active,saved) {
   const out={changed:[],unchanged:[],unknown:[]};
   const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
     (g.enabled?'':' (disabled)'));
-  const desc=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
-    (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)')+
-    (row.slot?' in '+row.slot:'')+(row.sets.length?' [weapon set '+row.sets.join('/')+']':'')+
-    (row.supports.length?' with '+display(gems(row.supports)):'')+(row.otherGems.length?' plus '+display(gems(row.otherGems)):'');
+  const core=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
+    (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)');
+  const links=row=>row ? (row.slot?' in '+row.slot:'')+(row.sets.length?' [weapon set '+row.sets.join('/')+']':'')+
+    (row.supports.length?' with '+display(gems(row.supports)):'')+(row.otherGems.length?' plus '+display(gems(row.otherGems)):'') : '';
+  const desc=row=>core(row)+links(row);
   for (const key of sorted([...a.rows.keys(),...b.rows.keys()])) {
     const now=[...(a.rows.get(key)||[])], old=[...(b.rows.get(key)||[])];
     for (let i=now.length-1;i>=0;i-=1) {
@@ -180,7 +188,12 @@ function diffSkills(active,saved) {
     }
     for (let i=0;i<Math.max(now.length,old.length);i+=1) {
       if ((!now[i]&&!a.complete)||(!old[i]&&!b.complete)) out.unknown.push((now[i]||old[i]).label);
-      else out.changed.push((old[i]?desc(old[i]):'Not equipped')+' → '+(now[i]?desc(now[i]):'Not equipped'));
+      else {
+        const before=old[i], after=now[i];
+        const aLinks=links(after), bLinks=links(before);
+        out.changed.push((before?core(before):'Not equipped')+' → '+(after?core(after):'Not equipped')+
+          (aLinks!==bLinks?' (links: '+(bLinks.trim()||'none')+' → '+(aLinks.trim()||'none')+')':''));
+      }
     }
   }
   return out;
@@ -228,21 +241,34 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const unchanged=[gear.unchanged.length?'gear: '+display(gear.unchanged,6):'',flasks.unchanged.length?'flasks: '+display(flasks.unchanged,6):'',
     skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',ids.shared.length?ids.shared.length+' shared allocated passives':'',
     notables.shared.length?'notables: '+display(notables.shared):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
-  const lines=['Compared with '+label+' (saved → current, using the reported details).',
-    'Unchanged from '+label+': '+(unchanged.join('; ') || 'nothing could be confirmed from the available details')+'.'];
+  const lines=['Compared with '+label+' (saved → current, using the reported details).'];
+  const extras=[];
+  const fit=(line,budget)=>line.length<=budget?line:line.slice(0,Math.max(0,budget-1)).replace(/[\ud800-\udbff]$/,'')+'…';
   // Charms and jewels get lines of their own, so that a long list of other gear cannot hide them.
   const part=kind=>Object.fromEntries(['changed','unknown'].map(field=>[field,gear[field].filter(row=>listKind(norm(row.split(':')[0]))===kind)]));
-  for (const [section,record] of [['Gear',part('')],['Charms',part('charm')],['Jewels',part('jewel')],['Flasks',flasks],['Skills',skills]]) {
-    if (record.changed.length) lines.push(section+': '+display(record.changed,5)+'.');
-    if (record.unknown.length) lines.push(section+' not fully reported: '+display(record.unknown,4)+'.');
+  for (const [section,record,budget] of [
+    ['Gear',part(''),900],['Charms',part('charm'),300],['Jewels',part('jewel'),350],['Flasks',flasks,350],['Skills',skills,1650],
+  ]) {
+    if (record.changed.length) {
+      const count=Math.min(record.changed.length,section==='Skills'?12:5);
+      const per=Math.floor((budget-46)/count);
+      lines.push(section+': '+display(record.changed.slice(0,count).map(row=>fit(row,per)),count)+
+        (record.changed.length>count ? ' (+'+(record.changed.length-count)+' more changes)' : '')+'.');
+    }
+    if (record.unknown.length) extras.push(section+' not fully reported: '+display(record.unknown,4)+'.');
   }
   lines.push('Allocated passives: '+(saved.count ?? 'unknown')+' → '+(active.count ?? 'unknown')+'; '+ids.shared.length+' shared'+
     (complete?' ('+ids.added.length+' added, '+ids.removed.length+' removed).':'; missing rows are not treated as removed.'));
   for (const [title,delta] of [['Notables',notables],['Anoints',anoints]]) {
-    if (delta.added.length) lines.push(title+' found only in the current details: '+display(delta.added)+'.');
-    if (delta.removed.length) lines.push(title+' found only in the saved details: '+display(delta.removed)+'.');
+    if (delta.added.length) extras.push(title+' found only in the current details: '+display(delta.added)+'.');
+    if (delta.removed.length) extras.push(title+' found only in the saved details: '+display(delta.removed)+'.');
   }
-  return {savedName:label,gear,flasks,skills,passives,unchanged,text:lines.join('\n').slice(0,4200)};
+  const summary=lines.join('\n');
+  const unchangedTitle='Unchanged from '+label+': ';
+  const spare=4200-summary.length-1;
+  const optional=[...extras,unchangedTitle+(unchanged.join('; ') || 'nothing could be confirmed from the available details')+'.'].join('\n');
+  return {savedName:label,gear,flasks,skills,passives,unchanged,
+    text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
 module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach };

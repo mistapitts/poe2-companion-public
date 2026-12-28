@@ -349,16 +349,21 @@ function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simu
   const submitted=array(simulationResults).filter(row=>row?.notRun!==true &&
     !(row?.ok===false && skipped.has(JSON.stringify([row.label,row.error]))));
   context={...context,build:withVerifiedQueries(context.build,array(verifiedRequests),submitted)};
-  const verified=array(verifiedRequests).flatMap((request,i)=>{
+  const requests=array(verifiedRequests);
+  const verified=requests.flatMap((request,i)=>{
     if (request?.kind!=='synergy') return [];
+    if (submitted.length!==requests.length) return [{ok:false}];
     const result=submitted[i];
     const label=String(request.label || request.queryType || request.kind).slice(0,80);
     const requested=groupIndex(request.skillGroupIndex ?? request.socketGroupIndex);
     const measured=groupIndex(result?.socketGroupIndex);
     const accepted=result?.kind==='synergy' && result.label===label && result.ok===true && result.stateRestored===true &&
       (requested===null || measured===requested);
-    const owner=characterLabel(result?.character) ? result.character : characterLabel(context.build);
-    return [accepted ? compactCoachScan({...result,character:owner,socketGroupIndex:measured ?? undefined}) : {ok:false}];
+    const buildOwner=characterLabel(context.build);
+    const reportedOwner=characterLabel(result?.character);
+    const owner=reportedOwner ? result.character : buildOwner;
+    return [accepted && buildOwner && (!reportedOwner || nameKey(reportedOwner)===nameKey(buildOwner))
+      ? compactCoachScan({...result,character:owner,socketGroupIndex:measured ?? undefined}) : {ok:false}];
   });
   return [formatCoachContext({...context,synergyScan:verified,clipContext:'no_builtin_clip_control'}),
     verified.some(row=>row.ok!==true) ? 'A requested local synergy check did not finish. Do not infer results from the missing check.' : '']
@@ -366,10 +371,16 @@ function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simu
 }
 // A skill that can perform an action is not evidence that the player did
 // it in the last few seconds. Keep measured, possible, and reported separate.
-function buildConditionSatisfactionSummary(build, gamePack = pack) {
+function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans=[]) {
   if (!plain(build)) return [];
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
+  const owner = nameKey(characterLabel(build));
   const melee = [];
+  const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
+    nameKey(characterLabel(scan.character))===owner).slice(0,8).flatMap(scan=>
+      array(compactCoachScan(scan).states).filter(row=>row.switchId==='conditionHitMeleeRecently' &&
+        row.status==='build_attainable' && row.triggerCheck!==true && row.consumed!==true)
+        .flatMap(row=>[row,...array(row.sources)].filter(source=>source.sourceKind==='skill').map(source=>source.sourceName))));
   for (const group of array(build.skills)) {
     if (!group || group.enabled === false || group.active === false || group.weaponSetActive === false ||
         group.isMetaGroup === true || group.triggered === true ||
@@ -412,8 +423,9 @@ function buildConditionSatisfactionSummary(build, gamePack = pack) {
       if (/\bmelee hit\b[^.]{0,90}\b(?:past|last|recently)|\b(?:hit|struck)\b[^.]{0,45}\bmelee\b[^.]{0,45}\b(?:past|last|recently)/i.test(text)) {
         kind='melee_hit';
         const names=distinct(melee.map(row=>row.name+(row.supports.length?' + '+row.supports.join(', '):'')));
-        status=names.length?'met_by_build_source':'no_source_found';
+        status=names.length || scannedMelee.length?'met_by_build_source':'no_source_found';
         detail=names.length?names.slice(0,3).join('; ')+': enabled melee attack source. Actual hits and uptime are not measured.':
+          scannedMelee.length?scannedMelee.slice(0,3).join('; ')+': enabled melee attack source found by the restored PoB2 scan. Live hits and uptime are not measured.':
           'No enabled, self-used melee attack was identified in the provided skill details.';
       } else if (/\b(?:use|used|using|use of|active)\b[^.]{0,70}\bflask\b|\bflask\b[^.]{0,55}\b(?:use|used|active)\b/i.test(text)) {
         kind='flask';
@@ -500,7 +512,7 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
     ...array(build?.flasks).map(row=>row?.name)];
   const mechanicRows=pack.wordingRules.matchingChecks(names.filter(Boolean)).map(rule=>
     rule.id+' · '+clean(rule.question,180)+' PoB2: '+clean(rule.pob2Behavior,310)+' '+clean(rule.coachRule,280));
-  const conditions=buildConditionSatisfactionSummary(build ? {...build,habitNotes} : build).map(row =>
+  const conditions=buildConditionSatisfactionSummary(build ? {...build,habitNotes} : build,pack,scans).map(row =>
     row.passive+' — '+row.status+': '+row.detail);
   const patches=matchPatchDiffs(pack, array(activeSources).slice(0,1024),q).filter(row=>clean(row.name))
     .map(row=>'Patch change: '+clean(row.name)+'. Verify the current wording before comparing it.');

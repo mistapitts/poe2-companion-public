@@ -1,9 +1,10 @@
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
+const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 15;
+const POB_PARSER_VERSION = 16;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1638,7 +1639,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       if (seenId) seenJewelSockets.add(seenId);
       jewels.push({ slot: nodeId ? `Tree Jewel ${nodeId}` : slot, ...(nodeId ? { nodeId } : {}), ...item });
     } else if (/flask/i.test(slot)) {
-      flasks.push({ slot, ...item });
+      const explicit = [item.flaskType,item.type].find(type=>['life','mana','utility'].includes(type));
+      const label = String(item.baseType || '')+' '+String(item.name || '');
+      const flaskType = explicit || (/\blife flask\b/i.test(label) ? 'life' : /\bmana flask\b|\bLavianga['’]s Spirits\b/i.test(label)
+        ? 'mana' : 'utility');
+      flasks.push({ slot, ...item, flaskType, type:flaskType });
     } else if (/charm/i.test(slot)) {
       charms.push({ slot, ...item });
     } else {
@@ -4297,9 +4302,47 @@ function formatAllocatedNodes(nodes) {
   return text;
 }
 
-function formatSimulationResultsForCoach(simulationResults = []) {
+function measuredGemRequirements(gem, fallbackLevel) {
+  if (!gem || typeof gem !== 'object') return '';
+  const rows = new Map();
+  const limits = [['reqStr','Str'],['reqDex','Dex'],['reqInt','Int']];
+  const add = (row, level) => {
+    if (!Number.isSafeInteger(level) || level<1 || level>40) return;
+    const numbers = limits.flatMap(([key,label])=>Number.isSafeInteger(row?.[key]) && row[key]>=0 && row[key]<=10000
+      ? [[row[key],label]] : []);
+    if (numbers.length) {
+      const text=numbers.filter(([n])=>n>0).map(([n,label])=>n+' '+label).join(' / ');
+      if (text) rows.set(level,'Lv'+level+' req '+text);
+      else if (numbers.length===3) rows.set(level,'Lv'+level+' has no attribute minimum');
+    }
+  };
+  add(gem,gem.level ?? fallbackLevel);
+  for (const row of (Array.isArray(gem.requirementsByLevel)?gem.requirementsByLevel:[]).slice(0,12)) add(row,row?.level);
+  return [...rows].sort(([a],[b])=>a-b).slice(0,6).map(([,value])=>value).join(', ');
+}
+
+function formatSimulationResultsForCoach(simulationResults = [], {includeMeasuredRequirements=true, requirementsOnly=false}={}) {
   if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
   return simulationResults.map((s, idx) => {
+    if (requirementsOnly) {
+      const type=normalizeQueryType(s?.queryType);
+      if (s?.ok!==true || s.kind!=='query') return '';
+      if (type==='stats') {
+        const values=[['str','Str'],['dex','Dex'],['int','Int']].flatMap(([key,label])=>
+          Number.isFinite(s.stats?.[key]) ? [label+' '+s.stats[key]] : []);
+        return values.length?'- PoB2 Full Stats Snapshot (measured): '+values.join(' / '):'';
+      }
+      const gems=type==='gems' ? (Array.isArray(s.results)?s.results:[]).slice(0,15) :
+        type==='skills' ? (Array.isArray(s.skills)?s.skills:[]).slice(0,24).flatMap(group=>
+          [group?.activeSkill,...(Array.isArray(group?.gems)?group.gems:[]).slice(0,8)]) : [];
+      const rows=gems.flatMap(gem=>{
+        const name=typeof gem?.name==='string'?gem.name.trim():'';
+        if (!/^[\p{L}\p{N} .’'-]{1,90}$/u.test(name) || redactText(name)!==name) return [];
+        const note=measuredGemRequirements(gem,type==='gems'?1:undefined);
+        return note ? ['- '+name+': '+note] : [];
+      });
+      return [...new Set(rows)].slice(0,24).join('\n');
+    }
     const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
     if (s?.kind==='synergy') return `- [${idx + 1}] Local synergy check: ${s.ok && s.stateRestored===true ? 'See verified evidence below if supplied.' : 'Did not finish; no results can be inferred.'}`;
     if (!s.ok) return `- [${idx + 1}] ${label}: Failed (${s.error || 'unknown error'})`;
@@ -4310,16 +4353,22 @@ function formatSimulationResultsForCoach(simulationResults = []) {
         hits.slice(0, 8).map((h) => `    * [${h.at ? String(h.at).slice(0, 16) : 'past'} ${h.role || 'chat'}] ${String(h.text || '').slice(0, 320)}`).join('\n');
     }
     if (s.kind === 'query') {
+      const queryType = normalizeQueryType(s.queryType);
       const search = (rows) => `"${s.query || ''}"${s.matchCount > rows.length ? `, ${rows.length} of ${s.matchCount} matches` : ''}`;
-      if (s.queryType === 'skills') {
-        const rows = (s.skills || []).map((r) => {
+      if (queryType === 'skills') {
+        const rows = (s.skills || []).slice(0,100).map((r) => {
+          const reqs = includeMeasuredRequirements && (Array.isArray(r.gems) ? r.gems : []).slice(0,12).flatMap(gem=>{
+            const text=measuredGemRequirements(gem);
+            const name=String(gem?.name || '').trim().slice(0,90);
+            return text && /^[\p{L}\p{N} .’'-]+$/u.test(name) ? [name+': '+text] : [];
+          }).join('; ');
           const lv = Number.isFinite(Number(r.level)) && Number(r.level) > 0 ? `Lv${r.level}` : 'Lv?';
-          return `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (${lv}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`;
+          return `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (${lv}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]${reqs ? ' | Requirements: '+reqs : ''}`;
         });
         return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${joinWithin(rows, '\n    * ', 'skill groups') || 'None'}`;
       }
-      if (s.queryType === 'gems') {
-        const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}${g.reqLevel ? `, reqLv${g.reqLevel}` : ''}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}`);
+      if (queryType === 'gems') {
+        const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}${g.reqLevel ? `, reqLv${g.reqLevel}` : ''}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}` + (includeMeasuredRequirements && measuredGemRequirements(g,1) ? ' | '+measuredGemRequirements(g,1) : ''));
         return `- [${idx + 1}] PoB2 Gems Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'nodes') {
@@ -4335,15 +4384,17 @@ function formatSimulationResultsForCoach(simulationResults = []) {
         const rows = (s.results || []).slice(0, 8).map((u) => `${u.name} (${u.base || u.category}): ${String(u.summary || '').slice(0, 600)}`);
         return `- [${idx + 1}] PoB2 Uniques Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
-      if (s.queryType === 'stats') {
+      if (queryType === 'stats') {
         const st = s.stats || {};
-        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}`;
+        const attrs = includeMeasuredRequirements ? [['str','Str'],['dex','Dex'],['int','Int']].flatMap(([field,label])=>
+          Number.isFinite(st[field]) ? [label+' '+st[field]] : []).join(' / ') : '';
+        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${attrs ? ' | '+attrs : ''}`;
       }
     }
     const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.join('; ')}]` : '';
     const codeTxt = s.hasShareCode || s.pobShareCode ? ' (PoB2 share code ready!)' : '';
     return `- [${idx + 1}] ${label}${notesTxt}: ${simChangeText(s)}${codeTxt}`;
-  }).join('\n');
+  }).filter(Boolean).join('\n');
 }
 
 function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, extraPiiNames = []) {

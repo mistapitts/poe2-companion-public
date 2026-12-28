@@ -1,5 +1,7 @@
 'use strict';
 
+const { redactText } = require('./privacy-sanitizer');
+
 const byteLength = row => Buffer.byteLength(JSON.stringify(row), 'utf8');
 const collections = {
   wokeUp: 12, synergyPairs: 8, nextPieces: 8, states: 40, secondary: 4,
@@ -31,6 +33,14 @@ const gain = row => Number.isFinite(row?.conditionalLift) ? row.conditionalLift 
   .map(([key,v])=>Math.abs((Number.isFinite(row.deltaOff?.[key]) ? row.deltaOff[key] : v)-v)));
 const bool = value => typeof value === 'boolean' ? value : undefined;
 const probe = value => typeof value === 'boolean' ? value : number(value);
+const sourceName = value => typeof value === 'string' && /^[\p{L}\p{N} .,'’()!+&-]{1,95}$/u.test(value.trim()) && redactText(value.trim())===value.trim()
+  ? value.trim() : undefined;
+const sourceKind = value => ['skill','gear','linked support','calculator flask','calculator flask only','passive'].includes(value) ? value : undefined;
+function sourceFields(row) {
+  const name = sourceName(row?.sourceName ?? row?.name);
+  const kind = sourceKind(row?.sourceKind ?? row?.kind);
+  return name && kind ? {sourceName:name,sourceKind:kind} : {};
+}
 const project = {
   wokeUp: row=>({ ...pick(row,['node','state'],label), ...pick(row,['points','alsoRemoves','conditionalLift']),
     ...pick(row,['active','conditional'],bool), probeValue:probe(row?.probeValue ?? row?.probe),
@@ -38,7 +48,11 @@ const project = {
   synergyPairs: row=>({ ...pick(row,['a','b','state','kind','confidence'],label),
     ...pick(row,['lift']), ...pick(row,['conditional'],bool), pairDelta:delta(row?.pairDelta) }),
   nextPieces: row=>({ ...pick(row,['slot','source','costClass'],label), ...pick(row,['before','after','percent']) }),
-  states: row=>({ ...pick(row,['switchId','status'],label), ...pick(row,['consumed','triggerCheck'],bool) }),
+  states: row=>{
+    const sources=list(row?.sources).slice(0,6).map(sourceFields).filter(source=>source.sourceName).slice(0,3);
+    return { ...pick(row,['switchId','status'],label), ...pick(row,['consumed','triggerCheck'],bool), ...sourceFields(row),
+      ...(sources.length?{sources}:{}) };
+  },
   secondary: row=>({ ...pick(row,['index']), stats:stats(row?.stats) }),
   stacks: row=>({ ...pick(row,['family','scope'],label), ...pick(row,['total','cooldown','overlap','durationSensitivity']) }),
   unconditionalAlternatives: row=>({ ...pick(row,['name','state','metricLabel'],label), ...pick(row,['points','dpsDeltaPct','socketGroupIndex']),
@@ -67,7 +81,8 @@ function compactCoachScan(scan,maxBytes=13500) {
     let ranked=rank(key,list(scan[key]));
     if (key==='states') {
       const featured=new Set(out.wokeUp?.map(row=>row.state));
-      const priority=row=>featured.has(row?.switchId)?2:['already_on','build_attainable'].includes(row?.status)?1:0;
+      const priority=row=>featured.has(row?.switchId)?3:sourceFields(row).sourceName?2:
+        ['already_on','build_attainable'].includes(row?.status)?1:0;
       ranked=[...ranked].sort((a,b)=>priority(b)-priority(a));
     }
     out[key]=ranked.slice(0,limit).map(project[key]).filter(Boolean);

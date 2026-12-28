@@ -2,7 +2,8 @@
 
 // A local agent answers a Build Coach question later, often after a restart. What the Hub needs to check that answer is
 // kept with the question: only the parts of the build the checks read, never the raw import, links or credentials.
-const { verifyCoachRecommendations, formatVerificationWarnings } = require('./coach-action-verifier');
+const { createHash } = require('node:crypto');
+const { verifyCoachRecommendations, formatVerificationWarnings, normalizeSlot } = require('./coach-action-verifier');
 const { buildRedactedCoachBugBundle } = require('./coach-memory');
 
 const array = value => Array.isArray(value) ? value : [];
@@ -49,41 +50,72 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
   };
 }
 
-// The warnings the Hub adds. An agent that sends its delivered answer back does not get them twice.
-const ADDED_WARNINGS = /\s*\*\*Check before making these changes\*\*(?:\r?\n- [^\r\n]*)*/g;
-const withoutWarnings = answer => String(answer || '').replace(ADDED_WARNINGS, '').trim();
-// Line ends, spacing and Markdown emphasis differ between a file, the API and what was delivered.
-const wording = answer => withoutWarnings(answer).replace(/[*_`\s]+/g, ' ').trim();
-
 const WARNINGS_TITLE = '**Check before making these changes**';
-const warningLines = answer => (String(answer || '').match(ADDED_WARNINGS) || []).flatMap(block => block.match(/^- [^\r\n]*/gm) || []);
+const cleanAnswer = answer => String(answer || '').replace(/\r\n/g,'\n').trim();
+const digest = value => createHash('sha256').update(value).digest('hex');
+const warningLines = footer => cleanAnswer(footer).split('\n').filter(line=>line.startsWith('- '));
+const wording = answer => cleanAnswer(answer).replace(/[*_\x60\s]+/g,' ').trim();
 
-/**
- * An agent often sends an answer again without the list of changes it was checked by, or with another one. The same text is as
- * unproven as it was, so what was found out about it stays: only a complete measurement of a plan with the same kinds of
- * changes replaces it. Returns the answer and report to keep, or null when `checked` stands on its own.
- */
-function keepEarlierCheck(previous, { answer, guardedAnswer, changes, checked }) {
-  const report = previous?.coachBugBundle, earlier = array(report?.checks);
-  const before = wording(previous?.answer);
-  if (!earlier.length || !before || ![answer, guardedAnswer].some(text => wording(text) === before)) return null;
-  if (!array(changes).length) return { answer: previous.answer, coachBugBundle: report };
-  const found = array(checked.coachBugBundle?.checks), kinds = array(checked.coachBugBundle?.changes).map(row => row.kind);
-  const isSamePlan = array(report.changes).every(row => { const at = kinds.indexOf(row.kind); if (at >= 0) kinds.splice(at, 1); return at >= 0; });
-  if (checked.isProven && isSamePlan) return null;
-  const known = new Set(found.map(row => JSON.stringify(row)));
-  const missing = earlier.filter(row => !known.has(JSON.stringify(row)));
-  if (!missing.length) return null;
-  const lines = [...new Set([...warningLines(previous.answer), ...warningLines(checked.warningText)])];
-  return { answer: [withoutWarnings(guardedAnswer), [WARNINGS_TITLE, ...lines].join('\n')].join('\n\n'),
-    coachBugBundle: { ...checked.coachBugBundle, checks: [...missing, ...found].slice(0, 16) } };
+// Strip only the exact footer remembered for a previously delivered record.
+function withoutWarnings(answer, knownFooter = '') {
+  const value=cleanAnswer(answer), suffix='\n\n'+cleanAnswer(knownFooter);
+  return knownFooter && value.endsWith(suffix) ? value.slice(0,-suffix.length).trim() : value;
+}
+
+function recordedCoachFooter(answer, metadata) {
+  const value=cleanAnswer(answer), size=metadata?.size;
+  if (!Number.isSafeInteger(size) || size<1 || size>16000 || size>=value.length) return '';
+  const footer=value.slice(-size);
+  return footer.startsWith(WARNINGS_TITLE+'\n') && digest(footer)===metadata.digest ? footer : '';
+}
+
+function coachPlanIdentity(changes) {
+  const rows=array(changes);
+  if (!rows.length || rows.length>50) return '';
+  const normalize = value => typeof value==='string' ? value.normalize('NFKC').trim().toLowerCase().slice(0,120) : '';
+  const keys=rows.map(row=>{
+    const kind=row?.kind || row?.type;
+    if (kind==='gear_swap') return [kind,normalizeSlot(row.slot),row.remove===true?'#remove':normalize(row.itemName || row.toItemName || row.replaceWith || row.item)];
+    if (kind==='passive_add' || kind==='passive_remove') return [kind,normalize(row.nodeName || row.passiveName || row.node) || String(row.nodeId ?? '')];
+    if (kind==='gem_level') return [kind,normalize(row.gemName || row.skillName || row.gem),
+      Number(row.targetLevel ?? row.toLevel ?? row.level) || '', row.socketGroupIndex ?? row.groupIndex ?? '-'];
+    return [];
+  });
+  return keys.every(row=>row.length && row.every(Boolean)) ? digest(JSON.stringify(keys.map(row=>JSON.stringify(row)).sort())) : '';
+}
+
+function coachCheckMetadata(warningText, plan) {
+  const footer=cleanAnswer(warningText);
+  return {size:footer.length,digest:digest(footer),plan};
+}
+
+/** Only the same, completely measured plan can replace earlier warnings for the same authored advice. */
+function keepEarlierCheck(previous, { answer, guardedAnswer, changes, checked, metadata }) {
+  const report=previous?.coachBugBundle, earlier=array(report?.checks);
+  const previousFooter=recordedCoachFooter(previous?.answer,metadata);
+  const before=wording(withoutWarnings(previous?.answer,previousFooter));
+  if (!earlier.length || !before || ![answer,guardedAnswer].some(value=>wording(value)===before)) return null;
+  if (!array(changes).length) return {answer:previous.answer,coachBugBundle:report,warningText:previousFooter,metadata};
+  if (checked.isProven && metadata?.plan && metadata.plan===coachPlanIdentity(changes)) return null;
+  const known=new Set(warningLines(checked.warningText));
+  const missing=warningLines(previousFooter).filter(line=>!known.has(line));
+  const found=array(checked.coachBugBundle?.checks);
+  const reportKeys=new Set(found.map(row=>JSON.stringify(row)));
+  const oldChecks=earlier.filter(row=>!reportKeys.has(JSON.stringify(row)));
+  if (!missing.length && !oldChecks.length) return null;
+  const lines=[...new Set([...warningLines(previousFooter),...known])].slice(0,40);
+  const warningText=lines.length?[WARNINGS_TITLE,...lines].join('\n'):'';
+  return {answer:[guardedAnswer,warningText].filter(Boolean).join('\n\n'),
+    coachBugBundle:{...checked.coachBugBundle,checks:[...oldChecks,...found].slice(0,16)},warningText,
+    // A merged set cannot establish that a subsequent proof accounted for every earlier change.
+    metadata:coachCheckMetadata(warningText,'')};
 }
 
 /** The same checks an AI provider's answer gets. Without a captured build nothing counts as known, so changes stay unverified. */
 function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}) {
   const build = record(context) ? context : { characterName };
   const lookups = array(build.gemLookups), proofs = array(build.wholePlanProofs);
-  const verification = verifyCoachRecommendations({ build, lookups, answer: withoutWarnings(answer), changes, whatIfResults: proofs });
+  const verification = verifyCoachRecommendations({ build, lookups, answer: cleanAnswer(answer), changes, whatIfResults: proofs });
   return {
     warningText: formatVerificationWarnings(verification),
     coachBugBundle: buildRedactedCoachBugBundle({ build, verification, lookups: [...lookups, ...proofs], changes }),
@@ -92,4 +124,4 @@ function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}
   };
 }
 
-module.exports = { captureCoachVerification, verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck };
+module.exports = { captureCoachVerification, verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck, recordedCoachFooter, coachPlanIdentity, coachCheckMetadata };

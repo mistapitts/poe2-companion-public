@@ -18,9 +18,9 @@ const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbidde
   councilNeedsNuance, requestsCoachWebSearch, refusesCoachWebSearch } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
-const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings } = require('./coach-action-verifier');
+const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, isSpiritShortageWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
-const { planSimPass } = require('./coach-sim-schema');
+const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
@@ -2627,12 +2627,20 @@ function createLocalHubServer({
     }
   });
 
+  function coachWebConsent(question, webSearch) {
+    // A refusal naming the web wins over both an implicit request and the one-turn checkbox.
+    return !refusesCoachWebSearch(question, {webOnly:true}) &&
+      (webSearch === true || requestsCoachWebSearch(question));
+  }
+
   // Build Advisor: "💬 Ask About This" contextual what-if question
   app.post('/api/build/ask', requireLocalTokenIfSet, async (req, res) => {
     const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
-      const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
+      const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div',
+        league = cfg.poe2League || 'Conquerors of Wraeclast', webSearch = false } = req.body || {};
+      const allowCoachWebSearch = cfg.geminiSearchGrounding !== false && coachWebConsent(question, webSearch);
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const pobLabForAsk = req.body?.pobLab || null;
@@ -2681,14 +2689,20 @@ function createLocalHubServer({
         reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You are a Path of Exile 2 (PoE 2 1.0) Build Advisor. Use the exact Path of Building 2 stats provided (DPS, EHP, Phys/Fire/Cold/Lightning/Chaos Max Hit, Resistances, Skills) to answer the player clearly in plain English.',
         userPrompt: fullQ,
-        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+        enableGeminiSearch: allowCoachWebSearch,
         fetchImpl,
         signal,
       });
       if (raw.refused || !String(raw.text || '').trim()) {
         throw new Error(`${activeProvider} (${activeModel || 'default'}) ${raw.refused ? 'refused to answer this question' : 'sent an empty answer'}. Another model may answer.`);
       }
-      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
+      const parsed = parseStructuredCoachJson(raw.text);
+      const written = typeof parsed?.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : String(raw.text).trim();
+      const verification = verifyCoachRecommendations({build,answer:written,changes:parsed?.changes});
+      const answer = [written,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
+      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
+        tldr: verification.blockRecommendations ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
+        sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
       if (!signal.aborted) sendError(res, err, 'Build question failed');
     }
@@ -3449,7 +3463,7 @@ function createLocalHubServer({
       try {
         const previous=await pobService.readCoachSavedBuild(name);
         if (previous && String(previous.characterName || '').trim().toLowerCase()===name.toLowerCase()) {
-          summaries.push(diffBuildsForCoach(build,previous,name).text.slice(0,3000));
+          summaries.push(diffBuildsForCoach(build,previous,name).text.slice(0,4200));
         }
       } catch { /* missing evidence is not permission to use an ordinary load or guess */ }
     }
@@ -3495,10 +3509,56 @@ function createLocalHubServer({
         return Boolean(name) && change.remove!==true && (!item.itemText || norm(item.itemText).includes(name));
       };
       if (!row.changes.filter(change=>change.kind==='gear_swap').every(isRequestedItem)) return [];
-      const fields=['changes','before','after','anointments','skills','source','measurementType','measurementKey','notApplied','partiallyApplied',
-        'failedItemCount','unrecognizedMods','unappliedReasons'];
+      if (row.notApplied || row.partiallyApplied || Number(row.failedItemCount)>0 ||
+          row.weaponSetApplied===false || row.unrecognizedMods?.length || row.unappliedReasons?.length) return [];
+      const name = value=>typeof value==='string' && /^[\p{L}\p{N} .,'’()!+&%-]{1,100}$/u.test(value.trim()) ? value.trim() : '';
+      const names = values=>values.length<=24 && values.every(value=>name(typeof value==='string'?value:value?.name))
+        ? values.map(value=>name(typeof value==='string'?value:value?.name)) : null;
+      const readSkills = values => {
+        if (!values.length || values.length>100) return null;
+        const result=values.map(value=>{
+          const label=name(value?.name || value?.skillName), metric=name(value?.metric || value?.metricLabel);
+          const n=value?.value ?? value?.dps, index=value?.socketGroupIndex;
+          return label && metric && Number.isFinite(n) && typeof value.enabled==='boolean' &&
+            (index===undefined || Number.isSafeInteger(index) && index>=1 && index<=100)
+            ? {name:label,metric,value:n,enabled:value.enabled,...(index===undefined?{}:{socketGroupIndex:index})} : null;
+        });
+        return result.every(Boolean)?result:null;
+      };
+      const readStats = value => {
+        const source=isRecord(value?.stats?.stats)?value.stats.stats:isRecord(value?.stats)?value.stats:value;
+        return Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
+          'life','energyShield','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
+          'averageDamage','totalDps','totalDotDps','totalEhp','armour','evasion','blockChance','deflectChance','ward','mana','manaRegen',
+          'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
+          'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','hitChance','stunThreshold','ailmentThreshold']
+          .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
+      };
+      const anointments={before:names(row.anointments.before),after:names(row.anointments.after)};
+      const skills={before:readSkills(row.skills.before),after:readSkills(row.skills.after)};
+      if (!anointments.before || !anointments.after || !skills.before || !skills.after) return [];
+      const changes=row.changes.map(change=>{
+        if (change.kind==='gear_swap') {
+          const itemName=name(change.itemName || change.toItemName), fromName=name(change.fromName || change.fromItemName);
+          return itemName && fromName ? {kind:change.kind,slot:normalizeSlot(change.slot),itemName,fromName} : null;
+        }
+        const nodeName=name(change.nodeName || change.passiveName);
+        return ['passive_add','passive_remove'].includes(change.kind) && nodeName ? {kind:change.kind,nodeName} : null;
+      });
+      if (!changes.every(Boolean)) return [];
+      const delta = Object.fromEntries(['freeBefore','freeAfter','freeChange'].flatMap(key=>
+        Number.isFinite(row.spiritDelta?.[key]) ? [[key,row.spiritDelta[key]]] : []));
+      // Keep the verified loss signals, not arbitrary worker text in retained receipts.
+      const warningRows = (Array.isArray(row.warnings) ? row.warnings : []).slice(0,30);
+      const flaggedLoss = key=>Array.isArray(row[key]) && row[key].slice(0,24).some(value=>typeof value==='string' && value.trim());
       return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
-        ...Object.fromEntries(fields.flatMap(key=>row[key]===undefined?[]:[[key,row[key]]]))}}];
+        changes,anointments,skills,before:readStats(row.before),after:readStats(row.after),
+        source:'pob2',measurementType:row.measurementType,
+        ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
+        ...(Object.keys(delta).length ? {spiritDelta:delta} : {}),
+        ...(warningRows.some(isSpiritShortageWarning) ? {warnings:['Breaks Spirit reservation.']} : {}),
+        ...(flaggedLoss('lostSkills') ? {lostSkills:['A dependent skill was lost.']} : {}),
+        ...(flaggedLoss('lostTriggers') ? {lostTriggers:['A trigger link was lost.']} : {})}}];
     });
   }
 
@@ -3507,10 +3567,11 @@ function createLocalHubServer({
     const used=executedCoachRows(results,requests,skipped,build);
     if (!used.length) return [];
     return requests.flatMap((request,index)=>{
-      const row=used[index], type=String(request?.queryType||'').toLowerCase();
+      const row=used[index], type=normalizeQueryType(request?.queryType);
+      const labels=request?.label ? [String(request.label).slice(0,80)] : [String(request?.queryType || 'query').slice(0,80),type];
       if (request?.kind!=='query' || !['gems','skills','stats'].includes(type) || row?.kind!=='query' || row.ok!==true ||
-          row.label!==String(request.label || request.queryType || 'query').slice(0,80) ||
-          (row.queryType && String(row.queryType).toLowerCase()!==type) ||
+          !labels.includes(row.label) ||
+          (row.queryType && normalizeQueryType(row.queryType)!==type) ||
           (row.characterName && String(row.characterName).trim().toLowerCase()!==String(build.characterName).trim().toLowerCase())) return [];
       if (type==='stats') {
         const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
@@ -3562,8 +3623,7 @@ function createLocalHubServer({
       }
       const nuanceDetected=councilNeedsNuance(question);
       // A question that says to stay off the web wins, even over a ticked box.
-      const webSearchRequested=requestsCoachWebSearch(question) ||
-        webSearch===true && !refusesCoachWebSearch(question,{webOnly:true});
+      const webSearchRequested=coachWebConsent(question, webSearch);
       const allowCoachWebSearch=webSearchRequested && Number(simRound || 0)===0 &&
         isSimFollowup!==true && !String(simFollowupToken||'').trim() && cfg.geminiSearchGrounding!==false;
       const staleCharacterGoal=detectStaleCharacterGoal(characterMemory?.coreProfile,build);
@@ -3598,7 +3658,7 @@ function createLocalHubServer({
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
-      const simText = formatSimulationResultsForCoach(simulationResults);
+      const simText = formatSimulationResultsForCoach(simulationResults,{includeMeasuredRequirements:false});
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
         .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
@@ -3844,7 +3904,12 @@ function createLocalHubServer({
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
       const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build);
       const wholePlanProofs=verifiedCoachWholePlanProofs(simulationResults,verifiedRequests,verifiedSkips,build);
-      const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
+      const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
+        kind:'query',ok:true,queryType:row.data.queryType || 'stats',...row.data,
+      })),{requirementsOnly:true});
+      const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,
+        verifiedGemText && '[Latest matched local checks — prefer these attributes and requirements over the older import]\n'+verifiedGemText,
+        selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
         ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
         : groundedPrompt;
@@ -4017,7 +4082,9 @@ Return STRICT JSON ONLY (no markdown fences):
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
       const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,changes:parsed?.changes,whatIfResults:wholePlanProofs});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
-      const baseAnswer=proof.blocked ? proof.answer : writtenAnswer;
+      const baseAnswer=proof.blocked ? proof.answer : verification.warnings.some(row=>row.code==='net_swap_worse')
+        ? writtenAnswer.replace(/\bthis is a straight upgrade\b/gi,'This is a trade-off, not a straight upgrade')
+        : writtenAnswer;
       const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n');
       const actualExecutionMode = !writtenAnswer ? 'pending_checks' :
         councilMeta?.councilUsed===true ? 'council' : councilMeta ? 'solo_council_fallback' :

@@ -445,3 +445,68 @@ test('RC3-07 proven problems are written out before unmeasured ones, and what is
   const report=buildRedactedCoachBugBundle({verification:{warnings:[...open,...open,shortfalls[0]]}});
   assert.equal(report.checks[0].code,'gem_attribute_shortfall');
 });
+
+test('RC4-07 even a bulky changed and unchanged build puts all important changes before the unchanged lists',()=>{
+  const current=buildFixture(), old=buildFixture();
+  const noisy='Fictional support description '+ 'Long '.repeat(18);
+  const groups=level=>Array.from({length:8},(_,i)=>({socketGroupIndex:i+1,
+    activeSkill:{name:i===7?'Spark':'Fixture skill '+i,level},
+    supports:Array.from({length:5},(_,j)=>({name:noisy+i+'-'+j,level:1,isSupport:true}))}));
+  current.skills=groups(20);
+  old.skills=groups(16);
+  for(const [slot,item] of Object.entries(current.equipped)) {
+    item.explicitMods=['Current roll '+slot+' '+ 'Fixture '.repeat(15)];
+    old.equipped[slot].explicitMods=['Old roll '+slot+' '+ 'Fixture '.repeat(15)];
+  }
+  current.jewels=[{slot:'Tree Jewel 12345',name:'Fixture Jewel',mods:['20% increased Fire Damage']}];
+  old.jewels=[{slot:'Tree Jewel 12345',name:'Fixture Jewel',mods:['10% increased Fire Damage']}];
+  current.passives={allocatedCount:2,nodeIds:[1001,1002]};
+  old.passives={allocatedCount:2,nodeIds:[1001,1003]};
+  const {text}=diffBuildsForCoach(current,old,fixtureSaved);
+  assert.ok(text.length<=4200);
+  assert.match(text,/Gear:[\s\S]*Jewels:[\s\S]*Flasks:[\s\S]*Skills:[\s\S]*Spark lv 16 → Spark lv 20[\s\S]*Allocated passives: 2 → 2; 1 shared \(1 added, 1 removed\)/);
+  assert.ok(text.indexOf('Unchanged from')<0 || text.indexOf('Allocated passives:')<text.indexOf('Unchanged from'));
+});
+
+test('RC4-13 two untagged playstyle notes with the same first 70 characters keep distinct saved identities',()=>{
+  const starting='I keep this deliberate pattern while moving between crowded packs with allies nearby. ';
+  const make=tail=>operationFromHabitPatch({playerNote:{entityKind:'playstyle',untagged:true,rationale:starting+tail}});
+  const a=make('Then use Frost Wall.'),b=make('Then use Flame Wall.');
+  assert.equal(a.rationale.slice(0,70),b.rationale.slice(0,70));
+  assert.notEqual(a.entityName,b.entityName);
+  assert.equal(make('Then use Frost Wall.').entityName,a.entityName);
+  const context={playerConfirmed:true,characterId:fixtureName,now:'2026-12-26T01:02:03Z'};
+  const one=applyCoachHabitCorrection({characterName:fixtureName},a,context);
+  const two=applyCoachHabitCorrection(one,b,context);
+  const {habitNotes}=normalizeCharacterMemory(two);
+  assert.deepEqual(new Set(habitNotes.map(row=>row.rationale)),new Set([a.rationale,b.rationale]));
+  assert.equal(new Set(habitNotes.map(row=>row.id)).size,2);
+});
+
+test('RC4-14 a new preference is written before older long notes and stays in the bounded prompt',()=>{
+  const notes=Array.from({length:5},(_,i)=>({scope:'character_only',entityKind:'skill',entityName:'Old note '+i,
+    rationale:'I like this old note. '.repeat(14).slice(0,299),createdAt:'2026-01-01T00:00:00Z'}));
+  notes.push({scope:'character_only',entityKind:'skill',entityName:'Frost Wall',rationale:'I keep this for a safe exit.',
+    createdAt:'2026-12-01T00:00:00Z',updatedAt:'2026-12-26T00:00:00Z'});
+  const prompt=formatMandatoryMemoryBlock({habitNotes:notes},{maxChars:2400});
+  assert.match(prompt,/PLAYER HABITS[^\n]*\n- Frost Wall: I keep this for a safe exit/);
+  assert.ok(prompt.includes('Old note'));
+  assert.ok(prompt.length<=2400);
+});
+
+test('RC4-15 Take a named gem to a target level is checked with its exact requirements',()=>{
+  const build=buildFixture();
+  build.stats.int=65;
+  for(const phrase of ['Take Elemental Weakness to 18.','Take Elemental Weakness to Lv 18.']) {
+    const result=verifyCoachRecommendations({build,answer:phrase});
+    assert.deepEqual(result.warnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',65,70]]);
+  }
+});
+
+test('RC4-16 switching weapon sets is not a gear replacement but real gear advice is still checked',()=>{
+  const build=buildFixture();
+  for(const answer of ['Swap to weapon set 2.','Switch to weapon set 3.','Use the weapon set swap.']) {
+    assert.deepEqual(verifyCoachRecommendations({build,answer}).warnings,[],answer);
+  }
+  assert.ok(verifyCoachRecommendations({build,answer:'Swap to weapon set 2 and replace your amulet.'}).blockRecommendations);
+});
