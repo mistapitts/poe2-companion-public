@@ -591,3 +591,39 @@ test('RC7-06 both arrow shorthands check level rather than quality',()=>{
     assert.deepEqual(warnings.map(row=>[row.code,row.targetLevel,row.available,row.required]),[['gem_attribute_shortfall',18,65,70]],answer);
   }
 });
+
+test('RC8-09 gear classes, limb aliases, compound mods and socket bonuses are considered in complete plans',()=>{
+  const theBuild=buildFixture();
+  theBuild.stats.int=142;
+  theBuild.skills[0].activeSkill={...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]};
+  theBuild.equipped['Ring 1']={name:"Berek's Grip",explicitMods:['+10 to Dexterity and Intelligence']};
+  theBuild.equipped.Boots={name:'Socketed Boots',runes:[{description:'+12 to Intelligence'}],runeMods:['+12 to Intelligence (rune)']};
+  for (const [slot,int] of [['Ring 1',132],['Boots',130]]) {
+    const result=verifyCoachRecommendations({build:theBuild,changes:[gemUpgrade,{kind:'gear_swap',slot,remove:true}]});
+    assert.equal(result.warnings.find(w=>w.code==='gem_attribute_shortfall').available,int,slot);
+  }
+  for (const noun of ['spear','crossbow','quarterstaff','wand','staff','bow','mace','axe','sword','dagger','claw','flail','sceptre','scepter',
+    'focus','quiver','buckler','arm','limb','talisman','boots','gloves','helm','chest','body armor','body armour','jewel','flask','charm'])
+    assert.ok(verifyCoachRecommendations({build:theBuild,answer:'Replace your '+noun+' with an unmeasured alternative.'}).blockRecommendations,noun);
+  theBuild.stats.int=75;
+  const answer="Don't replace your ring, raise Elemental Weakness to level 18 instead.";
+  assert.deepEqual(codes(verifyCoachRecommendations({build:theBuild,answer})),['gem_attribute_shortfall']);
+  const now={equipped:{'Transcendent Limb 1':{name:'Caster Arm'}}}, old={equipped:{'Arm 1':{name:'Combat Arm'}}};
+  assert.match(diffBuildsForCoach(now,old,fixtureSaved).text,/Arm 1: Combat Arm → Caster Arm/);
+  assert.deepEqual(codes(verifyCoachRecommendations({build:old,changes:[{kind:'gear_swap',slot:'Limb 1',itemName:'Caster Arm'}]})),['gear_unverified']);
+});
+
+test('RC8 parity R5-09 late advice in a 192-KiB answer cannot escape inspection',()=>{
+  const build=buildFixture();
+  build.stats.int=65;
+  const advice='Raise Elemental Weakness to level 18.';
+  const manySentences='The older build remains useful for comparison. '.repeat(4000)+advice;
+  const longParagraph='the earlier setup is unchanged '.repeat(6100)+advice;
+  for (const answer of [manySentences,longParagraph]) {
+    assert.ok(Buffer.byteLength(answer)>185000 && Buffer.byteLength(answer)<192*1024);
+    assert.deepEqual(verifyCoachRecommendations({build,answer}).warnings.map(w=>[w.code,w.available,w.required]),
+      [['gem_attribute_shortfall',65,70]]);
+  }
+  const oversized='x'.repeat(200001);
+  assert.deepEqual(codes(verifyCoachRecommendations({build,answer:oversized})),['unstructured_advice']);
+});

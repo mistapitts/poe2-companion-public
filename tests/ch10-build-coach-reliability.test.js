@@ -275,3 +275,49 @@ test('RC7-08 inactive weapon-set passives are not active sources or actionable c
   assert.equal(buildConditionSatisfactionSummary(alternate).find(row=>row.passive==='Stalk and Leap').status,'met_by_build_source');
   assert.ok(activeSourcesForBuild({...base,weaponSetNodes:undefined,measuredWeaponSet:undefined,activeWeaponSet:undefined}).includes('Adaptable Assault'));
 });
+
+test('RC8-07 a passive allocated in two weapon sets contributes once in either set',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const parse=(selected,sets)=>parsePobXml('<PathOfBuilding2><Build level="82"><PlayerStat stat="ColdResist" value="75"/></Build>'+
+    '<Items activeItemSet="1"><ItemSet id="1" weaponSet="'+selected+'"/></Items><Tree><Spec nodes="9928">'+
+    sets.map(set=>'<WeaponSet'+set+' nodes="9928"/>').join('')+'</Spec></Tree></PathOfBuilding2>',
+    {overrideCharacterName:activeName});
+  for (const set of [1,2]) {
+    const both=parse(set,[1,2]);
+    assert.deepEqual(both.weaponSetNodes,{1:['9928'],2:['9928'],3:[]});
+    assert.equal(both.measuredWeaponSet,set);
+    assert.equal(both.stats.coldResMax,76);
+  }
+  assert.equal(parse(1,[2]).stats.coldResMax,null);
+});
+
+test('RC8-08 the equipped and catalog gem projections use the same installed PoB2 formula contract',()=>{
+  const helper=read('overlay/pob-headless/coach_synergy.lua');
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  assert.match(helper,/reqLevel=\{"reqLevel","levelRequirement"\}/);
+  assert.match(helper,/req\[field\] == nil and type\(multiplier\) == "number"/);
+  assert.match(helper,/pcall\(calcLib\.getGemStatRequirement, req\.reqLevel, multiplier, effect\.support == true\)/);
+  assert.match(helper,/M\.gemMetadata\(gd, gem\.level\)/);
+  assert.match(worker,/\.gemMetadata\(gd, 1\)/);
+  assert.match(worker,/\.groupGemRows\(sgList\[row\.socketGroupIndex\]\)/);
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  // Synthetic receipt shaped like the expected 0.27.0 result. No native run here.
+  const build=fixture();
+  build.skills[8].activeSkill={...curse,requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:137}]};
+  const check=()=>verifyCoachRecommendations({build,answer:'Raise Elemental Weakness to level 18.'});
+  assert.deepEqual(check().warnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,137]]);
+  build.stats.int=150;
+  assert.equal(check().ok,true);
+});
+
+test('RC8-09 Short Temper cannot borrow proof from a melee attack or a spender on the other set',()=>{
+  const build={...fixture(),allocatedPassives:[{name:'Short Temper',stats:['Increased Rage gain if you have spent a Frenzy Charge Recently.']}],
+    skills:[{activeSkill:{name:'Mace Strike',tags:['Melee','Attack'],description:'Hits with your mace.'}},
+      {activeSkill:{name:'Fixture Generator',description:'Gain a Frenzy Charge on Hit.'}},
+      {weaponSets:[2],activeSkill:{name:'Fixture Spender',description:'Consumes a Frenzy Charge to fire an extra bolt.'}}]};
+  const verdict=()=>buildConditionSatisfactionSummary(build).find(row=>row.passive==='Short Temper');
+  assert.equal(verdict().status,'no_source_found');
+  build.activeWeaponSet=2;
+  assert.equal(verdict().status,'met_by_build_source');
+  assert.match(verdict().detail,/Fixture Spender.*not measured/);
+});

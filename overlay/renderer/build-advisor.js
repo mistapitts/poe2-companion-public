@@ -163,7 +163,7 @@
         if (value!==undefined) character[k]=value;
       }
       const allowedChecks=['unstructured_advice','gear_unverified','passives_unverified','net_swap_worse','net_swap_not_better',
-        'gem_requirements_unknown','gem_attributes_unknown','gem_attribute_shortfall','gem_plan_unverified'];
+        'gem_requirements_unknown','gem_attributes_unknown','gem_attribute_shortfall','gem_level_shortfall','gem_plan_unverified'];
       const checks=limit(raw.checks,16).flatMap(row=>{
         if (!allowedChecks.includes(row?.code)) return [];
         const check={code:row.code};
@@ -194,7 +194,7 @@
         if (row?.verificationWarnings?.length && !checks.length) checks.push({code:'unstructured_advice'});
         for (const check of [...checks,...(clippedCoachBugBundle(row?.coachBugBundle)?.checks || [])]) seen.set(JSON.stringify(check),check);
       }
-      const rank=code=>({gem_attribute_shortfall:0,net_swap_worse:1,net_swap_not_better:2,gem_requirements_unknown:3,gem_attributes_unknown:4})[code] ?? 5;
+      const rank=code=>({gem_level_shortfall:0,gem_attribute_shortfall:0,net_swap_worse:1,net_swap_not_better:2,gem_requirements_unknown:3,gem_attributes_unknown:4})[code] ?? 5;
       const checks=[...seen.values()].sort((a,b)=>rank(a.code)-rank(b.code)).slice(0,16);
       const coachBugBundle=bundle || checks.length
         ? {...(bundle || {schemaVersion:1,kind:'build_coach_bug_report',character:{},lookups:[],changes:[]}),checks}
@@ -206,8 +206,11 @@
     }
 
     function fallbackCoachResponse(previous,next) {
+      // The calculation response can request another round, but cannot relabel the written answer.
+      const {actualExecutionMode,nuanceDetected,councilRan,councilUsed,actualModelLabel,modelLabel,coachQuestion}=previous;
       return {...next,answer:previous.answer,
         recommendationSummary:previous.recommendationSummary,
+        actualExecutionMode,nuanceDetected,councilRan,councilUsed,actualModelLabel,modelLabel,coachQuestion,
         ...coachVerificationEvidence(previous,next)};
     }
 
@@ -4323,6 +4326,7 @@
       // Only fixed server wording and bounded attribute numbers belong in a visible notification.
       if (typeof value === 'string' && value.length <= 170 &&
           (/^Check before changing this gem: \d{1,6} (?:Strength|Dexterity|Intelligence) needed; -?\d{1,6} available\.$/.test(value) ||
+           /^Check before changing this gem: character level \d{1,4} needed; \d{1,4} available\.$/.test(value) ||
            ['Check before swapping: the local calculation found a loss or an unmet requirement.',
             'Check before swapping: the local calculation did not show an upgrade.',
             'Check Build Coach before making these changes. Some recommendations could not be verified.'].includes(value))) return value;
@@ -6369,9 +6373,11 @@
           role: 'assistant',
           text: finalAnswerText,
           edition: res.edition || '',
-          modelLabel: res.modelLabel || 'Build Coach',
-          ...(!pendingQid && res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true
-            ? {actualExecutionMode:'solo_auto_council_off',nuanceDetected:true,coachQuestion:q} : {}),
+          modelLabel: res.actualModelLabel || res.modelLabel || 'Build Coach',
+          ...(!pendingQid && ['solo','solo_auto_council_off','solo_council_fallback','council'].includes(res.actualExecutionMode)
+            ? {actualExecutionMode:res.actualExecutionMode,nuanceDetected:res.nuanceDetected===true,
+              councilRan:res.actualExecutionMode==='council' && (res.councilRan===true || res.councilUsed===true),
+              ...(res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true ? {coachQuestion:q} : {})} : {}),
           ...(coachBugBundle ? {coachBugBundle} : {}),
           ...(verificationWarnings.length ? {verificationWarnings} : {}),
           ...(pendingQid ? { questionId: pendingQid, pendingLocalAgent: true } : {}),

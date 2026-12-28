@@ -1140,3 +1140,104 @@ test('RC7-09 saved snapshots preserve confirmed sanctification changes and leave
   const legacy={...old,equipped:{Helmet:{...armor,sanctified:undefined}}};
   assert.deepEqual(diffBuildsForCoach(old,legacy,savedName).gear.changed,[]);
 });
+
+test('RC8-01 the same policy protects Ask and Chat from first-person plans and explicit switch-off instructions',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const {coachWebConsent}=require('../hub/ai');
+  for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+    const claims=[["I'll search the web later. Just check my gear.",false],
+      ['I will look online myself',false],['I am going to check the patch notes after dinner.',false],
+      ['Web search must be off. Check my gear.',true],['Search must be disabled. Check the latest patch.',true],
+      ['No web search. What changed in the latest patch?',true],["Don't search. Check the latest patch.",true],
+      ['Search the web? Absolutely not.',true]];
+    for (const [question,webSearch] of claims) {
+      assert.equal(coachWebConsent(question,webSearch),false,question);
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,endpoint+': '+question);
+    }
+    await hub.post(endpoint,{build,question:"I'll search tomorrow. Please check the official patch notes for me now."});
+    assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+  }
+});
+
+test('RC8-02 a ring mentioned only in a stash action cannot lend proof to a different equipped ring',async t=>{
+  const receipt=positiveRingProof();
+  for (const answer of ['Use Iron Band in Ring 1, and keep Better Band in your stash. This is a straight upgrade.',
+    'Equip Iron Band in Ring 1 while storing Better Band.', 'Swap Ring 1 for Iron Band; leave Better Band in the stash.']) {
+    const {result}=await askWithSims(t,{...ringPlan,answer,simulationResults:[receipt]});
+    assert.ok(codesOf(result).includes('gear_unverified'),answer);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+  const {result}=await askWithSims(t,{...ringPlan,answer:'Use Better Band in Ring 1 and keep Iron Band in your stash.',simulationResults:[receipt]});
+  assert.deepEqual(result.verificationWarnings,[]);
+});
+
+test('RC8-03 Ask and Chat keep the unaffordable ordinary gem change in a mixed arrow instruction',async t=>{
+  const spark={name:'Spark',level:9,requirementsByLevel:[{level:10,reqStr:0,reqDex:0,reqInt:40}]};
+  const own={...build,skills:[...build.skills,{socketGroupIndex:2,activeSkill:spark}]};
+  const hub=await makeHub(t,{response:{answer:'Spark 9 → 10, Elemental Weakness to level 18.',recommendationSummary:'Upgrade both now.'}});
+  for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+    const response=await hub.post(endpoint,{build:own,question:'Which gem levels should I change?'});
+    assert.equal(response.status,200);
+    const result=await response.json();
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.targetLevel,w.available,w.required]),[['gem_attribute_shortfall',18,75,90]]);
+    assert.doesNotMatch(result.tldr||result.recommendationSummary,/Upgrade both now|Spark 9/);
+    assert.match(result.tldr||result.recommendationSummary,/Check before changing this gem|warnings before making changes/);
+  }
+});
+
+test('RC8-04 known character-level requirements reach the model and block otherwise affordable gem or item changes',async t=>{
+  const gem={name:'Elemental Weakness',level:9,requirementsByLevel:[{level:18,reqLevel:70,reqStr:0,reqDex:0,reqInt:90}]};
+  const own={...build,level:40,stats:{...build.stats,int:120},skills:[{socketGroupIndex:1,activeSkill:gem}]};
+  const request={kind:'query',label:'Gem requirements',queryType:'gems',query:'Elemental Weakness'};
+  const answer='Raise Elemental Weakness to level 18.';
+  const {result,prompt}=await askWithSims(t,{own,answer,simRequests:[request],
+    simulationResults:[{kind:'query',queryType:'gems',label:request.label,ok:true,results:[gem]}]});
+  assert.match(prompt,/Lv18 req Lv70, 90 Int/);
+  assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_level_shortfall',40,70]]);
+  assert.match(result.verificationPreview,/character level 70 needed; 40 available/);
+  const hub=await makeHub(t,{response:{answer}});
+  const asked=await hub.post('/api/build/ask',{build:own,question:'Can I level the curse?'});
+  assert.match((await asked.json()).tldr,/warnings before making changes/);
+  const proof=positiveRingProof();
+  const item=await askWithSims(t,{...ringPlan,own:{...ringPlan.own,level:40},
+    simulationResults:[{...proof,changes:proof.changes.map(row=>({...row,reqLevel:70}))}]});
+  assert.deepEqual(codesOf(item.result),['net_swap_worse']);
+  assert.match(item.result.answer,/requires character level 70; currently 40/);
+});
+
+test('RC8-05 saved snapshots preserve a new Unmodifiable marker with unchanged mods and no open slots',async t=>{
+  const armor={name:'Fixture Crown',baseType:'Iron Crown',openSlots:0,mods:['+20 to maximum Life'],unmodifiable:true};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{
+    build:{parserVersion:1,rawXml:'<private-test-xml/>',equipped:{Helmet:armor}},
+  })]});
+  const current=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.equal(current.equipped.Helmet.unmodifiable,true);
+  const older={...current,equipped:{Helmet:{...armor,unmodifiable:false}}};
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  assert.match(diffBuildsForCoach(current,older,savedName).text,/not Unmodifiable → Unmodifiable/);
+  assert.match(diffBuildsForCoach(older,current,savedName).text,/Unmodifiable → not Unmodifiable/);
+});
+
+test('RC8-06 failed calculation-only follow-up keeps the earlier solo notice and exact question for a deliberate rerun',async t=>{
+  const question='How could this setup feel worse on the boss?';
+  const first={...reply('Try the older setup.'),actualExecutionMode:'solo_auto_council_off',nuanceDetected:true,councilRan:false,
+    actualModelLabel:'Actual fixture model',simFollowupToken:'fixture-round-one',
+    simRequests:[{kind:'query',queryType:'stats',query:'First sample',label:'First sample'}]};
+  const middle={...reply(''),actualExecutionMode:'pending_checks',nuanceDetected:false,councilRan:true,
+    actualModelLabel:'Not the written model',coachQuestion:'Not the written question',simFollowupToken:'fixture-round-two',
+    simRequests:[{kind:'query',queryType:'stats',query:'Second sample',label:'Second sample'}]};
+  let hubCalls=0, calculations=0;
+  const page=await openHero(t,{subTab:'coach',settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},
+    answers:{'POST /api/build/chat':()=>++hubCalls===1?first:hubCalls===2?middle:reply('Explicit rerun.'),
+      'pob:engine-query':()=>++calculations===1?{ok:true,queryType:'stats',stats:{int:75}}:{ok:false,error:'Fixture second calculation failed'}}});
+  await ask(page,question);
+  const stored=coachReply(page);
+  assert.deepEqual([stored.actualExecutionMode,stored.nuanceDetected,stored.councilRan,stored.modelLabel,stored.coachQuestion],
+    ['solo_auto_council_off',true,false,'Actual fixture model',question]);
+  assert.match(page.text('build-coach-thread'),/Answered by Actual fixture model alone/);
+  assert.equal(hubCalls,2,'The failure does not trigger another provider request');
+  await trusted(page,byText(page,'Run Model Council Now'));
+  assert.equal(hubCalls,3,'Only the deliberate click requests a rerun');
+});

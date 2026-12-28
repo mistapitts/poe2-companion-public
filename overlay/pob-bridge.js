@@ -254,6 +254,7 @@ function projectCoachSavedSnapshot(saved,label) {
     if (typeof row.corrupted==='boolean') result.corrupted=row.corrupted;
     if (typeof row.mirrored==='boolean') result.mirrored=row.mirrored;
     if (typeof row.sanctified==='boolean') result.sanctified=row.sanctified;
+    if (typeof row.unmodifiable==='boolean') result.unmodifiable=row.unmodifiable;
     if (Number.isSafeInteger(row.openSlots) && row.openSlots>=0 && row.openSlots<=12) result.openSlots=row.openSlots;
     for (const key of ['quality','itemLevel','sockets']) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
@@ -274,7 +275,7 @@ function projectCoachSavedSnapshot(saved,label) {
   for (const slot of slots.slice(0,80)) {
     const row=equipment[slot];
     if (row==null) continue;
-    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree )?jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
+    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree )?jewel|(?:arm|(?:transcendent )?limb)\s*[12])(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
       gearComplete=false;
       continue;
     }

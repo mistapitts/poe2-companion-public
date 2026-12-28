@@ -59,12 +59,19 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
 // Which list of its own an import keeps this slot in, or ''.
 const listKind = key => /^flask\b/.test(key) ? 'flask' : /^charm\b/.test(key) ? 'charm' : /^(?:tree )?jewel\b/.test(key) ? 'jewel' : '';
 
+function slotAlias(slot) {
+  const arm=/^(?:arm|(?:transcendent\s+)?limb)\s*([12])$/i.exec(slot);
+  const jewel=/^(?:tree\s+)?jewel\s+(\d{1,16})$/i.exec(slot);
+  return arm?'Arm '+arm[1]:jewel?'Tree Jewel '+jewel[1].replace(/^0+(?=\d)/,''):slot;
+}
+
 function slotted(build) {
   const worn = [build?.equipped, build?.gear?.gear, build?.gear].find(record);
   const rows = new Map();
   for (const [slot,item] of Object.entries(worn || {}).slice(0,80)) {
-    if (record(item) && /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree\s+)?jewel)\b/i.test(slot)) {
-      rows.set(norm(slot), {slot:quote(slot),item});
+    if (record(item) && /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree\s+)?jewel|(?:arm|(?:transcendent\s+)?limb)\s*[12])\b/i.test(slot)) {
+      const label=slotAlias(slot);
+      rows.set(norm(label), {slot:quote(label),item});
     }
   }
   // Saves without a list of flasks, charms or jewels say nothing about them. That is not the same as empty slots.
@@ -72,7 +79,7 @@ function slotted(build) {
   for (const [kind,max] of [['flask',12],['charm',12],['jewel',30]]) {
     const list = build?.[kind+'s'];
     for (const item of array(list).slice(0,max)) {
-      const slot = clean(item?.slot);
+      const slot = slotAlias(clean(item?.slot));
       if (listKind(norm(slot)) !== kind) continue;
       const old = rows.get(norm(slot));
       if (!old || norm(nameOf(old.item)) === norm(nameOf(item))) rows.set(norm(slot), {slot:quote(slot),item:{...old?.item,...item}});
@@ -91,7 +98,7 @@ function itemShape(item) {
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
-    mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,
+    mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,unmodifiable:item?.unmodifiable===true,
      openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
      traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
     // Two of the same rune are not one.
@@ -131,6 +138,10 @@ function diffGear(active, saved) {
     }
     if (previous && current && previous.sanctified!==current.sanctified) {
       const status=(row,source)=>row.sanctified?'sanctified':source?.sanctified===false?'not sanctified':'sanctification not reported';
+      details.push(status(previous,b.item)+' → '+status(current,a.item));
+    }
+    if (previous && current && previous.unmodifiable!==current.unmodifiable) {
+      const status=(row,source)=>row.unmodifiable?'Unmodifiable':source?.unmodifiable===false?'not Unmodifiable':'lock status not reported';
       details.push(status(previous,b.item)+' → '+status(current,a.item));
     }
     if (previous && current && previous.openSlots!==current.openSlots)

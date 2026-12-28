@@ -15,7 +15,7 @@ const { AgentInboxManager } = require('./agent-inbox');
 const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_TRANSCRIBE_MODEL, OPENAI_TRANSCRIBE_MODEL, PROVIDERS } = require('./providers');
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
-  councilNeedsNuance, requestsCoachWebSearch, refusesCoachWebSearch } = require('./ai');
+  councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning } = require('./coach-action-verifier');
@@ -2628,12 +2628,6 @@ function createLocalHubServer({
     }
   });
 
-  function coachWebConsent(question, webSearch) {
-    // A refusal naming the web wins over both an implicit request and the one-turn checkbox.
-    return !refusesCoachWebSearch(question, {webOnly:true}) &&
-      (webSearch === true || requestsCoachWebSearch(question));
-  }
-
   // Build Advisor: "💬 Ask About This" contextual what-if question
   app.post('/api/build/ask', requireLocalTokenIfSet, async (req, res) => {
     const signal = abortOnDisconnect(res);
@@ -3545,7 +3539,8 @@ function createLocalHubServer({
       const changes=row.changes.map(change=>{
         if (change.kind==='gear_swap') {
           const itemName=name(change.itemName || change.toItemName), fromName=name(change.fromName || change.fromItemName);
-          return itemName && fromName ? {kind:change.kind,slot:normalizeSlot(change.slot),itemName,fromName} : null;
+          return itemName && fromName ? {kind:change.kind,slot:normalizeSlot(change.slot),itemName,fromName,
+             ...(Number.isSafeInteger(change.reqLevel) && change.reqLevel>0 && change.reqLevel<=1000 ? {reqLevel:change.reqLevel} : {})} : null;
         }
         const nodeName=name(change.nodeName || change.passiveName);
         return ['passive_add','passive_remove'].includes(change.kind) && nodeName ? {kind:change.kind,nodeName} : null;

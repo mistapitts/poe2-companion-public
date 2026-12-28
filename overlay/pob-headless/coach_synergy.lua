@@ -195,9 +195,22 @@ function M.gemMetadata(gd, level)
       for _, key in ipairs(aliases) do
         local raw = (row and row[key]) or (extra and extra[key])
         if field == "reqLevel" and raw == nil and n == 1 then raw = gd.reqLevel end
-        if type(raw) == "number" and raw == math.floor(raw) and raw >= (field == "reqLevel" and 1 or 0) and raw <= 10000 then
+        if type(raw) == "number" and raw == math.floor(raw) and raw >= 0 and raw <= 10000 then
           req[field], known = raw, true
           break
+        end
+      end
+    end
+    -- PoB2 0.27.0 stores a character level and gem multipliers, not the
+    -- per-level attribute values. Use precisely the calculation SkillsTab uses.
+    if req.reqLevel and calcLib and type(calcLib.getGemStatRequirement) == "function" then
+      for _, field in ipairs({"reqStr", "reqDex", "reqInt"}) do
+        local multiplier = gd[field]
+        if req[field] == nil and type(multiplier) == "number" and multiplier >= 0 and multiplier < math.huge then
+          local ok, value = pcall(calcLib.getGemStatRequirement, req.reqLevel, multiplier, effect.support == true)
+          if ok and type(value) == "number" and value == math.floor(value) and value >= 0 and value <= 10000 then
+            req[field], known = value, true
+          end
         end
       end
     end

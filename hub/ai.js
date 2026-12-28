@@ -858,13 +858,13 @@ const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|
   "|(?:check|verify)(?:ing)?\\s+(?:anything|elsewhere))\\b", 'i');
 const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:check(?:ing)?|verify(?:ing)?|us(?:e|ing))\\b", 'i');
 const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?|look(?:ing)?[\s-]?(?:it |this |that |things |anything )?ups?)\b(?!\s+(?:version|app|client|build|planner|tool)\b)|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b|\b(?:stay|keep)\s+off\s+(?:of\s+)?(?:the\s+)?(?:web|internet|google)\b/i;
-const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|are|was|were|stays?|should\s+stay|must\s+stay|will|would|should|must|can)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:be\s+)?(?:allowed|permitted|enabled|turned\s+on|used)|cannot\s+(?:be\s+)?(?:used|enabled)|disallowed|forbidden|prohibited)\b/i;
+const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|are|was|were|stays?|remains?|will|would|should|must|can|needs?\s+to)\s+)?(?:(?:be|stay|remain|be\s+kept)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:be\s+)?(?:allowed|permitted|enabled|turned\s+on|used)|cannot\s+(?:be\s+)?(?:used|enabled)|disallowed|forbidden|prohibited)\b/i;
 const WEB_PROHIBITED_RE = /\b(?:(?:web|internet|search(?:es|ing)?|browsing|online)(?:\s+(?:search(?:es|ing)?|access|lookups?))?\s+(?:is|are|remains?)\s+(?:not\s+(?:allowed|permitted|enabled)|disallowed|forbidden|prohibited)|(?:prohibit(?:ed)?|forbid(?:den)?|disallow(?:ed)?)\s+(?:the\s+)?(?:web|internet|online|search(?:es|ing)?|browsing))\b/i;
-const SELF_SEARCH_RE = /\b(?:i|we)(?:'ll|'d|\s+(?:can|could|will|would|shall|may|prefer to|want to|plan to|am going to|are going to))?\s+(?:search|look(?:\s+(?:it|this|that))?\s+up|browse|check|verify|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
+const SELF_SEARCH_RE = /\b(?:i|we)(?:'ll|'d|\s+(?:can|could|will|would|shall|may|prefer to|want to|plan to|am going to|are going to))?\s+(?:search|look(?:\s+(?:it|this|that))?\s+(?:up|online)|browse|check|verify|read|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
 const REFUSED_VERIFY_RE = /\b(?:do\s+not|don['’]?t|never|without)\s+verif(?:y|ying)(?:\s+(?:it|this|that|anything))?\s*(?:[.!?;]|$)/i;
 const SEARCH_META_RE = /^(?:\s*(?:why|when|how|what)\s+)?(?:do|does|is|are|can|could|will|would)\s+(?:you|it|the\s+(?:app|assistant|coach|model)|web\s+search)\b[^.!?;]{0,120}\b(?:by\s+default|automatically|normally|always|usually|as\s+a\s+feature|without\s+(?:asking|permission|approval)|when\s+(?:do|does|is)|turned\s+on)\b|^\s*(?:do|does|are|is)\s+(?:you|it|the\s+(?:app|assistant|coach|model))\s+(?:(?:normally|always|already|usually|ever)\s+)?(?:search(?:es|ing)?|browse(?:s|ing)?|check(?:s|ing)?|look(?:s|ing)?\s+up)\b/i;
-const WEB_CONVERSATIONAL_NO_RE = /(?:^|[.!?;]\s*)(?:please\s+)?(?:i\s+(?:said|say|meant)\s+no|(?:(?:i'd|i\s+would)\s+)?rather\s+(?:not|you\s+(?:did\s+not|do\s+not|would\s+not))|no\s+thanks)\b/i;
+const WEB_CONVERSATIONAL_NO_RE = /(?:^|[.!?;]\s*)(?:please\s+)?(?:(?:absolutely|definitely|certainly|of\s+course)\s+not|no\s+way|(?:i\s+)?do\s+not\s+want\s+you\s+to|i\s+(?:said|say|meant)\s+no|(?:(?:i'd|i\s+would)\s+)?rather\s+(?:not|you\s+(?:did\s+not|do\s+not|would\s+not))|no\s+thanks)\b/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
   "wasn't":'was not',"weren't":'were not'});
@@ -872,6 +872,8 @@ const WEB_HISTORY_RE = /\b(?:last\s+(?:time|answer|reply|response|message|turn|s
 const BUILD_ONLINE_RE = /\b(?:com(?:e|es|ing)|came|go(?:es|ing)?|went|get(?:s|ting)?)\s+(?:(?:fully|back|only|really|finally)\s+)*online\b/gi;
 // A report about what the player did is not a request for the model to do it.
 const PAST_COACH_WEB_RE = /\b(?:I|we)\s+(?:(?:have|had|just|already|recently|previously|usually|often)\s+)*(?:read|checked|saw|searched|browsed|looked up|use|used|search|browse|check|research|verify|look up|google|do|run|perform)\b/gi;
+// "I'll search later" describes the player's plan, not an instruction to the Coach.
+const SELF_SEARCH_PLAN_RE = /^\s*(?:i|we)(?:'ll|'m\s+(?:going|planning)\s+to|'re\s+(?:going|planning)\s+to|\s+(?:will|shall|can|could|may|want\s+to|prefer\s+to|plan\s+to|(?:am|are)\s+(?:going|planning)\s+to))\s+(?:just\s+)?(?:search|check|verify|look|browse|read|research|find|google|do|run|perform)\b/i;
 // "No. Just use my build": the refusal can be in the sentence before.
 const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:know|understand|remember|sure)\b)[\s\S]{0,100}?\b(?:(?:just|only|simply)\s+use|use\s+(?:just|only))\s+(?:my|the|this|what)\b/i;
 
@@ -915,7 +917,11 @@ function requestsCoachWebSearch(question) {
   const q=question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'");
   const asked=q.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
   return asked.split(/[.!?;\r\n]+/).some(sentence=>!WEB_HISTORY_RE.test(sentence.trim()) &&
-    !SEARCH_META_RE.test(sentence.trim()) && ASKS_FOR_WEB_RE.some(pattern=>pattern.test(sentence.replace(PAST_COACH_WEB_RE,' '))));
+    !SEARCH_META_RE.test(sentence.trim()) && !SELF_SEARCH_PLAN_RE.test(sentence) && ASKS_FOR_WEB_RE.some(pattern=>pattern.test(sentence.replace(PAST_COACH_WEB_RE,' '))));
+}
+
+function coachWebConsent(question,requested) {
+  return !refusesCoachWebSearch(question,{webOnly:true}) && (requested===true || requestsCoachWebSearch(question));
 }
 
 async function runPublicModelCouncil({
@@ -1249,6 +1255,7 @@ module.exports = {
   councilNeedsNuance,
   requestsCoachWebSearch,
   refusesCoachWebSearch,
+  coachWebConsent,
   finishPublicCoachReply,
   answerQuestion,
   consolidateBuildMemory,

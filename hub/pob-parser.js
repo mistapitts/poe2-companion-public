@@ -1728,11 +1728,15 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   let weaponSetsComplete=Boolean(activeSpec) && passiveNodes.length<=260;
   for (const set of [1, 2, 3]) {
     const rows=xmlChildren(activeSpec, 'WeaponSet'+set).flatMap(specNodeIds);
-    for (const id of rows) passiveWeaponSets.set(id, set);
+    for (const id of rows) {
+      if (!/^\d{1,16}$/.test(id) || !passiveSet.has(id)) continue;
+      if (!passiveWeaponSets.has(id)) passiveWeaponSets.set(id, new Set());
+      passiveWeaponSets.get(id).add(set);
+    }
     if (rows.length>260 || rows.some(id=>!/^\d{1,16}$/.test(id) || !passiveSet.has(id))) weaponSetsComplete=false;
     weaponSetNodes[set]=[...new Set(rows.slice(0,260))];
   }
-  const allocatedInSet = (set, id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === set);
+  const allocatedInSet = (set, id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id).has(set));
   const allocatedHere = (id) => allocatedInSet(measuredSet, id);
   const wearsInSet = (set) => ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === set;
   const wears = wearsInSet(measuredSet);
@@ -4348,11 +4352,10 @@ function measuredGemRequirements(gem, fallbackLevel) {
     if (!Number.isSafeInteger(level) || level<1 || level>40) return;
     const numbers = limits.flatMap(([key,label])=>Number.isSafeInteger(row?.[key]) && row[key]>=0 && row[key]<=10000
       ? [[row[key],label]] : []);
-    if (numbers.length) {
-      const text=numbers.filter(([n])=>n>0).map(([n,label])=>n+' '+label).join(' / ');
-      if (text) rows.set(level,'Lv'+level+' req '+text);
-      else if (numbers.length===3) rows.set(level,'Lv'+level+' has no attribute minimum');
-    }
+    const characterLevel=Number.isSafeInteger(row?.reqLevel) && row.reqLevel>0 && row.reqLevel<=1000 ? 'Lv'+row.reqLevel : '';
+    const text=numbers.filter(([n])=>n>0).map(([n,label])=>n+' '+label).join(' / ');
+    if (characterLevel || text) rows.set(level,'Lv'+level+' req '+[characterLevel,text].filter(Boolean).join(', '));
+    else if (numbers.length===3) rows.set(level,'Lv'+level+' has no attribute minimum');
   };
   add(gem,gem.level ?? fallbackLevel);
   for (const row of (Array.isArray(gem.requirementsByLevel)?gem.requirementsByLevel:[]).slice(0,12)) add(row,row?.level);
