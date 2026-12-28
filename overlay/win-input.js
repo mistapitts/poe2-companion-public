@@ -521,6 +521,38 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return { x, y, width, height, focused: match[5] === '1' };
   }
 
+  /** The answer of the two window order commands, or null without one to trust: an older helper, a timeout, the fallback. */
+  async _askWindowOrder(command, arg) {
+    if (!this.usingNativeHelper || this._shuttingDown) return null;
+    const res = await this._send(command, arg, 800);
+    if (!res.ok) return null;
+    try {
+      const answer = JSON.parse(res.value);
+      return answer?.ok === true ? answer : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Is the verified game the very first window under this point (in real screen pixels), apart from our own? */
+  async isPoe2DirectlyUnderPoint(point, overlayPid) {
+    const x = Math.round(point?.x);
+    const y = Math.round(point?.y);
+    if (![x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647) || !Number.isInteger(overlayPid) || overlayPid <= 0) return false;
+    const answer = await this._askWindowOrder('POE_UNDER_POINT', x + ' ' + y + ' ' + overlayPid);
+    return answer?.underPoint === 'poe2';
+  }
+
+  /** Puts our own window right behind the app in front, still visible and clickable. False when the helper cannot do that. */
+  async lowerOverlayBehindForeground(win) {
+    let handle = null;
+    try { handle = win.getNativeWindowHandle(); } catch { /* the window is gone */ }
+    if (!Buffer.isBuffer(handle) || (handle.length !== 8 && handle.length !== 4)) return false;
+    const hwnd = handle.length === 8 ? handle.readBigUInt64LE(0) : handle.readUInt32LE(0);
+    const answer = await this._askWindowOrder('LOWER_OVERLAY_BEHIND_FG', hwnd + ' ' + process.pid);
+    return answer?.lowered === true;
+  }
+
   /** The monitor the game is on, in real pixels (not scaled by the Windows display setting), or null. */
   async getPoe2MonitorArea() {
     const res = await this._send('POE_MONITOR', '', 800);

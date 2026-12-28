@@ -144,40 +144,84 @@ test('RC25 interactive dismissal checks foreground PID and cancels pending focus
   await app.sleep(90);
   assert.equal(focus(), 0);
   app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+  look(app.windows[0]).isFocused = () => true;
   await open();
-  // The renderer must ignore a synthetic event. Then simulate the real Electron input/native
-  // acknowledgement boundary with the fixture only; production still requires isTrusted.
+  // Production must ignore synthetic backdrop clicks and never focus a
+  // game behind another window, even when the click lies in its rectangle.
+  app.helper.underPoint = 'poe2';
   page.el('modal-shell').dispatch('mousedown');
   await page.idle();
-  assert.equal(focus(), 0);
-  assert.equal(page.evaluate('state.modalOpen'), true);
-  app.cursor = { x: 120, y: 120 };
-  look(app.windows[0]).isFocused = () => true;
-  app.helper.replies.FOCUS_POE = () => { app.helper.foreground = 'Path of Exile 2'; return 'focused'; };
-  page.el('modal-shell').dispatch('mousedown', { isTrusted: true });
-  await app.waitFor(() => focus() === 1, 'backdrop handoff');
-  await app.waitFor(() => app.messages.some(m => m.channel === 'overlay:force-close-modal' && m.payload?.backdrop), 'confirmed backdrop');
-  assert.equal(focus(), 1, JSON.stringify(app.helper.commands.slice(-12)));
-  const first = app.helper.sent('FOCUS_POE')[0].arg.split('|');
-  assert.equal(first[2], String(process.pid));
-  await open();
-  assert.ok(Number(app.helper.sent('INTERACTIVE_SESSION').at(-1).arg) > Number(first[1]));
-  let resume;
-  app.helper.replies.FOREGROUND_OWNER = () => new Promise((resolve) => { resume = resolve; });
+  assert.equal(focus(),0);
+  assert.equal(page.evaluate('state.modalOpen'),true);
+  assert.deepEqual(app.helper.sent('POE_UNDER_POINT'),[]);
+  const win = look(app.windows[0]);
+  const closedByBackdrop = () => app.messages.filter(m => m.channel === 'overlay:force-close-modal' && m.payload?.backdrop).length;
+  app.cursor = {x:120,y:120};
+  app.toScreenPoint = ({x,y}) => ({x:x*1.5,y:y*1.5});
+  app.helper.replies.POE_WINDOW = '0,0,640,480,0';
+  app.helper.underPoint = 'other';
+  page.el('modal-shell').dispatch('mousedown',{isTrusted:true});
+  await app.waitFor(() => app.helper.sent('LOWER_OVERLAY_BEHIND_FG').length,'panel makes room');
+  await app.sleep(20);
+  assert.equal(app.helper.sent('POE_UNDER_POINT').at(-1).arg,`180 180 ${process.pid}`);
+  assert.deepEqual([win.onTop,win.ignoresMouse],[false,false],'behind the other app, but still clickable');
+  assert.equal(page.evaluate('state.modalOpen'),true);
+  assert.equal(focus(),0);
+  assert.equal(closedByBackdrop(),0);
+
+  // One click with nothing between the panel and the game closes it, with the
+  // blur and focus events that this handoff itself causes, right after opening.
   await page.click('close-btn');
-  await app.waitFor(() => resume, 'pending foreground check');
-  assert.ok(resume, JSON.stringify(app.helper.commands.slice(-12)));
+  await app.sleep(90);
   await open();
+  app.helper.underPoint = 'poe2';
+  const earlier = focus();
+  app.helper.replies.FOCUS_POE = () => {
+    app.helper.foreground = 'Path of Exile 2';
+    app.helper.replies.FOREGROUND_OWNER = 'game';
+    win.isFocused = () => false;
+    win.emit('blur');
+    app.helper.emit('EVENT|FOREGROUND|');
+    return 'focused';
+  };
+  page.el('modal-shell').dispatch('mousedown',{isTrusted:true});
+  await app.waitFor(closedByBackdrop,'one backdrop click closes the panel');
+  await app.sleep(130);
+  assert.equal(focus(),earlier + 1);
+  assert.equal(closedByBackdrop(),1);
+  assert.equal(page.evaluate('state.modalOpen'),false);
+  assert.deepEqual([win.visible,win.onTop,win.ignoresMouse],[true,true,true],'the HUD is back over the game and lets its clicks through');
+  app.helper.replies.FOCUS_POE = 'focused';
+  app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+  win.isFocused = () => true;
+  const focusBefore = focus();
+
+  // Explicit X/Escape from a game-origin overlay still uses the existing
+  // native owner and generation guards, unlike a geometry-only backdrop.
+  const openFromGame = async () => {
+    app.helper.foreground = 'Path of Exile 2';
+    await app.pollFocus();
+    await open();
+    app.helper.foreground = 'PoE2 Companion';
+  };
+  await openFromGame();
+  const firstSession = Number(app.helper.sent('INTERACTIVE_SESSION').at(-1).arg);
+  let resume;
+  app.helper.replies.FOREGROUND_OWNER = () => new Promise(resolve => { resume = resolve; });
+  await page.click('close-btn');
+  await app.waitFor(() => resume,'pending foreground check');
+  await openFromGame();
   resume('shell');
   await app.sleep(95);
-  assert.equal(focus(), 1);
+  assert.equal(focus(),focusBefore);
   assert.ok(page.evaluate('state.modalOpen'));
-  assert.equal(await app.winInput.focusPoe2(Number(first[1])), false);
-  assert.equal(focus(), 1);
+  assert.ok(Number(app.helper.sent('INTERACTIVE_SESSION').at(-1).arg) > firstSession);
+  assert.equal(await app.winInput.focusPoe2(firstSession),false);
   app.helper.replies.FOREGROUND_OWNER = 'shell';
-  await page.press('close-btn', 'Escape');
-  await app.waitFor(() => focus() === 2, 'Escape handoff');
-  assert.equal(focus(), 2);
+  await page.press('close-btn','Escape');
+  await app.waitFor(() => focus() > focusBefore,'Escape handoff');
+  assert.equal(app.helper.sent('FOCUS_POE')[0].arg.split('|')[2],String(process.pid));
+
 });
 
 test('RC25 portable refresh does not confuse another Run command for this executable', { skip: process.platform !== 'win32' }, async (t) => {
@@ -1160,9 +1204,11 @@ test('Only Show in PoE 2 backgrounds but keeps the open drawer after leaving ext
   assert.equal(app.windows[0].isVisible(), true);
   app.helper.foreground = 'Discord';
   await app.pollFocus();
+  await app.sleep(20);
   assert.equal(app.windows[0].isVisible(),true);
-  assert.equal(app.windows[0].onTop,false);
-  assert.equal(app.windows[0].ignoresMouse,false);
+  assert.equal(look(app.windows[0]).onTop,false);
+  assert.ok(app.helper.sent('LOWER_OVERLAY_BEHIND_FG').length);
+  assert.equal(look(app.windows[0]).ignoresMouse,false,'visible and clickable behind Discord');
 });
 
 test('Strugglescream applies exact finished-item price bounds on both user-requested pages', async () => {
@@ -1224,7 +1270,7 @@ test('Trade handoff preserves the panel behind loading and unrelated tabs withou
       app.helper.foreground = title + ' - Google Chrome';
       await app.pollFocus();
       assert.equal(app.windows[0].isVisible(),true,title);
-      assert.equal(app.windows[0].onTop,false,title);
+      assert.equal(look(app.windows[0]).onTop,false,title);
       assert.ok(!app.hotkeys.has('Alt+L'), title);
     }
   }
@@ -1319,8 +1365,10 @@ test('Opening a second listing preserves the backgrounded panel through loading 
     for (const title of ['Trade - Path of Exile', 'Untitled - Google Chrome', 'Mozilla Firefox',
       'New tab and 3 more pages - Microsoft Edge', 'Trade - Path of Exile']) await focus(title, true);
     await focus(other + ' - Google Chrome', true);
-    assert.equal(app.windows[0].onTop,false);
-    assert.equal(app.windows[0].ignoresMouse,false);
+    await app.sleep(20);
+    assert.equal(look(app.windows[0]).onTop,false);
+    assert.ok(app.helper.sent('LOWER_OVERLAY_BEHIND_FG').length);
+    assert.equal(look(app.windows[0]).ignoresMouse,false,'visible and clickable behind the browser');
   }
   const app = await startMainApp(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: false, hotkeys: { drawer: 'Ctrl+L' } } });
   app.helper.foreground = 'Path of Exile 2';

@@ -20,38 +20,47 @@ function declaration(name) {
   return match[0];
 }
 
-function mockBackdrop({ bounds, cursor = { x: -119, y: 103 }, bridge = true, focused = true,
-  auxiliary = false, afterQuery = () => {}, afterFocus = () => {}, afterIdentity = () => {}, accepted = true, identity = "game", foreground = "Path of Exile 2", conversion } = {}) {
-  const events = [], timers = [];
-  let queries = 0, attempts = 0;
+// One click beside the panel. `under` is what Windows shows there, `identities` the game's identity at each
+// check (the last one stays), and `front` who is in front when it is not the game: 'shell' or another app.
+function mockBackdrop({ under = true, bridge = true, focused = true, background = false, auxiliary = false,
+  identities = ['100:200'], front = 'shell', cursor = { x: -119, y: 103 },
+  afterQuery = () => {}, onFocus = box => { box.actualFocus = false; box.overlayBlurGen++; }, afterIdentity = () => {} } = {}) {
+  const events = [], queries = [], focusRequests = [], waits = [];
+  const answers = [...identities];
+  const identity = async () => { afterIdentity(sandbox); return answers.length > 1 ? answers.shift() : answers[0]; };
   const sandbox = vm.createContext({
-    pointInGameWindow, backdropPending: false, focusCheckGen: 1, foregroundTransitionGen: 0,
-    overlayBlurGen: 0, isPoe2GameTitle: title => title === 'Path of Exile 2',
-    setTimeout: (run, ms) => timers.push({run, ms}),
-    externalSnipActive: false, modalOrEditInteractive: true, lastPoe2Focused: false, returnFocusToPoe2OnClose: false,
-    mainWindow: { isDestroyed: () => false, isFocused: () => focused },
-    screen: {
-      getCursorScreenPoint: () => cursor,
-      screenToDipRect: (_window, rect) => conversion ? conversion(rect) : rect,
-    },
+    actualFocus: focused, backdropPending: false, focusCheckGen: 1, overlayBlurGen: 0, process: { pid: 4242 },
+    externalAppBackgrounded: background, overlayInputYielded: background, externalSnipActive: false, modalOrEditInteractive: true,
+    lastPoe2Focused: false, returnFocusToPoe2OnClose: false,
+    suppressBlurCloseUntil: Infinity, // the panel opened a moment ago
+    mainWindow: { isDestroyed: () => false, isFocused: () => sandbox.actualFocus, blur: () => events.push('blur') },
+    screen: { getCursorScreenPoint: () => cursor, dipToScreenPoint: ({ x, y }) => ({ x: x * 2, y: y * 2 }) },
+    setTimeout: (fn, ms) => { waits.push(ms); setImmediate(fn); },
     modalFocusAuxiliaryBusy: () => auxiliary,
     winInput: bridge ? {
-      getPoe2WindowBounds: async () => { queries += 1; afterQuery(sandbox); return bounds; },
-      focusPoe2: async () => { attempts += 1; afterFocus(sandbox); return accepted; },
-      getForegroundPoe2Identity: async () => { afterIdentity(sandbox); return identity; },
-      getPoe2ForegroundIdentity: async () => { afterIdentity(sandbox); return identity; },
-      getForegroundOwner: async () => foreground === 'Taskbar' ? 'shell' : 'unrelated-process',
-      getActiveWindowTitle: async options => { if (options) options.known = true; return foreground; },
+      isPoe2DirectlyUnderPoint: async (point, pid) => { queries.push({ ...point, pid }); afterQuery(sandbox); return under; },
+      focusPoe2: async (request) => { focusRequests.push(publicEdition ? request : { ...request }); onFocus(sandbox); return true; },
+      getForegroundPoe2Identity: identity, getPoe2ForegroundIdentity: identity,
+      getForegroundOwner: async () => front,
+      getActiveWindowTitle: async (answer) => { answer.pid = front === 'shell' ? 0 : 999; return front === 'shell' ? '' : front; },
     } : {},
     sendToRenderer: (event, data) => events.push({ event, data }),
-    setOverlayInteractive: (...args) => {
-      sandbox.modalOrEditInteractive = false;
-      sandbox.focusCheckGen += 1;
-      events.push({ close: args });
-    },
+    keepModalForOtherApp: () => { sandbox.externalAppBackgrounded = true; events.push('step back'); },
+    setOverlayInteractive: (...args) => { sandbox.modalOrEditInteractive = false; events.push({ close: args }); },
   });
-  vm.runInContext(declaration('dismissOverlayBackdrop'), sandbox);
-  return { run: () => vm.runInContext('dismissOverlayBackdrop()', sandbox), timers, events, queries: () => queries, attempts: () => attempts };
+  vm.runInContext(declaration('dismissOverlayBackdrop') + (publicEdition ? '' : '\n' + declaration('isTransientWindowsShellTitle')), sandbox);
+  return { run: () => sandbox.dismissOverlayBackdrop(), events, queries, focusRequests, waits, sandbox };
+}
+
+const handoff = publicEdition ? 1 : { fromOverlay: true, generation: 1 };
+function assertClosedToGame(f) {
+  assert.equal(f.events.length, 2);
+  assert.equal(f.events[0].event, 'overlay:force-close-modal');
+  assert.deepEqual({ ...f.events[0].data }, { mainHandled: true, backdrop: true });
+  const [interactive, ...rest] = f.events[1].close;
+  assert.equal(interactive, false);
+  assert.deepEqual(publicEdition ? rest : { ...rest[0] }, publicEdition ? [false, true] : { gameAlreadyFocused: true });
+  assert.equal(f.sandbox.lastPoe2Focused, true);
 }
 
 test('geometry uses a finite window rectangle, including negative monitor coordinates and half-open edges', () => {
@@ -72,66 +81,112 @@ test('a passive blur cannot close the overlay without verified game focus and el
   })) assert.equal(canCloseToGame({ ...eligible, [key]: value }), false, key);
 });
 
-test('a deliberate verified in-window click dispatches one handoff after DPI conversion', async () => {
-  const f = mockBackdrop({
-    bounds: { x: -240, y: 200, width: 200, height: 50 },
-    conversion: ({ x, y, width, height }) => ({ x: x / 2, y: y / 2, width: width / 2, height: height / 2 }),
-  });
+test('one backdrop click over the game closes the panel, also right after opening and despite its own blur', async () => {
+  const f = mockBackdrop();
   assert.equal((await f.run()).ok, true);
-  assert.equal(f.queries(), 1);
-  assert.equal(f.events.length, 2);
-  assert.equal(f.events[0].event, 'overlay:force-close-modal');
-  assert.equal(f.events[0].data.mainHandled, true);
-  assert.equal(f.events[1].close[0], false);
-  assert.equal(f.attempts(), 1);
-
+  assert.deepEqual(f.queries, [{ x: -238, y: 206, pid: 4242 }], 'the native helper counts real screen pixels');
+  assert.deepEqual(f.focusRequests, [handoff]);
+  assert.deepEqual(f.waits, []);
+  assertClosedToGame(f);
 });
 
-test('outside rect, no bridge, lost focus, busy capture, and stale generation do not hand off', async () => {
-  const bounds = { x: -120, y: 100, width: 100, height: 25 };
-  for (const options of [
-    { bounds, cursor: { x: -19, y: 103 } }, { bounds, bridge: false }, { bounds, focused: false },
-    { bounds, auxiliary: true }, { bounds, afterQuery: state => { state.focusCheckGen += 1; } }, { bounds: null },
-    { bounds, afterQuery: state => { state.overlayBlurGen += 1; } },
-  ]) {
-    const f = mockBackdrop(options);
+test('a game that came to the front by itself is not asked for focus again', async () => {
+  const f = mockBackdrop({ afterQuery: box => { box.actualFocus = false; box.overlayBlurGen++; } });
+  assert.equal((await f.run()).ok, true);
+  assert.deepEqual(f.focusRequests, []);
+  assertClosedToGame(f);
+});
+
+test('the handoff corrects a Windows shell detour exactly once and never takes focus from another app', async () => {
+  const shell = mockBackdrop({ identities: [null, '100:200'] });
+  assert.equal((await shell.run()).ok, true);
+  assert.deepEqual([shell.waits, shell.focusRequests], [[60], [handoff, handoff]]);
+  assertClosedToGame(shell);
+
+  const late = mockBackdrop({ identities: [null, '100:200'], front: 'Discord' });
+  assert.equal((await late.run()).ok, true, 'the game only needed a moment');
+  assert.deepEqual([late.waits, late.focusRequests], [[60], [handoff]]);
+
+  for (const [front, requests] of [['shell', 2], ['Discord', 1]]) {
+    const f = mockBackdrop({ identities: [null], front });
     assert.equal((await f.run()).ok, false);
-    assert.deepEqual(f.events, []);
-    assert.equal(f.attempts(), 0);
+    assert.deepEqual([f.waits.length, f.focusRequests.length], [1, requests], front);
+    assert.deepEqual(f.events, ['step back'], 'never closed without the verified game in front');
+    assert.equal(f.sandbox.modalOrEditInteractive, true);
+    assert.equal(f.sandbox.backdropPending, false);
   }
 });
 
-test('a denied, unconfirmed, or superseded native handoff never dismisses; a pending click cannot repeat it', async () => {
-  const bounds = { x: -120, y: 100, width: 100, height: 25 };
-  for (const options of [{ accepted:false }, { identity:null }, { afterFocus: state => { state.externalSnipActive = true; } }]) {
-    const f = mockBackdrop({ bounds, ...options });
+test('a handoff that Windows refuses leaves the focused panel as it is, ready for the next click', async () => {
+  const f = mockBackdrop({ identities: [null, null, '100:200'], front: 'PoE2 Companion Overlay', onFocus: () => {} });
+  assert.equal((await f.run()).ok, false);
+  assert.deepEqual([f.events, f.sandbox.externalAppBackgrounded], [[], false]);
+  assert.equal((await f.run()).ok, true);
+  assertClosedToGame(f);
+});
+
+test('a backdrop click over another app, the desktop or without a helper neither closes nor focuses the game', async () => {
+  for (const options of [{ under: false }, { under: null }, { under: 'poe2' }, { bridge: false }]) {
+    const f = mockBackdrop(options);
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual([f.events, f.focusRequests], [['step back'], []]);
+    assert.equal(f.sandbox.modalOrEditInteractive, true);
+    // The panel still has the focus here, so its next click is a new question.
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual([f.events, f.focusRequests], [['step back', 'step back'], []]);
+    f.sandbox.externalAppBackgrounded = true;
+    f.sandbox.actualFocus = false;
+    assert.equal((await f.run()).ok, false);
+    assert.equal(f.events.length, 2, 'a panel behind another app never catches a handoff');
+  }
+});
+
+test('blocked, double, and stale backdrop clicks never close or focus anything', async () => {
+  for (const options of [
+    { background: true }, { focused: false }, { auxiliary: true },
+    { afterQuery: box => { box.focusCheckGen++; } },
+    { afterQuery: box => { box.externalAppBackgrounded = true; } },
+    { afterQuery: box => { box.externalSnipActive = true; } },
+    { afterQuery: box => { box.modalOrEditInteractive = false; } },
+  ]) {
+    const f = mockBackdrop(options);
     const pending = f.run();
     assert.equal((await f.run()).ok, false);
     assert.equal((await pending).ok, false);
-    assert.equal(f.attempts(), 1);
-    assert.deepEqual(f.events, []);
+    assert.deepEqual([f.events, f.focusRequests], [[], []]);
   }
+  for (const change of [box => { box.focusCheckGen++; }, box => { box.externalAppBackgrounded = true; }]) {
+    const f = mockBackdrop({ afterIdentity: change });
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, [], 'a panel reopened or left during the handoff stays');
+  }
+  const twice = mockBackdrop();
+  assert.deepEqual((await Promise.all([twice.run(), twice.run()])).map(({ ok }) => ok), [true, false]);
+  assert.equal(twice.focusRequests.length, 1);
 });
 
 test('external focus disarms game return and keeps the panel visible; actual panel focus restores its stack', () => {
   const calls = [];
   const sandbox = vm.createContext({
-    modalOrEditInteractive: true, externalAppBackgrounded: false, externalSnipActive: false,
+    modalOrEditInteractive: true, externalAppBackgrounded: false, overlayInputYielded: false, overlayLowered: false, externalSnipActive: false,
     returnFocusToPoe2OnClose: true, gameReturnOnRefocus: true, externalTradeHandoff: false, observedOverlayFocus: false,
     escapeCheckGen: 0, modalEscapeForegroundAllowed: false,
     suspendOverlayEscape: () => calls.push('suspend'), syncModalEscapeShortcut: () => calls.push('restore'),
     mainWindow: {
       isDestroyed: () => false, isVisible: () => true,
       showInactive: () => calls.push('show'), setAlwaysOnTop: (...args) => calls.push(args),
+      setIgnoreMouseEvents: value => calls.push(['ignore',value]),
     },
   });
-  vm.runInContext(declaration('keepModalForOtherApp') + '\n' + declaration('restoreFocusedModal'), sandbox);
+  vm.runInContext(['keepModalForOtherApp','yieldOverlayInput','restoreFocusedModal'].map(declaration).join('\n'), sandbox);
   vm.runInContext('keepModalForOtherApp(true)', sandbox);
   assert.equal(sandbox.returnFocusToPoe2OnClose, false);
   assert.equal(sandbox.externalSnipActive, true);
-  assert.deepEqual(calls, ['suspend', [false]]);
-  vm.runInContext('restoreFocusedModal()', sandbox);
-  assert.deepEqual(calls.slice(2), publicEdition ? [[true, 'screen-saver']] : [[true, 'screen-saver'], 'restore']);
+  assert.deepEqual(calls, ['suspend', [false], ['ignore',true]]);
+  sandbox.restoreFocusedModal();
+  assert.equal(calls.length,3,'a foreground poll cannot undo the deliberate yield');
+  sandbox.restoreFocusedModal(true);
+  assert.deepEqual(calls.slice(3), publicEdition ? [['ignore',false],[true,'screen-saver']] : [['ignore',false],[true,'screen-saver'],'restore']);
   assert.equal(sandbox.externalSnipActive, false);
   assert.equal(sandbox.returnFocusToPoe2OnClose, true, 'the game-origin session re-arms only after overlay refocus');
 });
@@ -141,13 +196,14 @@ test('the backdrop bridge is typed and uses no renderer geometry or monitor fall
   assert.match(main, /ipcMain\.handle\('overlay:backdrop-click'.*trusted(?:OverlayHandler|Craft)/);
   assert.match(renderer, /if \(e\.isTrusted && state\.modalOpen\).*api\.dismissBackdrop\?\.\(\)/);
   assert.match(declaration('dismissOverlayBackdrop'), /screen\.getCursorScreenPoint\(\)/);
-  assert.doesNotMatch(declaration('dismissOverlayBackdrop'), /getPoe2MonitorArea|getDisplayNearestPoint/);
-  assert.match(input, /async getPoe2WindowBounds\(/);
+  assert.match(declaration('dismissOverlayBackdrop'), /screen\.dipToScreenPoint\(cursor\)[\s\S]*isPoe2DirectlyUnderPoint\(point, process\.pid\)/);
+  assert.doesNotMatch(declaration('dismissOverlayBackdrop'), /getPoe2MonitorArea|getDisplayNearestPoint|getPoe2WindowBounds|\.blur\(/);
+  assert.match(input, /async isPoe2DirectlyUnderPoint\(/);
 });
 
 test('external snipping follows the keep-open path; native and DWM constraints retain source guards', () => {
   assert.match(main, /keepModalForOtherApp\(snipper\)/);
-  assert.match(main, /mainWindow\.on\('focus', \(\) => \{\s*foregroundTransitionGen \+= 1;\s*restoreFocusedModal\(\)/);
+  assert.match(main, /mainWindow\.on\('focus', \(\) => \{\s*foregroundTransitionGen \+= 1;\s*if \(mainWindow\?\.isFocused\(\)\) restoreFocusedModal\(true\)/);
   assert.match(main, /\bheight\s*[:-][^;\n]{0,160}height\s*-\s*1\b|(?:height|h)\s*=\s*[^;\n]{0,160}\.height\s*-\s*1\b/);
 });
 
@@ -186,12 +242,12 @@ test('an external snip keeps an already-visible passive HUD and restores topmost
   const calls = [];
   let visible = true;
   const sandbox = vm.createContext({
-    modalOrEditInteractive:false, externalAppBackgrounded:false, externalSnipActive:false,
+    modalOrEditInteractive:false, externalAppBackgrounded:false, overlayInputYielded:false, externalSnipActive:false,
     returnFocusToPoe2OnClose:false, suspendOverlayEscape() {},
     mainWindow:{ isDestroyed:() => false, isVisible:() => visible,
       showInactive:() => calls.push('show'), setAlwaysOnTop:(...args) => calls.push(args) },
   });
-  vm.runInContext(['keepModalForOtherApp', 'restorePassiveHudAfterSnip'].map(declaration).join('\n'), sandbox);
+  vm.runInContext(['yieldOverlayInput','keepModalForOtherApp', 'restorePassiveHudAfterSnip'].map(declaration).join('\n'), sandbox);
   sandbox.keepModalForOtherApp(true);
   assert.deepEqual(calls, [[false]]);
   sandbox.restorePassiveHudAfterSnip();
@@ -204,30 +260,23 @@ test('an external snip keeps an already-visible passive HUD and restores topmost
 test('refocusing the Companion undoes click-through left by an external Trade handoff', () => {
   const calls = [];
   const sandbox = vm.createContext({
-    modalOrEditInteractive:true, externalTradeHandoff:true, externalAppBackgrounded:true,
+    modalOrEditInteractive:true, externalTradeHandoff:true, externalAppBackgrounded:true, overlayInputYielded:true, overlayLowered:true, externalTradeSawOtherApp:true,
     externalSnipActive:false, gameReturnOnRefocus:false, escapeCheckGen:0, observedOverlayFocus:false,
     modalEscapeForegroundAllowed:false, syncModalEscapeShortcut() {},
     mainWindow:{ isDestroyed:() => false, setIgnoreMouseEvents:value => calls.push(['clickThrough', value]),
       setAlwaysOnTop:(...args) => calls.push(['top', ...args]) },
   });
   vm.runInContext(declaration('restoreFocusedModal'), sandbox);
-  sandbox.restoreFocusedModal();
+  sandbox.restoreFocusedModal(true);
   assert.equal(sandbox.externalTradeHandoff, false);
   assert.deepEqual(calls, [['clickThrough', false], ['top', true, 'screen-saver']]);
 });
 
-test('an ordinary Chrome search title does not count as the in-app Trade window', () => {
-  const calls = [];
-  const sandbox = vm.createContext({
-    modalOrEditInteractive:true, snipInProgress:false, externalTradeHandoff:false,
-    externalSnipActive:false, externalAppBackgrounded:false, returnFocusToPoe2OnClose:true,
-    modalFocusAuxiliaryBusy:() => false, suspendOverlayEscape() {},
-    mainWindow:{ isDestroyed:() => false, isFocused:() => false, isVisible:() => true,
-      setAlwaysOnTop:value => calls.push(value) },
-  });
-  vm.runInContext(['showOverlayWhereItBelongs', 'isExternalSnipToolTitle', 'keepModalForOtherApp', 'restorePassiveHudAfterSnip'].map(declaration).join('\n'), sandbox);
-  sandbox.showOverlayWhereItBelongs('poe2 trade - Google Search - Google Chrome', {}, { inPoe2:false, inOverlay:false, inTradeWin:false });
-  assert.deepEqual(calls, [false]);
+test('an ordinary Chrome search title does not count as the in-app Trade window', async () => {
+  const { box, calls } = openPanel({ functions: ['showOverlayWhereItBelongs'] });
+  box.showOverlayWhereItBelongs('poe2 trade - Google Search - Google Chrome', {}, { inPoe2:false, inOverlay:false, inTradeWin:false });
+  await settle();
+  assert.deepEqual(calls, ['suspend Escape', 'not topmost', 'lower']);
   assert.match(declaration('checkFrontWindow'), /const inTradeWin = tradeBrowser\.isTradeWindowFocused\(\)/);
 });
 
@@ -237,7 +286,7 @@ test('a foreground transition during a monitor answer cannot dispatch stale game
   const sandbox = vm.createContext({
     focusCheckGen:1, foregroundTransitionGen:0, observedForegroundTitle:null, shutdownInProgress:false, externalTradeHandoff:false,
     unansweredTitles:0, unansweredIdentities:0, lastPoe2Focused:false, lastPoe2Running:true,
-    frontWindow:'overlay', gameBehindTray:false, hasOverlayBeenInFront:true, modalOrEditInteractive:true,
+    frontWindow:'overlay', gameBehindTray:false, hasOverlayBeenInFront:true, modalOrEditInteractive:true, overlayPausedGame:false,
     lastHotkeyCheckAt:10000, lastShortcutRetryAt:0, lastMonitorCheckAt:0, lastRunningCheckAt:0,
     wantsFocusScopedAutoF2:false, Date:{now:() => 10000},
     loadClientConfig:() => ({}), applyShortcuts() {},
@@ -260,7 +309,7 @@ test('a foreground transition during a monitor answer cannot dispatch stale game
 test('a panel never granted foreground stays open after grace; a verified earlier focus permits passive closure', () => {
   const events = [];
   const sandbox = vm.createContext({
-    canCloseToGame, focusCheckGen:1, backdropPending:false, tradeReturnedToGame:false,
+    canCloseToGame, focusCheckGen:1, backdropPending:false, tradeReturnedToGame:false, externalAppBackgrounded:false, overlayInputYielded:false,
     observedOverlayFocus:false, hasOverlayBeenInFront:false,
     mainWindow:{isDestroyed:() => false, isFocused:() => false},
     modalOrEditInteractive:true, modalFocusAuxiliaryBusy:() => false, suppressBlurCloseUntil:0,
@@ -275,44 +324,220 @@ test('a panel never granted foreground stays open after grace; a verified earlie
   assert.equal(events.length,1);
 });
 
-test('early Backdrop click tolerates its own focus changes, settles immediately, and only corrects verified taskbar focus', async () => {
-  const bounds = {x:-120,y:100,width:100,height:25};
-  const f = mockBackdrop({ bounds,
-    afterQuery: state => { state.foregroundTransitionGen++; },
-    afterFocus: state => { state.foregroundTransitionGen++; },
-    afterIdentity: state => { state.foregroundTransitionGen++; },
-  });
-  assert.equal((await f.run()).ok,true);
-  assert.equal(f.attempts(),1);
-  assert.equal(f.events.length,2);
-  assert.equal(publicEdition ? f.events[1].close[2] : f.events[1].close[1].gameAlreadyFocused,true);
-  assert.equal(f.timers[0].ms,60);
-  await f.timers[0].run();
-  assert.equal(f.attempts(),1);
-  const shell = mockBackdrop({bounds, foreground:'Taskbar'});
-  assert.equal((await shell.run()).ok,true);
-  await shell.timers[0].run();
-  assert.equal(shell.attempts(),2);
-  const foreign = mockBackdrop({bounds, foreground:'Discord', afterIdentity: state => { state.foregroundTransitionGen++; }});
-  assert.equal((await foreign.run()).ok,false);
-  assert.deepEqual(foreign.events,[]);
+test('external Trade stays open and out of the way through slow browsers and other apps', async () => {
+  const { box, calls } = openPanel({ externalTradeHandoff: true, functions: ['showOverlayWhereItBelongs'] });
+  const inFront = (title, state = {}) => box.showOverlayWhereItBelongs(title, {}, { inPoe2: false, inOverlay: false, inTradeWin: false, ...state });
+  inFront('Path of Exile 2', { inPoe2: true, verifiedGame: true });
+  assert.deepEqual(calls, [], 'the still-foreground game does not close a panel before the browser opens');
+  assert.equal(box.externalTradeSawOtherApp, false, 'the game is not the browser that the player waits for');
+  for (const title of ['Previous tab - Google Chrome', 'Just a moment...', 'Discord']) {
+    inFront(title);
+    await settle();
+  }
+  assert.deepEqual([box.modalOrEditInteractive, box.externalTradeHandoff, box.overlayInputYielded], [true, true, false]);
+  assert.deepEqual(calls.filter(call => !['suspend Escape', 'lower'].includes(call)), ['not topmost']);
+  inFront('Path of Exile 2', { inPoe2: true, verifiedGame: true });
+  assert.deepEqual([box.externalTradeHandoff, ...calls.slice(-2)], [false, 'topmost', 'clickable']);
 });
 
-test('external Trade stays open and goes behind slow browsers and other apps without staying click-through', () => {
+// The real functions around a panel that has to make room for another app. `lower` is the helper's answer.
+function openPanel({ lower = async () => true, functions = [], ...state } = {}) {
   const calls = [];
-  const sandbox = vm.createContext({
-    modalOrEditInteractive:true, externalTradeHandoff:true, snipInProgress:false,
-    returnFocusToPoe2OnClose:true, externalAppBackgrounded:false, externalSnipActive:false,
-    suspendOverlayEscape() {},
-    mainWindow:{isDestroyed:() => false,isVisible:() => true,isFocused:() => false,
-      setAlwaysOnTop:value => calls.push(['top',value]),
-      setIgnoreMouseEvents:value => calls.push(['ignoreMouse',value])},
+  const box = vm.createContext({
+    focused: false, visible: true, modalOrEditInteractive: true, backdropPending: false, snipInProgress: false,
+    externalAppBackgrounded: false, overlayInputYielded: false, overlayLowered: false, externalSnipActive: false,
+    externalTradeHandoff: false, externalTradeSawOtherApp: false, tradeReturnedToGame: false,
+    returnFocusToPoe2OnClose: true, gameReturnOnRefocus: true, observedOverlayFocus: true, hasOverlayBeenInFront: true,
+    focusCheckGen: 1, overlayBlurGen: 0, escapeCheckGen: 0, modalEscapeForegroundAllowed: false, suppressBlurCloseUntil: 0, lastPoe2Focused: false,
+    canCloseToGame, modalFocusAuxiliaryBusy: () => false, hideOverlayCompletely: () => calls.push('hide'),
+    suspendOverlayEscape: () => calls.push('suspend Escape'), syncModalEscapeShortcut() {},
+    timers: [], setTimeout: (fn, ms) => box.timers.push({ fn, ms }),
+    winInput: { lowerOverlayBehindForeground: lower && (async win => { calls.push('lower'); return lower(win); }) },
+    mainWindow: {
+      isDestroyed: () => false, isVisible: () => box.visible, isFocused: () => box.focused,
+      showInactive: () => { box.visible = true; calls.push('show'); }, blur: () => calls.push('blur'),
+      setAlwaysOnTop: onTop => calls.push(onTop ? 'topmost' : 'not topmost'),
+      setIgnoreMouseEvents: ignore => calls.push(ignore ? 'click-through' : 'clickable'),
+    },
+    ...state,
   });
-  vm.runInContext(['showOverlayWhereItBelongs','isExternalSnipToolTitle','keepModalForOtherApp','restorePassiveHudAfterSnip'].map(declaration).join('\n'),sandbox);
-  for (const title of ['Previous tab - Google Chrome','Just a moment...','Discord']) {
-    sandbox.showOverlayWhereItBelongs(title,{}, {inPoe2:false,inOverlay:false,inTradeWin:false});
+  vm.runInContext(['yieldOverlayInput', 'lowerOverlayForOtherApp', 'keepModalForOtherApp', 'raisePanelAboveGame', 'restoreFocusedModal',
+    'restorePassiveHudAfterSnip', 'isExternalSnipToolTitle', 'openExternalWithOverlayYield', 'closeWhenGameAlreadyFocused', ...functions].map(declaration).join('\n'), box);
+  return { box, calls };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('another app in front gets its place while the panel stays open and clickable behind it', async () => {
+  const { box, calls } = openPanel();
+  box.keepModalForOtherApp();
+  await settle();
+  assert.deepEqual(calls, ['suspend Escape', 'not topmost', 'lower']);
+  assert.deepEqual([box.modalOrEditInteractive, box.externalAppBackgrounded, box.overlayInputYielded], [true, true, false]);
+  assert.equal(box.returnFocusToPoe2OnClose, false);
+  box.focused = true; // the player clicks the panel on the second monitor
+  box.restoreFocusedModal(true);
+  assert.deepEqual(calls.slice(3), ['clickable', 'topmost']);
+  assert.equal(box.externalAppBackgrounded, false);
+});
+
+test('without a helper that can lower the window, the panel falls back to letting clicks through', async () => {
+  for (const lower of [async () => false, async () => { throw new Error('old helper'); }, null]) {
+    const { box, calls } = openPanel({ lower });
+    box.keepModalForOtherApp();
+    await settle();
+    assert.deepEqual(calls.filter(call => call !== 'lower'), ['suspend Escape', 'not topmost', 'click-through']);
+    assert.equal(box.overlayInputYielded, true);
+    if (!lower) continue;
+    // A helper that works again makes the panel clickable again.
+    box.winInput.lowerOverlayBehindForeground = async () => true;
+    await box.lowerOverlayForOtherApp(box.mainWindow);
+    assert.deepEqual([calls.at(-1), box.overlayInputYielded], ['clickable', false]);
   }
-  assert.equal(sandbox.modalOrEditInteractive,true);
-  assert.equal(sandbox.externalTradeHandoff,true);
-  assert.deepEqual(calls,[['top',false],['ignoreMouse',false],['ignoreMouse',false],['ignoreMouse',false]]);
+});
+
+test('an external snipping tool keeps the click-through and is never followed in the window order', async () => {
+  const { box, calls } = openPanel();
+  box.keepModalForOtherApp(true);
+  await settle();
+  assert.deepEqual(calls, ['suspend Escape', 'not topmost', 'click-through']);
+  await box.lowerOverlayForOtherApp(box.mainWindow);
+  assert.equal(box.overlayInputYielded, true, 'the snip is still being drawn over the panel');
+});
+
+test('a late lowering answer cannot leave a panel behind that the player has clicked again or closed', async () => {
+  for (const back of [box => box.restoreFocusedModal(true), box => { box.modalOrEditInteractive = box.externalAppBackgrounded = box.overlayLowered = false; }]) {
+    let answer;
+    const { box, calls } = openPanel({ lower: () => new Promise(resolve => { answer = resolve; }) });
+    box.keepModalForOtherApp();
+    back(box);
+    const before = calls.length;
+    answer(false);
+    await settle();
+    assert.deepEqual(calls.slice(before), ['topmost']);
+    assert.equal(box.overlayInputYielded, false);
+  }
+});
+
+test('an external link opens above the panel, which goes behind the browser once that is in front', async () => {
+  const link = 'https://example.invalid/reference';
+  const { box, calls } = openPanel({ focused: true, shell: { openExternal: async url => { calls.push(url); return 'opened'; } } });
+  assert.equal(await box.openExternalWithOverlayYield(link), 'opened');
+  await settle();
+  assert.deepEqual(calls, ['suspend Escape', 'not topmost', 'lower', link, 'lower']);
+  assert.deepEqual([box.modalOrEditInteractive, box.externalAppBackgrounded, box.overlayInputYielded], [true, true, false]);
+  assert.deepEqual([box.gameReturnOnRefocus, box.returnFocusToPoe2OnClose], [false, false]);
+  assert.deepEqual(box.timers.map(({ ms }) => ms), [180]);
+  const again = async (focused, background) => {
+    const before = calls.length;
+    Object.assign(box, { focused, externalAppBackgrounded: background });
+    box.timers[0].fn();
+    await settle();
+    return calls.slice(before);
+  };
+  assert.deepEqual(await again(false, true), ['lower'], 'a slow browser came up after the first look');
+  assert.deepEqual(await again(true, true), [], 'the panel is still in front itself');
+  assert.deepEqual(await again(false, false), [], 'the player is already back');
+
+  const failed = openPanel({ focused: true, shell: { openExternal: async () => { throw new Error('no browser'); } } });
+  await assert.rejects(failed.box.openExternalWithOverlayYield(link), /no browser/);
+  await settle();
+  assert.deepEqual([failed.calls.at(-1), failed.box.externalAppBackgrounded, failed.box.timers], ['topmost', false, []]);
+  assert.ok(!failed.calls.includes('click-through'));
+});
+
+test('losing focus lowers the panel at once, but not during the handoff to the game', async () => {
+  const source = main.match(/^  mainWindow\.on\('blur', \(\) => \{([\s\S]*?)^  \}\);/m);
+  assert.ok(source, 'missing blur handler');
+  const losesFocus = async (backdropPending) => {
+    const { box, calls } = openPanel({ backdropPending, foregroundTransitionGen: 0, legalWelcomeActive: false, acceptedServicesStarted: true,
+      focusReturnGen: null, contextMenuOpen: false, isFlushingFrame: false, coachWatchMinimized: false, coachPresentationChanging: false,
+      isPoe2GameTitle: title => title === 'Path of Exile 2', isOverlayTitle: () => false, tradeBrowser: { isTradeWindowFocused: () => false },
+      isExternalSnipToolFocused: async () => false });
+    box.winInput.getActiveWindowTitle = async () => 'Discord';
+    vm.runInContext('(() => {' + source[1] + '})()', box);
+    await settle();
+    const atOnce = calls.splice(0);
+    await box.timers[0].fn();
+    await settle();
+    return { atOnce, later: calls, box };
+  };
+  const discord = await losesFocus(false);
+  assert.deepEqual(discord.atOnce, ['suspend Escape', 'not topmost', 'lower']);
+  assert.deepEqual(discord.later, ['suspend Escape', 'lower'], 'once more, when the app in front is known');
+  assert.deepEqual([discord.box.modalOrEditInteractive, discord.box.externalAppBackgrounded], [true, true]);
+  const game = await losesFocus(true);
+  assert.deepEqual([game.atOnce, game.later], [['suspend Escape'], []]);
+  assert.equal(game.box.externalAppBackgrounded, false);
+});
+
+test('the window order wrappers send one exact command and fail closed', async () => {
+  const { WindowsInputBridge } = require('../overlay/win-input');
+  const sent = [];
+  const bridge = Object.assign(Object.create(WindowsInputBridge.prototype), { usingNativeHelper: true, reply: null,
+    _send: async (...args) => { sent.push(args); return bridge.reply; } });
+  const answer = value => ({ ok: true, value: JSON.stringify(value) });
+  const under = (point, pid = 4242) => bridge.isPoe2DirectlyUnderPoint(point, pid);
+  bridge.reply = answer({ ok: true, underPoint: 'poe2' });
+  assert.equal(await under({ x: -238.4, y: 206.6 }), true);
+  assert.deepEqual(sent.splice(0), [['POE_UNDER_POINT', '-238 207 4242', 800]]);
+  for (const [point, pid] of [[null, 1], [{ x: NaN, y: 0 }, 1], [{ x: 0, y: 3e9 }, 1], [{ x: 0, y: 0 }, 0], [{ x: 0, y: 0 }, '7'], [{ x: 0, y: 0 }, null]]) assert.equal(await under(point, pid), false);
+  assert.deepEqual(sent, [], 'nothing unusable reaches the helper');
+
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(0x1ff20304n);
+  const win = { getNativeWindowHandle: () => handle };
+  bridge.reply = answer({ ok: true, lowered: true, behindFg: false });
+  assert.equal(await bridge.lowerOverlayBehindForeground(win), true);
+  assert.equal(await bridge.lowerOverlayBehindForeground({ getNativeWindowHandle: () => handle.subarray(0, 4) }), true);
+  assert.deepEqual(sent.splice(0), Array(2).fill(['LOWER_OVERLAY_BEHIND_FG', 0x1ff20304 + ' ' + process.pid, 800]));
+  for (const bad of [undefined, null, {}, { getNativeWindowHandle: () => 'x' }, { getNativeWindowHandle: () => Buffer.alloc(3) }, { getNativeWindowHandle() { throw new Error('destroyed'); } }]) {
+    assert.equal(await bridge.lowerOverlayBehindForeground(bad), false);
+  }
+  assert.deepEqual(sent, []);
+
+  for (const reply of [{ ok: false, value: 'unknown' }, { ok: false, value: 'timeout' }, { ok: true, value: '' }, { ok: true, value: 'poe2' }, answer(null),
+    answer({ ok: false, error: 'not-owned' }), answer({ ok: true, underPoint: 'other', lowered: false }), answer({ underPoint: 'poe2', lowered: true })]) {
+    bridge.reply = reply;
+    assert.deepEqual([await under({ x: 1, y: 1 }), await bridge.lowerOverlayBehindForeground(win)], [false, false], JSON.stringify(reply));
+  }
+  sent.length = 0;
+  bridge.reply = answer({ ok: true, underPoint: 'poe2', lowered: true });
+  bridge.usingNativeHelper = false;
+  assert.deepEqual([await under({ x: 1, y: 1 }), await bridge.lowerOverlayBehindForeground(win)], [false, false]);
+  assert.deepEqual(sent, [], 'the script fallback does not know these commands');
+});
+
+test('the native window order commands only read, or move the overlay itself, and restore the thread DPI context', () => {
+  const source = read('win-helper', 'Poe2WinHelper.cs').replace(/\r\n/g, '\n');
+  const native = name => {
+    const match = source.match(new RegExp('^        private static string ' + name + '\\([^\\n]*\\)\\n        \\{[\\s\\S]*?^        \\}', 'm'));
+    assert.ok(match, 'missing: ' + name);
+    return match[0];
+  };
+  const under = native('DescribeWindowUnderPoint'), lower = native('LowerOverlayBehindForeground');
+  assert.match(source, /case "POE_UNDER_POINT":\s*val = DescribeWindowUnderPoint\(arg\);\s*break;/);
+  assert.match(source, /case "LOWER_OVERLAY_BEHIND_FG":(?:\s*\/\/[^\n]*)*\s*val = [^;]*"stale[^;]*: LowerOverlayBehindForeground\(arg\);\s*break;/);
+  for (const body of [under, lower]) {
+    assert.match(body, /finally\s*\{[^}]*SetThreadDpiAwarenessContext\(before\);\s*\}/);
+    assert.doesNotMatch(body, /GetAsyncKeyState|keybd_event|mouse_event|PostMessage|SendMessage|SendInput|SetForegroundWindow|BringWindowToTop|ShowWindow|SetWindowLong|AttachThreadInput|WindowFromPoint|Clipboard/);
+  }
+  assert.match(under, /GetTopWindow\(IntPtr\.Zero\)[\s\S]*== overlayPid[\s\S]*IsVerifiedPoe2Window\(hwnd\)/);
+  assert.doesNotMatch(under, /SetWindowPos/);
+  assert.ok(lower.indexOf('not-owned') > 0 && lower.indexOf('not-owned') < lower.indexOf('SetWindowPos'), 'ownership is checked before anything moves');
+  assert.deepEqual([...lower.matchAll(/SetWindowPos\((\w+), ([\w.]+), 0, 0, 0, 0, orderOnly\)/g)].map(match => match.slice(1)), [['overlay', 'Native.HWND_NOTOPMOST'], ['overlay', 'fg']]);
+  assert.equal(lower.split('SetWindowPos(').length, 3, 'no other window is ever moved');
+  assert.match(lower, /orderOnly = Native\.SWP_NOMOVE \| Native\.SWP_NOSIZE \| Native\.SWP_NOACTIVATE;/);
+});
+
+test('a panel left behind for Discord is back above the game when the player returns to it', async () => {
+  const { box, calls } = openPanel({ functions: ['showOverlayWhereItBelongs'] });
+  const inFront = (title, state = {}) => box.showOverlayWhereItBelongs(title, {}, { inPoe2: false, inOverlay: false, inTradeWin: false, observedGeneration: 1, ...state });
+  inFront('Discord');
+  await settle();
+  assert.deepEqual(calls.splice(0), ['suspend Escape', 'not topmost', 'lower']);
+  inFront('Path of Exile 2', { inPoe2: true, verifiedGame: true });
+  assert.deepEqual(calls.splice(0), ['topmost', 'clickable']);
+  assert.deepEqual([box.modalOrEditInteractive, box.externalAppBackgrounded], [true, false]);
+  inFront('Path of Exile 2', { inPoe2: true, verifiedGame: true });
+  assert.deepEqual(calls, [], 'it stays open, and a second look changes nothing');
 });

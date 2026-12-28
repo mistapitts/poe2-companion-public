@@ -3980,7 +3980,7 @@ function appendAskChatMessage(msg) {
   const message = { ...msg, ts: msg.ts || new Date().toISOString() };
   const store = trimAskChatStore({ active: [...active, message], archived });
   const isSaved = saveAskChatStore(store) && (store.active.includes(message) || store.archived.includes(message));
-  renderAskChatThread();
+  renderAskChatThread({ force: message.role === 'user' });
   return isSaved;
 }
 

@@ -103,6 +103,7 @@ function createFakeHelper(clipboard) {
     foreground: 'Path of Exile 2',
     monitor: '0,0,1920,1080',
     gameWindow: '100,100,1280,720',
+    underPoint: 'other', // what Windows shows right under the overlay: 'poe2' or 'other'
     // command -> answer, or a function of its argument. `undefined` means the helper never answers.
     replies: {
       TITLE: () => helper.foreground,
@@ -112,6 +113,8 @@ function createFakeHelper(clipboard) {
       POE_MONITOR: () => (helper.foreground === 'Path of Exile 2' ? helper.monitor : 'not-found'),
       POE_WINDOW: () => helper.gameWindow
         ? helper.gameWindow + (helper.foreground === 'Path of Exile 2' ? ',1' : ',0') : 'not-found',
+      POE_UNDER_POINT: () => JSON.stringify({ ok: true, underPoint: helper.underPoint }),
+      LOWER_OVERLAY_BEHIND_FG: () => JSON.stringify({ ok: true, lowered: true, behindFg: helper.foreground !== 'Path of Exile 2' }),
       POB_WINDOW: 'not-found',
       CLIP_SEQ: () => String(clipboard.state.sequence),
       CLIP_STATE: () => `${clipboard.state.sequence},0,0`,
@@ -281,6 +284,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
       if (app.pageError) throw app.pageError;
     }
     setIgnoreMouseEvents(ignore) { this.ignoresMouse = ignore; }
+    getNativeWindowHandle() { const handle = Buffer.alloc(8); handle.writeUInt32LE(0x1234); return handle; }
     setAlwaysOnTop(onTop) { this.onTop = onTop; }
     setBounds(bounds) { this.bounds = { ...bounds }; }
   }
@@ -313,6 +317,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
       getCursorScreenPoint: () => app.cursor || { x: 0, y: 0 },
       getDisplayMatching: (rect) => app.displays.reduce((best, display) => (overlap(display.bounds, rect) > overlap(best.bounds, rect) ? display : best)),
       screenToDipRect: (_window, rect) => app.toDipRect?.(rect) || rect,
+      dipToScreenPoint: (point) => app.toScreenPoint?.(point) || point,
     }),
     shell: {
       openExternal: async (url) => { app.opened.push(url); app.onOpenExternal?.(url); },

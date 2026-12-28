@@ -176,3 +176,18 @@ test('the Public browser setting remains local and shared standing-review settin
   const cfg = read('hub','config.js');
   assert.doesNotMatch(html + server + cfg, /council-standing-v1|coachStandingReviewVersion|unlimitedTurnApproved/);
 });
+
+test('an authored question requests a bottom snap while ordinary updates keep the existing scroll policy', () => {
+  const ask = /^function appendAskChatMessage\([^\n]*\) \{[\s\S]*?^\}/m.exec(app)[0];
+  const seen = [];
+  const active = [];
+  const ctx = vm.createContext({loadAskChatStore:() => ({active,archived:[]}),getHubBase:() => 'fixture',
+    ASK_ARCHIVE_MAX_ACTIVE:25,trimAskChatStore:store => store,saveAskChatStore:() => true,
+    renderAskChatThread:({force}) => seen.push(force)});
+  vm.runInContext(ask,ctx);
+  ctx.appendAskChatMessage({role:'user',text:'Fictional question'});
+  ctx.appendAskChatMessage({role:'assistant',text:'Fictional answer'});
+  assert.deepEqual(seen,[true,false]);
+  const coach = read('overlay','renderer','build-advisor.js');
+  assert.match(coach,/unansweredQuestion = userEntry;[\s\S]*?renderCoachThread\(\{ force: true \}\)/);
+});

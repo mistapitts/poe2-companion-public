@@ -312,11 +312,13 @@ test('RC16 the overlay goes to the monitor the game is on', async (t) => {
   assert.deepEqual(place(), { x: 0, y: 0, width: 1920, height: 1079 });
 });
 
-test('RC16 the overlay can be clicked after a Trade page was opened in the browser, also when it always shows', async (t) => {
+test('RC16 an external Trade window receives clicks until the overlay regains real focus', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  for (const onlyShowInPoe2 of [true, false]) {
+  // An older helper cannot put the panel behind the browser. Then the panel lets the clicks through instead.
+  for (const [onlyShowInPoe2, olderHelper] of [[true, false], [false, false], [true, true], [false, true]]) {
     const app = await startMainApp(t, { config: { onlyShowInPoe2, tradeBrowser: 'system' } });
     const win = look(app.windows[0]);
+    if (olderHelper) app.helper.replies.LOWER_OVERLAY_BEHIND_FG = { ok: false, value: 'unknown' };
     await bringToFront(app, GAME);
     app.send('overlay:set-interactive', true);
     assert.equal(win.ignoresMouse, false);
@@ -326,7 +328,11 @@ test('RC16 the overlay can be clicked after a Trade page was opened in the brows
     await bringToFront(app, BROWSER);
     t.mock.timers.tick(4000);
     await bringToFront(app, BROWSER);
-    assert.deepEqual([win.ignoresMouse, win.onTop, app.sentTo('overlay:force-close-modal').length], [false, false, 0], 'The backgrounded panel stays open and is no longer click-through');
+    await app.sleep(20);
+    assert.equal(app.helper.sent('LOWER_OVERLAY_BEHIND_FG').at(-1).arg, `${0x1234} ${process.pid}`);
+    assert.deepEqual([win.ignoresMouse, win.onTop, app.sentTo('overlay:force-close-modal').length], [olderHelper, false, 0], 'The backgrounded panel stays open without taking browser clicks');
+    win.isFocused = () => true;
+    win.emit('focus');
     await bringToFront(app, COMPANION);
     assert.deepEqual([win.ignoresMouse, win.onTop], [false, true], `RC15 let every click through until the next hotkey (only in game: ${onlyShowInPoe2})`);
   }

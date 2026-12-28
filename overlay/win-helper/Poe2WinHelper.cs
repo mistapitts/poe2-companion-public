@@ -251,6 +251,25 @@ namespace Poe2WinHelper
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
 
+        public const long WS_EX_TRANSPARENT = 0x00000020L;
+        public const uint GW_HWNDNEXT = 2;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int count);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
@@ -1128,6 +1147,117 @@ namespace Poe2WinHelper
             }
         }
 
+        private static uint GetWindowProcessId(IntPtr hwnd)
+        {
+            uint pid;
+            return Native.GetWindowThreadProcessId(hwnd, out pid) == 0 ? 0 : pid;
+        }
+
+        // A window list can change while it is read, so every walk through it has an end.
+        private const int MaxWindowsInOrder = 10000;
+
+        // The game check of POE_WINDOW, for one given window.
+        private static bool IsVerifiedPoe2Window(IntPtr hwnd)
+        {
+            var pid = GetWindowProcessId(hwnd);
+            if (pid == 0 || !string.Equals(GetWindowTitle(hwnd), "Path of Exile 2", StringComparison.OrdinalIgnoreCase)) return false;
+            try
+            {
+                using (var owner = Process.GetProcessById((int)pid))
+                {
+                    return IsPoeClientName(owner.ProcessName) && owner.MainWindowHandle == hwnd;
+                }
+            }
+            catch { return false; }
+        }
+
+        // The desktop is a window too, but it is below everything else.
+        private static bool IsDesktopWindow(IntPtr hwnd)
+        {
+            var name = new StringBuilder(64);
+            Native.GetClassName(hwnd, name, name.Capacity);
+            return name.ToString() == "Progman" || name.ToString() == "WorkerW";
+        }
+
+        private static bool IsWindowBelow(IntPtr hwnd, IntPtr other)
+        {
+            for (int i = 0; other != IntPtr.Zero && i < MaxWindowsInOrder; i++)
+            {
+                other = Native.GetWindow(other, Native.GW_HWNDNEXT);
+                if (other == hwnd) return true;
+            }
+            return false;
+        }
+
+        // Read-only query ("x y overlayPid", in physical pixels): is the game the very first window under this point,
+        // once the overlay itself is left out? Its rectangle alone does not tell, because another window can cover it.
+        private static string DescribeWindowUnderPoint(string arg)
+        {
+            var fields = (arg ?? "").Split(' ');
+            int x, y;
+            uint overlayPid;
+            if (fields.Length != 3 || !int.TryParse(fields[0], out x) || !int.TryParse(fields[1], out y) ||
+                !uint.TryParse(fields[2], out overlayPid) || overlayPid == 0) return "{\"ok\":false,\"error\":\"bad-arguments\"}";
+            IntPtr before;
+            try { before = Native.SetThreadDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2); }
+            catch (EntryPointNotFoundException) { return "{\"ok\":false,\"error\":\"unsupported\"}"; }
+            if (before == IntPtr.Zero) return "{\"ok\":false,\"error\":\"unsupported\"}";
+            try
+            {
+                var hwnd = Native.GetTopWindow(IntPtr.Zero);
+                for (int i = 0; hwnd != IntPtr.Zero && i < MaxWindowsInOrder; i++, hwnd = Native.GetWindow(hwnd, Native.GW_HWNDNEXT))
+                {
+                    Native.RECT rect;
+                    if (!IsWindowOnScreen(hwnd) || GetWindowProcessId(hwnd) == overlayPid ||
+                        (Native.GetWindowLongPtrSafe(hwnd, Native.GWL_EXSTYLE) & Native.WS_EX_TRANSPARENT) != 0 ||
+                        !Native.GetWindowRect(hwnd, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top ||
+                        x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) continue;
+                    return IsVerifiedPoe2Window(hwnd) && !IsOutOfReach((int)GetWindowProcessId(hwnd)) ? "{\"ok\":true,\"underPoint\":\"poe2\"}" : "{\"ok\":true,\"underPoint\":\"other\"}";
+                }
+                return "{\"ok\":true,\"underPoint\":\"other\"}";
+            }
+            finally
+            {
+                Native.SetThreadDpiAwarenessContext(before);
+            }
+        }
+
+        // "overlayHwnd overlayPid": moves only a window of the overlay itself, to right behind the app in front. That app then
+        // gets its clicks, and the overlay stays visible and clickable beside it. It never goes behind the game or the desktop,
+        // where it would be gone.
+        private static string LowerOverlayBehindForeground(string arg)
+        {
+            var fields = (arg ?? "").Split(' ');
+            ulong handle = 0;
+            uint overlayPid = 0;
+            bool isHex = fields[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+            if (fields.Length != 2 || !uint.TryParse(fields[1], out overlayPid) ||
+                !ulong.TryParse(isHex ? fields[0].Substring(2) : fields[0],
+                    isHex ? System.Globalization.NumberStyles.AllowHexSpecifier : System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out handle)) return "{\"ok\":false,\"error\":\"bad-arguments\"}";
+            var overlay = new IntPtr(unchecked((long)handle));
+            if (overlay == IntPtr.Zero || overlayPid == 0 || GetWindowProcessId(overlay) != overlayPid) return "{\"ok\":false,\"error\":\"not-owned\"}";
+
+            var before = IntPtr.Zero;
+            try { before = Native.SetThreadDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2); }
+            catch (EntryPointNotFoundException) { }
+            try
+            {
+                const uint orderOnly = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
+                if (!Native.SetWindowPos(overlay, Native.HWND_NOTOPMOST, 0, 0, 0, 0, orderOnly)) return "{\"ok\":false,\"error\":\"refused\"}";
+                var fg = Native.GetForegroundWindow();
+                bool behind = fg != IntPtr.Zero && fg != overlay && GetWindowProcessId(fg) != overlayPid &&
+                    !IsVerifiedPoe2Window(fg) && !IsDesktopWindow(fg) &&
+                    // Once it is behind, moving it again would lift it over the other apps behind the one in front.
+                    (IsWindowBelow(overlay, fg) || Native.SetWindowPos(overlay, fg, 0, 0, 0, 0, orderOnly));
+                return "{\"ok\":true,\"lowered\":true,\"behindFg\":" + (behind ? "true" : "false") + "}";
+            }
+            finally
+            {
+                if (before != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(before);
+            }
+        }
+
         // Path of Building for PoE 1 has nearly the same name and must not be taken for the PoE 2 one.
         private static bool IsPobForPoe2(string processName, string title)
         {
@@ -1760,7 +1890,8 @@ namespace Poe2WinHelper
         // Commands that press keys or change windows. They are never started once the app is quitting.
         private static readonly HashSet<string> ActionCommands = new HashSet<string>(StringComparer.Ordinal)
         {
-            "WATCH_POE2_KEY", "FOCUS_POE", "FOCUS_POB", "CLOSE_BROWSER_HWND", "CLOSE_POB_PID", "COPY_ITEM", "COPY", "PAUSE", "CHAT"
+            "WATCH_POE2_KEY", "FOCUS_POE", "FOCUS_POB", "CLOSE_BROWSER_HWND", "CLOSE_POB_PID", "COPY_ITEM", "COPY", "PAUSE", "CHAT",
+            "LOWER_OVERLAY_BEHIND_FG"
         };
 
         private sealed class QueuedCommand
@@ -1780,6 +1911,7 @@ namespace Poe2WinHelper
         // The app stops waiting for an answer after a fixed time. Each budget below ends before that, so
         // a command that waited too long in the queue is dropped instead of acting on its own later.
         private const int FocusBudgetMs = 600;
+        private const int WindowOrderBudgetMs = 600;
         private const int CloseBrowserBudgetMs = 800;
         private const int ClosePobQueueBudgetMs = 700;
         private const int CopyBudgetMs = 900;
@@ -2814,6 +2946,14 @@ namespace Poe2WinHelper
 
                         case "POE_WINDOW":
                             val = DescribePoe2Window();
+                            break;
+
+                        case "POE_UNDER_POINT":
+                            val = DescribeWindowUnderPoint(arg);
+                            break;
+
+                        case "LOWER_OVERLAY_BEHIND_FG":
+                            val = IsCurrentCommandStale(WindowOrderBudgetMs) ? "{\"ok\":false,\"error\":\"stale\"}" : LowerOverlayBehindForeground(arg);
                             break;
 
                         case "POE_MONITOR":

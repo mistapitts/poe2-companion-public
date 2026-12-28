@@ -5602,7 +5602,7 @@
           renderCoachChips();
           unansweredQuestion = userEntry;
           // Keep this draft out of saves, history searches and memory rollover.
-          renderCoachThread();
+          renderCoachThread({ force: true });
         }
 
         setStatus(forceSmarter
