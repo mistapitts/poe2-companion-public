@@ -2678,9 +2678,12 @@ function isChatFeedNearBottom(el) {
   if (!el || !el.scrollHeight || !el.clientHeight) return true;
   if (el.scrollHeight - el.scrollTop - el.clientHeight > 60) return false;
   const bottom = el.getBoundingClientRect?.().bottom;
-  return !Number.isFinite(bottom) || chatScrollParents(el).every(parent =>
-    !parent.clientHeight || parent.scrollHeight <= parent.clientHeight
-    || bottom - parent.getBoundingClientRect().top - parent.clientHeight <= 60);
+  return !Number.isFinite(bottom) || chatScrollParents(el).every(parent => {
+    if (!parent.clientHeight || parent.scrollHeight <= parent.clientHeight) return true;
+    const parentTop = parent.getBoundingClientRect().top + (parent.clientTop || 0);
+    const relBottom = bottom - parentTop;
+    return relBottom >= 0 && relBottom - parent.clientHeight <= 60;
+  });
 }
 
 const pendingChatScroll = new WeakMap();
@@ -2705,8 +2708,15 @@ function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedN
       if (parent.scrollHeight <= parent.clientHeight || !parent.clientHeight) continue;
       const bottom = el.getBoundingClientRect().bottom;
       const viewport = parent.getBoundingClientRect();
-      const overflow = bottom - (viewport.top + (parent.clientTop || 0) + parent.clientHeight);
-      if (overflow > 0) parent.scrollTop += Math.ceil(overflow) + 1;
+      const viewTop = viewport.top + (parent.clientTop || 0);
+      const viewBottom = viewTop + parent.clientHeight;
+      const overflow = bottom - viewBottom;
+      if (overflow > 0) {
+        parent.scrollTop += Math.ceil(overflow) + 1;
+      } else if (bottom < viewTop + Math.min(80, parent.clientHeight)) {
+        const desiredBottom = viewTop + Math.min(parent.clientHeight - 8, Math.max(120, el.clientHeight));
+        parent.scrollTop = Math.max(0, parent.scrollTop - Math.ceil(desiredBottom - bottom));
+      }
     }
   };
   snap();
@@ -4866,7 +4876,13 @@ function syncEffortLimit(select, model) {
   const isSol = /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '').trim());
   maximum.disabled = isSol;
   maximum.hidden = isSol;
-  if (isSol && select.value === 'max') select.value = 'xhigh';
+  if (isSol && select.value === 'max') {
+    select.value = 'xhigh';
+    if (typeof isEdited === 'function' && typeof markEdited === 'function' &&
+        (isEdited('ai-model-select') || isEdited('ai-provider-select') || isEdited(select.id))) {
+      markEdited(select);
+    }
+  }
 }
 
 function syncAiEffortLimits() {
@@ -6053,6 +6069,7 @@ function attachPriceItemPreview(row, listing, url, actions = row) {
 
 
 const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open on Trade \u2197 to view listings in your browser.';
+const TRADE_MANUAL_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open Trade Listing \u2197 to view listings in your browser.';
 
 function updatePriceBrowserModeControls() {
   const search = $('price-search-btn');
@@ -6851,7 +6868,7 @@ async function runTradeSearch() {
     state.lastTradeUrl = safeOfficialPriceTradeUrl(res.tradeUrl);
     $('price-open-web-btn').classList.toggle('hidden', !state.lastTradeUrl);
     if (res.browserOnly === true) {
-      $('price-search-status').textContent = state.lastTradeUrl ? TRADE_BROWSER_ONLY_NOTE : '“Use the trade website only on this PC” is on, but a safe link was not returned.';
+      $('price-search-status').textContent = state.lastTradeUrl ? TRADE_MANUAL_BROWSER_ONLY_NOTE : '“Use the trade website only on this PC” is on, but a safe link was not returned.';
       return;
     }
     if ($('price-trade-browser-hint') && api.getTradeBrowsers) {
@@ -7274,10 +7291,11 @@ function showLabMode(prefix) {
 function fillSlimMode(prefix) {
   const c = state.clientConfig || {};
   const labMode = $(`${prefix}-pob-lab-mode`);
-  if (!isEdited(labMode.id)) labMode.dataset.own = (c.slimMode ? c.ownPobLabAutoMode : c.pobLabAutoMode) || 'town';
+  const notEdited = (id) => typeof isEdited !== 'function' || !isEdited(id);
+  if (notEdited(labMode.id)) labMode.dataset.own = (c.slimMode ? c.ownPobLabAutoMode : c.pobLabAutoMode) || 'town';
   if (prefix === 'set') {
     const autoPause = $('set-auto-pause');
-    if (autoPause && !isEdited('set-auto-pause')) autoPause.dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
+    if (autoPause && notEdited('set-auto-pause')) autoPause.dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
   }
   fillField(`${prefix}-slim-mode`, Boolean(c.slimMode));
   showLabMode(prefix);
@@ -7330,10 +7348,10 @@ function fillSettingsForm() {
   fillTradeBrowsers(c.tradeBrowser);
   fillField('set-auto-check-updates-and-guides', c.autoCheckUpdatesAndGuides !== false);
   fillField('set-auto-pause', c.autoPauseOnOpen !== false);
-  if ($('set-auto-pause') && !isEdited('set-auto-pause')) $('set-auto-pause').dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
+  if ($('set-auto-pause') && (typeof isEdited !== 'function' || !isEdited('set-auto-pause'))) $('set-auto-pause').dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
   fillField('set-skip-pause-town', c.skipPauseInTown !== false);
   fillField('set-pause-key', c.pauseKey === 'p' ? 'p' : 'esc');
-  showLabMode('set');
+  if (typeof showLabMode === 'function') showLabMode('set');
   fillHotkeyFields();
   fillField('set-zone-enabled', c.zoneGuideOptions?.enabled !== false);
   fillField('set-zone-automin', Boolean(c.zoneGuideOptions?.autoMinimizeInTown));

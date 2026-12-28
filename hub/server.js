@@ -2418,7 +2418,7 @@ function createLocalHubServer({
             item.tradeUrl = buildZeroApiTradeUrl(league, prebuiltQuery);
             item.tradeSearchStatus = 'link_only';
             if (baseNote) item.baseTypeWarning = baseNote;
-            item.tradeSearchNote = 'Browser-only Trade is enabled. Open Trade to see listings.'
+            item.tradeSearchNote = '“Use the trade website only on this PC” is on. Click Open Trade Listing ↗ to view listings.'
               + (preUnresolved.length ? ' The link does not filter by ' + preUnresolved.join('; ') + '.' : '')
               + (baseNote ? ` ${baseNote}` : '');
             continue;

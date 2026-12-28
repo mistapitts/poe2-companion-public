@@ -644,4 +644,45 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   snipPending.sandbox.winInput.isSnipToolActive = async () => true;
   assert.equal((await snipPending.run()).ok, false);
   assert.deepEqual(snipPending.events, ['snip keep-top']);
+
+  // 7. Elevated PoE2 hit-test returning while snipping is active keeps topmost instead of closing
+  const elevSnip = mockBackdrop({ under: 'elevated' });
+  elevSnip.sandbox.winInput.isSnipToolActive = async () => true;
+  assert.equal((await elevSnip.run()).ok, false);
+  assert.equal(elevSnip.sandbox.modalOrEditInteractive, true);
+  assert.deepEqual(elevSnip.events, ['snip keep-top']);
+
+  // 8. External Trade launch without focus transfer recovers after 2.5s grace
+  let tradeNow = 50000;
+  const { box: tradeBox } = openPanel({
+    focused: true,
+    externalTradeHandoff: true,
+    externalTradeSawOtherApp: false,
+    externalAppBackgrounded: true,
+    externalLaunchAt: tradeNow,
+    overlayLowered: true,
+    Date: { now: () => tradeNow },
+  });
+  tradeNow += 1500;
+  tradeBox.restoreFocusedModal(false);
+  assert.equal(tradeBox.externalTradeHandoff, true, 'still inside 2.5s Trade launch grace');
+  tradeNow += 1100;
+  tradeBox.restoreFocusedModal(false);
+  assert.equal(tradeBox.externalTradeHandoff, false);
+  assert.equal(tradeBox.externalAppBackgrounded, false);
+  assert.equal(tradeBox.overlayLowered, false);
+
+  // 9. Finishing an external snip onto Windows desktop (Program Manager) clears click-through
+  const { box: snipExitBox, calls: snipExitCalls } = openPanel({
+    focused: false,
+    functions: ['showOverlayWhereItBelongs'],
+  });
+  snipExitBox.showOverlayWhereItBelongs('Screen Snipping', {}, { inPoe2: false, inOverlay: false, inTradeWin: false, snipperActive: true, otherAppForeground: false });
+  assert.equal(snipExitBox.externalSnipActive, true);
+  assert.equal(snipExitBox.overlayInputYielded, true);
+  snipExitCalls.length = 0;
+  snipExitBox.showOverlayWhereItBelongs('Program Manager', {}, { inPoe2: false, inOverlay: false, inTradeWin: false, snipperActive: false, otherAppForeground: false });
+  assert.equal(snipExitBox.externalSnipActive, false);
+  assert.equal(snipExitBox.overlayInputYielded, false);
+  assert.deepEqual(snipExitCalls, ['topmost', 'clickable']);
 });

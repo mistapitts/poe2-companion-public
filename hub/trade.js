@@ -809,7 +809,7 @@ class Poe2TradeClient {
 
   _checkBrowserOnly() {
     if (!this.tradeBrowserOnlyMode && !this.isBrowserOnly()) return;
-    const error = new Error('Browser-only Trade is enabled. Open PoE 2 Trade in your browser.');
+    const error = new Error('“Use the trade website only on this PC” is on. Open PoE 2 Trade in your browser.');
     error.status = 409;
     error.code = 'TRADE_BROWSER_ONLY';
     throw error;
@@ -1906,7 +1906,7 @@ class Poe2TradeClient {
         available: false,
         browserOnly: true,
         band: { fastSellEx: null, fairMarketEx: null, patientAskEx: null, displayFast: 'Unavailable', displayFair: 'Unavailable', displayPatient: 'Unavailable', currencyUnit: 'unknown', fastSellDiv: null, fairMarketDiv: null, patientAskDiv: null },
-        confidence: { level: 'red', label: 'No price', reason: 'Browser-only Trade mode is enabled — open Trade directly.', sampleSize: 0, effectiveSampleSize: 0 },
+        confidence: { level: 'red', label: 'No price', reason: '“Use the trade website only on this PC” is on — click Open on Trade ↗ to view listings.', sampleSize: 0, effectiveSampleSize: 0 },
         comparables: [],
         searchedCriteria: plan.searchedCriteria || [],
         queryMeta: { probesUsed: 0, totalFound: 0, tradeUrl, fromCache: false },

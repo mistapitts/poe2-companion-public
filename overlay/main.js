@@ -915,11 +915,12 @@ function restorePassiveHudAfterSnip() {
 }
 function restoreFocusedModal(focusEvent = false) {
   if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
-  // If an external link launch never moved Windows focus away from our focused panel,
+  // If an external link or Trade launch never moved Windows focus away from our focused panel,
   // clear the stale backgrounded state once the launch grace window expires.
+  const launchTimeoutMs = externalTradeHandoff ? 2500 : 1200;
   const staleExternalLaunch = !focusEvent && mainWindow.isFocused() && externalAppBackgrounded &&
-    !externalTradeHandoff && !externalSnipActive &&
-    typeof externalLaunchAt === 'number' && externalLaunchAt > 0 && Date.now() - externalLaunchAt >= 1200;
+    (!externalTradeHandoff || !externalTradeSawOtherApp) && !externalSnipActive &&
+    typeof externalLaunchAt === 'number' && externalLaunchAt > 0 && Date.now() - externalLaunchAt >= launchTimeoutMs;
   // A poll can still find the old foreground while a shell launch is
   // pending. Re-enable input on a genuine return, not on that stale sample;
   // however, if the overlay is actively focused and no longer backgrounded, clear stale click-through.
@@ -997,6 +998,18 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     const underPoe2 = await winInput.isPoe2DirectlyUnderPoint(point, process.pid);
     if (!currentSession()) return { ok: false };
     if (underPoe2 === 'elevated') {
+      const title = typeof winInput?.getActiveWindowTitle === 'function'
+        ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
+        : '';
+      if (!currentSession()) return { ok: false };
+      const snipper = typeof isExternalSnipToolFocused === 'function'
+        ? await isExternalSnipToolFocused(title, { allowProcessProbe: true })
+        : false;
+      if (!currentSession()) return { ok: false };
+      if (snipper) {
+        keepModalForOtherApp(true);
+        return { ok: false };
+      }
       // Non-elevated helper cannot SetForegroundWindow on an elevated game, so close cleanly like Esc/X.
       returnFocusToPoe2OnClose = false;
       sendToRenderer('overlay:force-close-modal', { mainHandled: true, backdrop: true });
@@ -2016,6 +2029,16 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
     return;
   }
   restorePassiveHudAfterSnip();
+  if (modalOrEditInteractive && externalSnipActive) {
+    externalSnipActive = false;
+    if (!inPoe2 && !otherAppForeground) {
+      externalAppBackgrounded = false;
+      overlayInputYielded = false;
+      overlayLowered = false;
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.setIgnoreMouseEvents(false);
+    }
+  }
   if (cfg.onlyShowInPoe2 === false && !modalOrEditInteractive) {
     if (!mainWindow.isVisible()) {
       mainWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -3341,6 +3364,7 @@ function registerAcceptedRuntimeIpc() {
     if (generation === focusCheckGen && modalOrEditInteractive && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
       externalTradeSawOtherApp = false;
+      externalLaunchAt = Date.now();
       suppressBlurCloseUntil = Date.now() + 2500;
       keepModalForOtherApp();
     }
