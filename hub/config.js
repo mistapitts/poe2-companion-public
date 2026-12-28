@@ -147,7 +147,13 @@ function migratePublicSolEfforts(cfg) {
   const aiFeatureOverrides = { ...cfg.aiFeatureOverrides };
   for (const [key, value] of Object.entries(aiFeatureOverrides)) {
     if (!value || typeof value !== 'object') continue;
-    const effort = normalizePublicModelEffort(value.model || model, value.effort);
+    const rawOverrideModel = String(value.model || '').trim();
+    const explicitProviderBound = Boolean(value.provider && value.provider === provider && value.inferredProvider !== true);
+    const overrideProviderMatches = !value.provider || value.provider === provider;
+    const effectiveModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider, { explicitProviderBound })
+      ? rawOverrideModel
+      : model;
+    const effort = normalizePublicModelEffort(effectiveModel, value.effort);
     if (effort !== value.effort) aiFeatureOverrides[key] = { ...value, effort };
   }
   return { ...cfg, aiDefaultEffort, aiFeatureOverrides };

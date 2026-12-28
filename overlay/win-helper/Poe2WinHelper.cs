@@ -1224,8 +1224,8 @@ namespace Poe2WinHelper
                 if (hwnd != IntPtr.Zero && IsVerifiedPoe2Window(hwnd))
                 {
                     return IsOutOfReach((int)GetWindowProcessId(hwnd))
-                        ? "{\"ok\":true,\"underPoint\":\"poe2-elevated\"}"
-                        : "{\"ok\":true,\"underPoint\":\"poe2\"}";
+                        ? "{\"ok\":true,\"underPoint\":\"poe2-elevated\",\"hwnd\":" + hwnd.ToInt64() + "}"
+                        : "{\"ok\":true,\"underPoint\":\"poe2\",\"hwnd\":" + hwnd.ToInt64() + "}";
                 }
                 return "{\"ok\":true,\"underPoint\":\"other\"}";
             }
@@ -2816,7 +2816,7 @@ namespace Poe2WinHelper
                 (keyName, id) => { if (!_inputClosed) writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id); }
             );
 
-            new ForegroundChangeWatcher(() => { if (!_inputClosed) writeStdout("EVENT|FOREGROUND|"); }).Start();
+            new ForegroundChangeWatcher(() => { if (!_inputClosed) writeStdout("EVENT|FOREGROUND|" + ForegroundOwner()); }).Start();
 
             var stdinQueue = new ConcurrentQueue<QueuedCommand>();
             var stdinSignal = new AutoResetEvent(false);
@@ -3006,16 +3006,37 @@ namespace Poe2WinHelper
                             uint owner;
                             val = "stale";
                             long popup = 0;
-                            if ((ticket.Length != 3 && ticket.Length != 4)
-                                || (ticket.Length == 4 && (!long.TryParse(ticket[3], out popup) || popup <= 0))
+                            long targetHwndVal = 0;
+                            if ((ticket.Length != 3 && ticket.Length != 4 && ticket.Length != 5)
+                                || (ticket.Length >= 4 && (!long.TryParse(ticket[3], out popup) || (ticket.Length == 4 && popup <= 0) || popup < 0))
+                                || (ticket.Length == 5 && (!long.TryParse(ticket[4], out targetHwndVal) || targetHwndVal <= 0))
                                 || !long.TryParse(ticket[1], out session) || !uint.TryParse(ticket[2], out owner)
                                 || IsCurrentCommandStale(FocusBudgetMs)) break;
-                            using (var p = FindPoe2Process())
+                            IntPtr target = IntPtr.Zero;
+                            uint targetPid = 0;
+                            Process foundPoe = null;
+                            try
                             {
-                                if (p == null) { val = "not-found"; break; }
-                                var target = p.MainWindowHandle;
+                                if (targetHwndVal > 0)
+                                {
+                                    var explicitTarget = new IntPtr(targetHwndVal);
+                                    if (!Native.IsWindow(explicitTarget) || !IsVerifiedPoe2Window(explicitTarget))
+                                    {
+                                        val = "not-found";
+                                        break;
+                                    }
+                                    target = explicitTarget;
+                                    targetPid = GetWindowProcessId(explicitTarget);
+                                }
+                                else
+                                {
+                                    foundPoe = FindPoe2Process();
+                                    if (foundPoe == null) { val = "not-found"; break; }
+                                    target = foundPoe.MainWindowHandle;
+                                    targetPid = (uint)foundPoe.Id;
+                                }
                                 if (target == IntPtr.Zero || Native.IsIconic(target) || !CanReturnFocus(session, owner, popup)) break;
-                                Native.AllowSetForegroundWindow((uint)p.Id);
+                                Native.AllowSetForegroundWindow(targetPid);
                                 if (CanReturnFocus(session, owner, popup)) Native.SetForegroundWindow(target);
                                 if (Native.GetForegroundWindow() != target && CanReturnFocus(session, owner, popup))
                                 {
@@ -3029,7 +3050,11 @@ namespace Poe2WinHelper
                                     }
                                     finally { if (attached) Native.AttachThreadInput(current, tid, false); }
                                 }
-                                val = Native.GetForegroundWindow() == p.MainWindowHandle ? "focused" : "denied";
+                                val = Native.GetForegroundWindow() == target ? "focused" : "denied";
+                            }
+                            finally
+                            {
+                                if (foundPoe != null) foundPoe.Dispose();
                             }
                             break;
                         }

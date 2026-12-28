@@ -894,4 +894,51 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   };
   assert.equal((await elevSwitchOwner.run()).ok, false);
   assert.equal(elevSwitchOwner.sandbox.modalOrEditInteractive, true, 'owner mismatch / foreground transition must override earlier game title');
+
+  // 26. Single delayed Program Manager foreground notification during 60ms wait STILL allows shell retry
+  const delayedShell = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
+  delayedShell.sandbox.foregroundTransitionGen = 10;
+  delayedShell.sandbox.externalAppSeenGen = 0;
+  delayedShell.sandbox.setTimeout = (fn, ms) => {
+    delayedShell.waits.push(ms);
+    delayedShell.sandbox.foregroundTransitionGen += 1; // single delayed shell notification, zero external apps
+    setImmediate(fn);
+  };
+  assert.equal((await delayedShell.run()).ok, true);
+  assert.deepEqual(delayedShell.focusRequests, [handoff, handoff], 'single delayed shell notification must not block 1-click PoE 2 retry');
+
+  // 27. Chrome -> Program Manager transitions DURING the first FOREGROUND_OWNER lookup abort second FOCUS_POE
+  const firstLookupRace = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
+  firstLookupRace.sandbox.foregroundTransitionGen = 20;
+  firstLookupRace.sandbox.externalAppSeenGen = 0;
+  let firstOwnerCalls = 0;
+  firstLookupRace.sandbox.winInput.getForegroundOwner = async () => {
+    firstOwnerCalls += 1;
+    if (firstOwnerCalls === 1) firstLookupRace.sandbox.foregroundTransitionGen += 2; // Chrome + Program Manager
+    return 'shell';
+  };
+  assert.equal((await firstLookupRace.run()).ok, true);
+  assert.deepEqual(firstLookupRace.focusRequests, [handoff], 'transitions during first FOREGROUND_OWNER lookup must block second FOCUS_POE');
+
+  // 28. Stale PoE 2 identity during external Chrome/Snipping transition re-checks and keeps panel open
+  const staleId = mockBackdrop({ under: true, identities: ['100:200', null], front: 'Google Chrome' });
+  staleId.sandbox.foregroundTransitionGen = 30;
+  staleId.sandbox.externalAppSeenGen = 0;
+  let idCalls = 0;
+  const origIdentity = staleId.sandbox.winInput.getForegroundPoe2Identity;
+  staleId.sandbox.winInput.getForegroundPoe2Identity = async () => {
+    idCalls += 1;
+    const val = await origIdentity();
+    if (idCalls === 1) staleId.sandbox.foregroundTransitionGen += 1; // Chrome took foreground mid-IPC
+    return val;
+  };
+  assert.equal((await staleId.run()).ok, false);
+  assert.equal(staleId.sandbox.modalOrEditInteractive, true, 'stale game identity must not close panel after external app took focus');
+
+  // 29. lowerOverlayForOtherApp when desktop (shell) returns behindFg:false NEVER traps panel click-through
+  const deskPanel = openPanel({ focused: false, lower: async () => false });
+  deskPanel.box.winInput.getForegroundOwner = async () => 'shell';
+  await deskPanel.box.lowerOverlayForOtherApp(deskPanel.box.mainWindow);
+  assert.equal(deskPanel.box.overlayInputYielded, false, 'panel over desktop shell must remain clickable');
+  assert.ok(!deskPanel.calls.includes('click-through'));
 });

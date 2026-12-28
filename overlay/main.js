@@ -832,6 +832,17 @@ async function lowerOverlayForOtherApp(win, point = null, { keepLoweredIfFocused
       }
       return;
     }
+    // Never leave the panel stuck click-through over the Windows desktop (shell),
+    // where native LOWER_OVERLAY_BEHIND_FG intentionally returns behindFg:false.
+    const fgOwner = typeof winInput?.getForegroundOwner === 'function'
+      ? await winInput.getForegroundOwner().catch(() => '')
+      : '';
+    if (mainWindow !== win || win.isDestroyed() || reqGen !== lowerOverlayGen || externalSnipActive || !modalOrEditInteractive) return;
+    if (fgOwner === 'shell') {
+      overlayInputYielded = false;
+      win.setIgnoreMouseEvents(false);
+      return;
+    }
     yieldOverlayInput(win);
   } else if (overlayInputYielded && !externalSnipActive) {
     overlayInputYielded = false;
@@ -1073,25 +1084,39 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       // never call focusPoe2 (or retry from Windows shell) if the player already switched to another app.
       const startedFocusHandoff = win.isFocused() && overlayBlurGen === startBlur &&
         (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
+      const verifyGameInFront = async () => {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (!currentSession()) return false;
+          const fgBefore = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
+          const extBefore = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
+          const id = await winInput.getForegroundPoe2Identity();
+          if (!currentSession() || !id) return false;
+          const fgNow = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
+          const extNow = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
+          if (extNow !== extBefore) return false;
+          if (fgNow === fgBefore) return true;
+        }
+        return false;
+      };
       if (startedFocusHandoff) await winInput.focusPoe2(session);
+      const postFocusFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
       const handoffRejected = startedFocusHandoff &&
         (winInput?._lastFocusResult === 'stale' || winInput?._lastFocusResult === 'not-found');
-      let inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
+      let inGame = await verifyGameInFront();
       if (!inGame && startedFocusHandoff && !handoffRejected && currentSession()) {
         const frontBeforeWait = typeof winInput?.getForegroundOwner === 'function'
           ? await winInput.getForegroundOwner()
           : '';
         const otherAppInFront = Boolean(frontBeforeWait) &&
           frontBeforeWait !== 'shell' && frontBeforeWait !== 'game' && frontBeforeWait !== String(process.pid);
-        const waitStartFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
         const frontAfterWait = !otherAppInFront ? await winInput.getForegroundOwner() : '';
-        const fgChangedDuringWait = typeof foregroundTransitionGen === 'number' && foregroundTransitionGen !== waitStartFgGen;
+        const fgDelta = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen - postFocusFgGen : 0;
         const extAppSeen = typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
-        const shellInFront = !otherAppInFront && !fgChangedDuringWait && !extAppSeen && frontAfterWait === 'shell';
+        const shellInFront = !otherAppInFront && !extAppSeen && fgDelta < 2 && frontAfterWait === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
-        inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
+        inGame = await verifyGameInFront();
       }
       if (inGame && currentSession()) {
         lastPoe2Focused = true;
@@ -1715,8 +1740,11 @@ winInput.onForegroundWatchLost(() => {
   activeFocusScopedAutoF2 = false;
 });
 // The keys belong to the other program from the moment on in which it comes to the front.
-winInput.onForegroundChanged(() => {
+winInput.onForegroundChanged((owner = '') => {
   foregroundTransitionGen += 1;
+  if (owner && owner !== 'shell' && owner !== 'game' && owner !== String(process.pid)) {
+    externalAppSeenGen += 1;
+  }
   if (focusPollTimer) syncPoe2FocusAndMacros().catch(() => {});
 });
 winInput.onClipboardLost(() => {
@@ -2074,9 +2102,13 @@ async function checkFrontWindow() {
       (!title || isTransientWindowsShellTitle(title))) {
     fgOwner = await winInput.getForegroundOwner().catch(() => 'unknown');
   }
+  const otherAppFg = isOtherExternalAppForeground(title, fgOwner);
+  if (backdropPending && !inPoe2 && !inOverlay && !inTradeWin && (snipperActive || otherAppFg)) {
+    externalAppSeenGen += 1;
+  }
   if (current()) showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin,
     verifiedGame: Boolean(identity && identity !== 'timeout'), observedGeneration: openedAt, snipperActive,
-    otherAppForeground: isOtherExternalAppForeground(title, fgOwner) });
+    otherAppForeground: otherAppFg });
   showUnseenToasts();
   reportHotkeyProblems();
 }
@@ -2138,6 +2170,9 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
         keepModalForOtherApp();
         return;
       }
+    } else if (!inPoe2 && !inOverlay && !inTradeWin && !otherAppForeground && !externalSnipActive && overlayInputYielded) {
+      overlayInputYielded = false;
+      mainWindow.setIgnoreMouseEvents(false);
     }
     if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;

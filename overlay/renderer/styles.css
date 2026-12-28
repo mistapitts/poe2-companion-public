@@ -1743,6 +1743,22 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   }
   .build-two-col { grid-template-columns: 1fr; }
 }
+@media (max-height: 680px) {
+  .tab-build-view {
+    overflow-y: auto !important;
+  }
+  .build-workspace {
+    flex: 1 0 auto;
+    min-height: 260px;
+    overflow: visible;
+  }
+  .build-rail, .build-stage {
+    min-height: 240px;
+  }
+  .build-stage .build-coach-pane {
+    min-height: 240px;
+  }
+}
 
 /* ==========================================
    TOP-RIGHT AI / BUILD COACH REPLY POPUP

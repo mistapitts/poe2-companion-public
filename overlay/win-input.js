@@ -201,7 +201,7 @@ class WindowsInputBridge {
           const [keyName = '', identity = ''] = rest;
           if (idStr === 'FOREGROUND' && !this._shuttingDown) {
             for (const fn of this._foregroundChangedListeners) {
-              try { fn(); } catch { /* ignore */ }
+              try { fn(keyName); } catch { /* ignore */ }
             }
           }
           if (idStr === 'POE2_KEY' && !this._shuttingDown && keyName && /^\d+:\d+$/.test(identity)) {
@@ -536,11 +536,19 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   /** Is the verified game the very first window under this point (in real screen pixels), apart from our own? */
   async isPoe2DirectlyUnderPoint(point, overlayPid) {
+    this._lastPointPoe2Hwnd = 0;
+    this._lastPointPoe2At = 0;
     const x = Math.round(point?.x);
     const y = Math.round(point?.y);
     if (![x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647) || !Number.isInteger(overlayPid) || overlayPid <= 0) return false;
     const answer = await this._askWindowOrder('POE_UNDER_POINT', x + ' ' + y + ' ' + overlayPid);
-    if (answer?.underPoint === 'poe2') return true;
+    if (answer?.underPoint === 'poe2') {
+      if (Number.isSafeInteger(answer.hwnd) && answer.hwnd > 0) {
+        this._lastPointPoe2Hwnd = answer.hwnd;
+        this._lastPointPoe2At = Date.now();
+      }
+      return true;
+    }
     if (answer?.underPoint === 'poe2-elevated') return 'elevated';
     return false;
   }
@@ -727,7 +735,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       this._lastFocusResult = 'stale';
       return false;
     }
-    const ticket = this.usingNativeHelper && !this.legacyFocus ? [focusDeadline(), generation, owner, ...(popup ? [popup] : [])].join('|') : focusDeadline();
+    const targetHwnd = !popup && this._lastPointPoe2Hwnd > 0 && Date.now() - (this._lastPointPoe2At || 0) < 2000
+      ? this._lastPointPoe2Hwnd
+      : 0;
+    const ticket = this.usingNativeHelper && !this.legacyFocus
+      ? [focusDeadline(), generation, owner, ...(popup ? [popup] : targetHwnd ? [0, targetHwnd] : [])].join('|')
+      : focusDeadline();
     let res = await this._send('FOCUS_POE', ticket, 800);
     // Older session-aware helpers reject the fourth field as stale. Only
     // retry when the PID uniquely identifies this same foreground Trade page.
