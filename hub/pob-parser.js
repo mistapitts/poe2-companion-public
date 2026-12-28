@@ -1592,6 +1592,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     const enabled = sa.enabled !== 'false';
     const activeIndex=Number(sa.mainActiveSkill || 1);
     const mainActiveSkill=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
+    const allowedSets=hasThirdWeaponSet({passiveNodes})?[1,2,3]:[1,2];
+    const setsFor=attributes=>allowedSets.filter(set=>attributes['set'+set]!=='false');
     const gems = [];
     for (const { attrs: ga } of xmlChildren(skillNode, 'Gem')) {
       // What an item grants without a gem (Thorns, explosions) has an empty name; PoB2 shows the label of the group.
@@ -1607,6 +1609,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         level: Number(ga.level || 1),
         quality: Number(ga.quality || 0),
         enabled: ga.enabled !== 'false',
+        ...([1,2,3].some(set=>['true','false'].includes(ga['set'+set])) ? {weaponSets:setsFor(ga)} : {}),
         isSupport: explicitSup !== null ? explicitSup : gems.length > 0,
       });
     }
@@ -1629,7 +1632,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         displayLabel,
         slot: sa.slot || '',
         enabled: enabled && primaryActive.enabled !== false,
-        weaponSets: (hasThirdWeaponSet({passiveNodes}) ? [1, 2, 3] : [1, 2]).filter((set) => sa[`set${set}`] !== 'false'),
+        weaponSets: setsFor(sa).filter(set=>!Array.isArray(primaryActive.weaponSets) || primaryActive.weaponSets.includes(set)),
         mainActiveSkill,
         mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive},mainActiveSkill),
         isMetaGroup,

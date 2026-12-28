@@ -2699,7 +2699,8 @@ function createLocalHubServer({
       const checkedText=verification.blockRecommendations ? written.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
         'Check the trade-offs before treating this as an upgrade') : written;
       const answer = [checkedText,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
-      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
+      const coachBugBundle=buildRedactedCoachBugBundle({build,verification,changes:parsed?.changes,actualExecutionMode:'solo'});
+      res.json({ ok: true, coachBugBundle, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
         tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
         ...(verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
@@ -3703,7 +3704,6 @@ function createLocalHubServer({
       const webSearchRequested=coachWebConsent(question, webSearch);
       const allowCoachWebSearch=webSearchRequested && Number(simRound || 0)===0 &&
         isSimFollowup!==true && !String(simFollowupToken||'').trim() && cfg.geminiSearchGrounding!==false;
-      const staleCharacterGoal=detectStaleCharacterGoal(characterMemory?.coreProfile,build);
       // This Hub listens locally but can dispatch to BYOK providers or an
       // agent. PC-only mechanic observations are renderer-local and never
       // accepted into a model prompt, diagnostics, or a turn report here.
@@ -3983,6 +3983,16 @@ function createLocalHubServer({
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
       const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build,activeCoachSet);
+      const liveLevels=new Set(gemLookups.filter(row=>row.tool==='get_character_stats')
+        .map(row=>row.data.calculatedFor?.level).filter(safeCoachLevel));
+      const measuredCoachCharacterLevel=liveLevels.size===1?[...liveLevels][0]:
+        safeCoachLevel(labAttributes.characterLevel)?labAttributes.characterLevel:undefined;
+      const staleCharacterGoal=detectStaleCharacterGoal(characterMemory?.coreProfile,
+        measuredCoachCharacterLevel===undefined?build:{...build,level:measuredCoachCharacterLevel});
+      const goalEvidence={
+        ...(measuredCoachCharacterLevel===undefined?{}:{measuredCoachCharacterLevel}),
+        ...(staleCharacterGoal?{staleCharacterGoal}:{}),
+      };
       const wholePlanProofs=verifiedCoachWholePlanProofs(simulationResults,verifiedRequests,verifiedSkips,build);
       // Keep the entire matched combat snapshot, but leave each set labelled so the model does not apply it to another set.
       const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
@@ -4040,7 +4050,7 @@ function createLocalHubServer({
           modelLabel: 'Local Agent Inbox',
           actualExecutionMode: 'local_agent_pending',
           nuanceDetected,
-          ...(staleCharacterGoal ? {staleCharacterGoal} : {}),
+          ...goalEvidence,
           answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math, Upgrade Shopper plan${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached! Waiting for your local agent's reply...`,
           clarifyingQuestions: [],
           simRequests: [],
@@ -4252,7 +4262,7 @@ Return STRICT JSON ONLY (no markdown fences):
         verificationWarnings: writtenAnswer ? verification.warnings.slice(0,24) : [],
         ...(writtenAnswer && verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         ...(coachBugBundle ? {coachBugBundle} : {}),
-        ...(staleCharacterGoal ? {staleCharacterGoal} : {}),
+        ...goalEvidence,
         councilStages: councilMeta?.stages || [],
         arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : soloArbiterSlotIndex,
         arbiterLabel: councilMeta?.arbiterLabel || soloArbiterLabel || null,
@@ -4269,6 +4279,7 @@ Return STRICT JSON ONLY (no markdown fences):
         recommendedMainSkills: normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
+        recommendationBlocked: proof.blocked===true || verification.blockRecommendations,
         recommendationSummary: writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
           : proof.blocked ? 'Check Build Coach before making these changes.'
           : typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()

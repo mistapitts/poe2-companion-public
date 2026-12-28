@@ -210,6 +210,9 @@
       const {actualExecutionMode,nuanceDetected,councilRan,councilUsed,actualModelLabel,modelLabel,coachQuestion}=previous;
       return {...next,answer:previous.answer,
         recommendationSummary:previous.recommendationSummary,
+        recommendationBlocked:previous.recommendationBlocked===true || next.recommendationBlocked===true,
+        measuredCoachCharacterLevel:next.measuredCoachCharacterLevel ?? previous.measuredCoachCharacterLevel,
+        staleCharacterGoal:next.measuredCoachCharacterLevel!==undefined ? next.staleCharacterGoal : next.staleCharacterGoal ?? previous.staleCharacterGoal,
         actualExecutionMode,nuanceDetected,councilRan,councilUsed,actualModelLabel,modelLabel,coachQuestion,
         ...coachVerificationEvidence(previous,next)};
     }
@@ -6426,7 +6429,12 @@
           : (res.answer || '');
 
         const pendingQid = res.pendingQuestionId ? String(res.pendingQuestionId).trim() : '';
-        pendingStaleGoal = res.staleCharacterGoal ? {...res.staleCharacterGoal,forChar:turnChar,forImportedAt:turnImportedAt} : null;
+        const measuredGoalLevel=res.measuredCoachCharacterLevel;
+        const goalLevel=Number.isSafeInteger(measuredGoalLevel) && measuredGoalLevel>=1 && measuredGoalLevel<=100
+          ? measuredGoalLevel : res.staleCharacterGoal?.level;
+        pendingStaleGoal=Number.isSafeInteger(goalLevel) ? {code:'STALE_CHARACTER_GOAL',
+          level:goalLevel,currentGoal:res.staleCharacterGoal?.currentGoal ?? turnGoalExpected.coreProfile?.targetContent,
+          forChar:turnChar,forImportedAt:turnImportedAt} : null;
         renderStaleCoachGoal();
         const {coachBugBundle,verificationWarnings,verificationPreview}=coachVerificationEvidence(res);
         const assistantEntry = {
@@ -6541,7 +6549,7 @@
         }
         renderCoachIntake();
 
-        if (res.recommendationSummary) {
+        if (res.recommendationSummary && res.recommendationBlocked!==true && !verificationWarnings.length) {
           await addRecommendationHistory({
             kind: res.escalated ? 'Coach (Deep)' : 'Coach',
             summary: res.recommendationSummary,

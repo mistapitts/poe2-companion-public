@@ -375,12 +375,42 @@ function finishCoachBuild(build) {
   return build;
 }
 
-function normalizeBuildEvidence(input) {
+// Desktop Lab sends names and effects separately from the XML's allocated IDs.
+// The Lab can fill in a confirmed node's wording, not invent an allocation or
+// replace the XML's per-set assignments. Do not use another import's Lab data.
+function mergeLabPassiveWording(build,lab) {
+  if (!plain(lab) || lab.ok===false || lab.baseline?.ok===false || lab.stale===true || lab.outdated===true ||
+      !Array.isArray(lab.allocatedPassives)) return;
+  const owner=nameKey(characterLabel(build).normalize('NFKC'));
+  const snapshots=[lab.importedAt,lab.baseline?.importedAt,lab.calculatedFor?.importedAt,lab.baseline?.calculatedFor?.importedAt];
+  if (!owner || [lab.characterName,lab.baseline?.characterName,lab.calculatedFor?.characterName,lab.baseline?.calculatedFor?.characterName]
+      .some(value=>value!=null && nameKey(characterLabel(value).normalize('NFKC'))!==owner) ||
+      snapshots.some(value=>value!=null && value!==build.importedAt) ||
+      build.importedAt && !snapshots.includes(build.importedAt)) return;
+  const allocated=new Set(build.passiveNodes.map(String));
+  const current=new Map(build.allocatedPassives.flatMap(row=>row.id ? [[String(row.id),row]] : []));
+  for (const row of lab.allocatedPassives.slice(0,1500)) {
+    if (!plain(row) || row.allocated===false) continue;
+    const raw=String(row.id ?? row.nodeId ?? '');
+    const id=/^\d{1,16}$/.test(raw)?raw.replace(/^0+(?=\d)/,''):'';
+    const previous=current.get(id);
+    const name=clean(row.name);
+    const stats=array(row.stats).slice(0,30).map(line=>clean(line,280)).filter(Boolean);
+    if (!allocated.has(id) || !name || !stats.length || previous && (nameKey(previous.name)!==nameKey(name) ||
+        array(previous.stats).some(line=>clean(line)))) continue;
+    const merged={...previous,id:Number(id),name,stats,allocated:true};
+    current.set(id,merged);
+    build.allocatedPassives.push(merged);
+  }
+}
+
+function normalizeBuildEvidence(input,lab) {
   if (!plain(input)) return input;
   const stats=plain(input.stats?.stats) ? input.stats.stats : input.stats;
   const next={...input,stats,passiveNodes:[],allocatedPassives:[],skills:[]};
   collectAllocated(next,input);
   if (plain(input.passives)) collectAllocated(next,input.passives);
+  mergeLabPassiveWording(next,lab);
   collectSkillGroups(next.skills,input);
   if (plain(input.skills)) collectSkillGroups(next.skills,input.skills);
   if (next.skills.length===0 && Array.isArray(input.skills)) next.skills=input.skills;
@@ -609,7 +639,7 @@ function possibleUnusedCapacity(build, question) {
 
 function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[], build}={}){
   const q=clean(question,800);
-  build=normalizeBuildEvidence(build);
+  build=normalizeBuildEvidence(build,pobLab);
   habitNotes = array(habitNotes).length ? habitNotes : array(build?.habitNotes);
   activeSources=distinct([...array(activeSources),...activeSourcesForBuild(build)]);
   const scans=(Array.isArray(synergyScan) ? synergyScan : [synergyScan]).filter(s=>s?.ok===true && s.stateRestored===true).slice(0,8);

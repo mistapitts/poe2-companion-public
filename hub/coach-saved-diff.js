@@ -271,7 +271,7 @@ function diffSkills(active,saved,normalizeLegacySets) {
     const knownIndices=a.main.index!==null && b.main.index!==null;
     const sameGroup=knownIndices && a.main.index===b.main.index;
     const distinctSubNames=a.main.subName && b.main.subName && norm(a.main.subName)!==norm(b.main.subName);
-    if (sameGroup && distinctSubNames) out.mainSkillChange=b.main.subName+' → '+a.main.subName;
+    if (distinctSubNames) out.mainSkillChange=b.main.subName+' → '+a.main.subName;
     else if (knownNames && norm(a.main.name)!==norm(b.main.name)) {
       out.mainSkillChange=b.main.name+' → '+a.main.name;
     } else if (sameGroup && !a.main.subName && !b.main.subName && a.main.subIndex!==null &&
