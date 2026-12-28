@@ -4,7 +4,7 @@ const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 16;
+const POB_PARSER_VERSION = 17;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1478,6 +1478,19 @@ function activeRuneItem(item, enabled, { weaponSetActive = true } = {}) {
   if (inactive.size) clean.inactiveRunes = [...inactive];
   return clean;
 }
+function inferFlaskType(item) {
+  const type=[item?.flaskType,item?.type].map(value=>typeof value==='string'?value.trim().toLowerCase():'')
+    .find(value=>['life','mana','utility'].includes(value));
+  if (type) return type;
+  const labels=[item?.baseType,item?.name].filter(value=>typeof value==='string');
+  for (const label of labels) {
+    if (/\blife flask\b/i.test(label)) return 'life';
+    if (/\bmana flask\b|\bLavianga['’]s Spirits\b/i.test(label)) return 'mana';
+    if (/\butility flask\b/i.test(label)) return 'utility';
+  }
+  return labels.some(label=>/\bflask\b/i.test(label)) ? 'utility' : '';
+}
+
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   const root = readPob2BuildRoot(xmlText);
   if (!root) return null;
@@ -1639,11 +1652,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       if (seenId) seenJewelSockets.add(seenId);
       jewels.push({ slot: nodeId ? `Tree Jewel ${nodeId}` : slot, ...(nodeId ? { nodeId } : {}), ...item });
     } else if (/flask/i.test(slot)) {
-      const explicit = [item.flaskType,item.type].find(type=>['life','mana','utility'].includes(type));
-      const label = String(item.baseType || '')+' '+String(item.name || '');
-      const flaskType = explicit || (/\blife flask\b/i.test(label) ? 'life' : /\bmana flask\b|\bLavianga['’]s Spirits\b/i.test(label)
-        ? 'mana' : 'utility');
-      flasks.push({ slot, ...item, flaskType, type:flaskType });
+      const flaskType = inferFlaskType(item);
+      const active = sla.active==='true' ? true : sla.active==='false' ? false : undefined;
+      flasks.push({slot,...item,...(flaskType?{flaskType,type:flaskType}:{}),
+        ...(active===undefined?{}:{active,flaskActive:active})});
     } else if (/charm/i.test(slot)) {
       charms.push({ slot, ...item });
     } else {
@@ -2694,9 +2706,31 @@ function buildTradeSearchUrl({
   return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}/${token}`;
 }
 
+/** Only current, bounded Lab attributes, never a what-if or an underlying profile. */
+function coachLabAttributes(build, lab) {
+  if (!build?.characterName || !lab || typeof lab!=='object' || Array.isArray(lab) ||
+      lab.ok===false || lab.baseline?.ok===false || lab.stale===true || lab.outdated===true) return {};
+  const name=value=>typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';
+  for (const owner of [lab.characterName,lab.baseline?.characterName]) {
+    if (owner!==undefined && owner!==null && (!name(owner) || name(owner)!==name(build.characterName))) return {};
+  }
+  for (const at of [lab.importedAt,lab.baseline?.importedAt]) {
+    if (at!==undefined && at!==null && (!build.importedAt || build.importedAt!==at)) return {};
+  }
+  const sources=[lab.baseline?.stats,lab.stats,lab.scenarios?.unbuffed,lab.unbuffed,lab.scenarios?.bossing,lab.bossing];
+  return Object.fromEntries(['str','dex','int'].flatMap((key,index)=>{
+    const long=['Strength','Dexterity','Intelligence'][index];
+    const value=sources.flatMap(row=>[row?.[key],row?.[long.toLowerCase()],row?.[long]])
+      .find(n=>typeof n==='number' && Number.isFinite(n) && n>=0 && n<=100000);
+    return value===undefined ? [] : [[key,value]];
+  }));
+}
+
 function buildEffectiveBuildStats(build, pobLab = null) {
   const xmlStats = build?.stats || {};
-  const labStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
+  const labStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed ||
+    pobLab?.stats || pobLab?.baseline?.stats || null;
+  const currentAttrs=coachLabAttributes(build,pobLab);
   const isCi = Boolean(isChaosInoculationBuild(build, pobLab) || xmlStats.isCi || build?.isCi);
   const hasNum = (val) => val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
   const labFields = new Set();
@@ -2731,9 +2765,9 @@ function buildEffectiveBuildStats(build, pobLab = null) {
     lightningMaxHit: pick('lightningMaxHit', labStats?.lightningMaxHit, xmlStats.lightningMaxHit),
     chaosMaxHit: pick('chaosMaxHit', labStats?.chaosMaxHit, xmlStats.chaosMaxHit),
     chaosImmune: labStats?.chaosImmune ?? xmlStats.chaosImmune,
-    str: pick('str', labStats?.str, xmlStats.str),
-    dex: pick('dex', labStats?.dex, xmlStats.dex),
-    int: pick('int', labStats?.int, xmlStats.int),
+    str: pick('str', currentAttrs.str, xmlStats.str),
+    dex: pick('dex', currentAttrs.dex, xmlStats.dex),
+    int: pick('int', currentAttrs.int, xmlStats.int),
     ...(isCi ? { life: 1, chaosRes: 100 } : {}),
   };
   return { stats, labStats, isCi, labFields, xmlFallbackFields };
@@ -4459,6 +4493,8 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 module.exports = {
   activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet, preferredWeaponSkillGroup,
   POB_PARSER_VERSION,
+  inferFlaskType,
+  coachLabAttributes,
   UNCOUNTED_PASSIVE_NODES,
   isPob2BuildXml,
   hashCharacterName,

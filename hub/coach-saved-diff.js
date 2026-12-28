@@ -1,5 +1,5 @@
 'use strict';
-const { UNCOUNTED_PASSIVE_NODES } = require('./pob-parser');
+const { UNCOUNTED_PASSIVE_NODES, inferFlaskType } = require('./pob-parser');
 
 // Read-only projections. A current question may identify a saved label but
 // never supplies a file name; only the caller's canonical saved labels leave this module.
@@ -86,7 +86,7 @@ function itemShape(item) {
   const anoints = sorted([...lines.map(v=>/^allocates (.+)$/i.exec(v)?.[1]), ...array(item?.anointments),
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
-    active:typeof active==='boolean'?active:null, flaskType:quote(item?.flaskType || item?.type),
+    active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
      openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
      traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),

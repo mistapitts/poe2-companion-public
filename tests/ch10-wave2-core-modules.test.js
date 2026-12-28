@@ -510,3 +510,49 @@ test('RC4-16 switching weapon sets is not a gear replacement but real gear advic
   }
   assert.ok(verifyCoachRecommendations({build,answer:'Swap to weapon set 2 and replace your amulet.'}).blockRecommendations);
 });
+
+test('RC5-05 push, get, and both gem level arrows use the exact gem requirement without treating a DPS arrow as a gem',()=>{
+  const build=buildFixture();
+  build.stats.int=65;
+  for(const phrase of [
+    'Push Elemental Weakness to 18.', 'Get Elemental Weakness to 18.',
+    'Elemental Weakness 9 → 18.', 'Elemental Weakness 9 -> 18.', 'Elemental Weakness lv 9 -> 18.',
+  ]) {
+    const result=verifyCoachRecommendations({build,answer:phrase});
+    assert.deepEqual(result.warnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',65,70]],phrase);
+  }
+  assert.deepEqual(verifyCoachRecommendations({build,answer:'Elemental Weakness DPS 9 → 18.'}).warnings,[]);
+  assert.deepEqual(verifyCoachRecommendations({build,answer:'Do not push Elemental Weakness to 18.'}).warnings,[]);
+});
+
+test('RC5-06 short untagged notes differing only in punctuation survive side by side and exact repeats stay idempotent',()=>{
+  const context={playerConfirmed:true,characterId:fixtureName,now:'2026-12-27T22:00:00Z'};
+  const textA='I spend 1.5 div per upgrade.';
+  const textB='I spend 1-5 div per upgrade.';
+  const cmd=rationale=>operationFromHabitPatch({playerNote:{entityKind:'playstyle',untagged:true,rationale}});
+  assert.notEqual(cmd(textA).entityName,cmd(textB).entityName);
+  const initial={characterName:fixtureName};
+  const first=applyCoachHabitCorrection(initial,cmd(textA),context);
+  const both=applyCoachHabitCorrection(first,cmd(textB),context);
+  const repeat=applyCoachHabitCorrection(both,cmd(textA),context);
+  const read=memory=>normalizeCharacterMemory(memory).habitNotes;
+  assert.deepEqual(new Set(read(repeat).map(row=>row.rationale)),new Set([textA,textB]));
+  assert.equal(read(repeat).length,2);
+  assert.equal(new Set(read(repeat).map(row=>row.id)).size,2);
+  assert.equal(read(first)[0].id,read(repeat).find(row=>row.rationale===textA).id);
+  const linked=rationale=>operationFromHabitPatch({playerNote:{entityKind:'skill',entityName:'Spark',rationale}});
+  const tagged=[textA,textB].reduce((memory,rationale)=>applyCoachHabitCorrection(memory,linked(rationale),context),initial);
+  assert.deepEqual(read(tagged).map(row=>[row.entityName,row.rationale]),[['Spark',textB]]);
+});
+
+test('RC5-08 identical old untyped and newly typed flasks compare as unchanged, without guessing activity',()=>{
+  const current=buildFixture(),previous=buildFixture();
+  const flask={name:"Lavianga's Spirits",baseType:'Ultimate Mana Flask'};
+  current.equipped={'Flask 2':{...flask,flaskType:'mana',type:'mana'}};
+  previous.equipped={'Flask 2':flask};
+  const result=diffBuildsForCoach(current,previous,fixtureSaved);
+  assert.deepEqual(result.flasks.changed,[]);
+  assert.equal(result.flasks.unchanged.length,1);
+  assert.match(result.flasks.unchanged[0],/Lavianga's Spirits \(active state unknown\)/);
+  assert.match(result.text,/Unchanged from[\s\S]*Lavianga's Spirits/);
+});

@@ -298,12 +298,12 @@ const {parsePobXml}=require('../hub/pob-parser');
 const promptOf=call=>call.contents.flatMap(row=>row.parts).map(part=>part.text || '').join('\n');
 const codesOf=result=>result.verificationWarnings.map(row=>row.code);
 /** One question whose first reply asks for calculations, and the follow-up with the results of the desktop. */
-async function askWithSims(t,{simRequests,simulationResults,answer,changes=[],own=build,change={}}) {
+async function askWithSims(t,{simRequests,simulationResults,answer,changes=[],own=build,change={},pobLab}) {
   const hub=await makeHub(t,{response:call=>call===1?{answer:'',simRequests}:{answer,changes,simRequests:[]}});
   const question='What should I change on this character?';
-  const first=await hub.ask({build:own,question});
+  const first=await hub.ask({build:own,question,...(pobLab?{pobLab}:{})});
   assert.ok(first.simFollowupToken);
-  const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,simulationResults,...change});
+  const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,simulationResults,...(pobLab?{pobLab}:{}),...change});
   return {result,prompt:promptOf(hub.calls.at(-1))};
 }
 
@@ -783,4 +783,93 @@ test('RC4-17 a local habit command consumes the checkbox without sending anythin
   assert.equal(box.checked,false);
   await ask(page,'What should I improve on this character?');
   assert.notEqual(page.sent('POST /api/build/chat').at(-1).webSearch,true);
+});
+
+test('RC5-01 both Build Ask and Build Chat reject casual web use and honor explicit disabled/off wording',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const examples=[
+    'I use the web for builds. Why did my DPS drop?',
+    'What changed in the latest patch? Please keep web search disabled.',
+    'What changed in the latest patch? Web search: off.',
+  ];
+  for(const endpoint of ['/api/build/chat','/api/build/ask']) {
+    const check=async(question,webSearch,expected)=>{
+      const res=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(res.status,200);
+      await res.json();
+      assert.deepEqual(hub.calls.at(-1).tools,expected,endpoint+': '+question);
+    };
+    for(const question of examples) await check(question,false,undefined);
+    for(const refusal of ['Web search off','Web search disabled','Search: off','Search off','Disable web search',
+      'No web search','Without web search','Offline only',...examples.slice(1)]) {
+      await check(refusal+'. Please check the official patch notes.',true,undefined);
+    }
+    await check('Please use the web to check the official patch notes.',false,[{google_search:{}}]);
+  }
+});
+
+test('RC5-02 a Ring 1 proof never validates Ring 2 prose even when the item name matches',async t=>{
+  const receipt=positiveRingProof();
+  const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 2. This is a straight upgrade.',
+    simulationResults:[receipt]});
+  assert.ok(result.verificationWarnings.some(row=>row.code==='gear_unverified' && /Ring 2/.test(row.message)));
+  assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  const same=await askWithSims(t,{...ringPlan,simulationResults:[receipt]});
+  assert.deepEqual(same.result.verificationWarnings,[],'The same item in the measured slot still passes.');
+});
+
+test('RC5-03 severe measured defensive declines outweigh a Life gain in a shield comparison',async t=>{
+  const before={...workerResponse.before,life:1270,spiritUnreserved:10,armour:6500,evasion:1200,
+    blockChance:48,physMaxHit:4200,totalEhp:5400};
+  const after={...before,life:1330,armour:500,evasion:1000,blockChance:20,physMaxHit:2200,ehp:2800};
+  delete after.totalEhp;
+  const changes=[{kind:'gear_swap',slot:'Weapon 2',itemName:'Better Shield'}];
+  const own={...workerBuild,stats:before,equipped:{...workerBuild.equipped,'Weapon 2':{name:'Old Shield'}}};
+  const simulationResults=[{...positiveRingProof(),label:'Shield check',before,after,ehpDeltaPct:-48.1,
+    changes:[{...changes[0],fromName:'Old Shield'}]}];
+  const simRequests=[{kind:'whatif',slot:'Weapon 2',label:'Shield check',itemText:'Rarity: RARE\nBetter Shield\nRound Shield\n+60 to maximum Life'}];
+  const answer='Equip Better Shield in Weapon 2. This is a straight upgrade.';
+  const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer,changes});
+  assert.deepEqual(codesOf(result),['net_swap_worse']);
+  for(const label of ['Effective Health Pool','Armour','Evasion','Block Chance','Physical Max Hit']) assert.ok(result.answer.includes(label),label);
+  assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  const ui=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
+  assert.match(ui,/sim\.ehpDeltaPct<0/);
+  assert.match(ui,/v\.ok && \(v\.hasProblems \|\| planNeedsReview\)/);
+});
+
+test('RC5-04 matched fresh stats outrank Labs, and a current Lab outranks imported gem attributes',async t=>{
+  const own={...build,importedAt:'2026-12-27T20:00:00Z',stats:{...build.stats,int:100},
+    skills:[{socketGroupIndex:1,activeSkill:{name:'Elemental Weakness',level:9,isSupport:false}}]};
+  const gem={name:'Elemental Weakness',level:9,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]};
+  const gemRequest={kind:'query',label:'Gem requirements',queryType:'gems',query:'Elemental Weakness'};
+  const gemResult={kind:'query',ok:true,label:gemRequest.label,queryType:'gems',results:[gem]};
+  const input={own,simRequests:[gemRequest],simulationResults:[gemResult],answer:'Raise Elemental Weakness to level 18.'};
+  const baseline={ok:true,characterName:own.characterName,importedAt:own.importedAt,baseline:{stats:{str:112,dex:165,int:65}}};
+  for(const pobLab of [baseline,{ok:true,stats:{str:112,dex:165,int:65}}]) {
+    const {result,prompt}=await askWithSims(t,{...input,pobLab});
+    assert.match(prompt,/Int 65/);
+    assert.match(prompt,/Lv18 req 90 Int/);
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',65,90]]);
+  }
+  const ignored=await askWithSims(t,{...input,pobLab:{...baseline,importedAt:'2026-12-26T20:00:00Z'}});
+  assert.deepEqual(ignored.result.verificationWarnings,[]);
+  const stillBound=await askWithSims(t,{...input,pobLab:baseline,change:{pobLab:{stats:{str:112,dex:165,int:110}}}});
+  assert.equal(stillBound.result.verificationWarnings[0].available,65,'A second request cannot replace the pinned Lab attributes.');
+  assert.match(stillBound.prompt,/PoB2 Lab baseline for this turn[^\n]*\n[^\n]*Int 65/);
+  const fresh=await askWithSims(t,{...input,pobLab:baseline,
+    simRequests:[gemRequest,{kind:'query',queryType:'stats',label:'Fresh stats'}],
+    simulationResults:[gemResult,{kind:'query',ok:true,queryType:'stats',label:'Fresh stats',stats:{str:112,dex:165,int:95}}]});
+  assert.deepEqual(fresh.result.verificationWarnings,[],'A matched explicit measurement outweighs the cached Lab baseline.');
+});
+
+test('RC5-05 Build Ask includes the gem warning and never repeats the unsafe advice unqualified in its summary',async t=>{
+  const hub=await makeHub(t,{response:{answer:'Get Elemental Weakness to 18.',tldr:'Level it right now.'}});
+  const res=await hub.post('/api/build/ask',{build,question:'Should I level the curse?',webSearch:false});
+  assert.equal(res.status,200);
+  const body=await res.json();
+  assert.deepEqual(codesOf(body),['gem_attribute_shortfall']);
+  assert.match(body.answer,/90 Intelligence/);
+  assert.match(body.tldr,/warnings before making changes/);
+  assert.doesNotMatch(body.tldr,/Level it right now/i);
 });

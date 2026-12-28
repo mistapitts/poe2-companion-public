@@ -19,7 +19,6 @@
   function untaggedPlaystyleName(rationale) {
     if(typeof rationale!=='string' || rationale.length>320) return '';
     const text=rationale.normalize('NFKC').trim().replace(/\s+/g,' ');
-    if(text.length<=70) return text;
     let hash=0xcbf29ce484222325n;
     for(const letter of text.toLowerCase()) hash=BigInt.asUintN(64,(hash^BigInt(letter.codePointAt(0)))*0x100000001b3n);
     return text.slice(0,69).replace(/[\ud800-\udbff]$/,'').trimEnd()+' #'+hash.toString(16).padStart(16,'0');

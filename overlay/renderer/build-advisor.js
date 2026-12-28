@@ -4291,18 +4291,20 @@
       `;
     }
 
-    function renderCoachVerifiedSimsHtml(verifiedSims) {
+    function renderCoachVerifiedSimsHtml(verifiedSims, verificationChecks) {
       if (!Array.isArray(verifiedSims) || !verifiedSims.length) return '';
+      const planNeedsReview = Array.isArray(verificationChecks) && verificationChecks.some(row=>
+        ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row?.code));
       const checks = verifiedSims.filter((v) => !['note', 'history'].includes(v.kind));
       const okCount = checks.filter((v) => v.ok).length;
       const rows = verifiedSims.map((v) => `
         <div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}">
-          <strong>${v.ok && !v.hasProblems ? '✓' : '⚠'} ${esc(v.label || v.kind || 'Check')}</strong>
+          <strong>${v.ok && !v.hasProblems && !planNeedsReview ? '✓' : '⚠'} ${esc(v.label || v.kind || 'Check')}</strong>
           <span class="muted">${esc(v.summary || (v.ok ? 'Verified' : v.error || 'Failed'))}</span>
         </div>
       `).join('');
       if (!checks.length) return `<details class="coach-sim-receipt"><summary>Chat history and notes</summary>${rows}</details>`;
-      const cautionCount = checks.filter(v => v.ok && v.hasProblems).length;
+      const cautionCount = checks.filter(v => v.ok && (v.hasProblems || planNeedsReview)).length;
       const headline = cautionCount ? '⚠ Local PoB2 found issues' : okCount ? '✓ Verified in local PoB2' : '⚠ Local PoB2 checks failed';
       return `
         <details class="coach-sim-receipt${okCount ? '' : ' failed'}">
@@ -4469,7 +4471,7 @@
               </div>
             `;
           }
-          const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims);
+          const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims,m.coachBugBundle?.checks);
           const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
           const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
           const canRerun=m.actualExecutionMode==='solo_auto_council_off'&&m.nuanceDetected===true&&typeof m.coachQuestion==='string'&&m.coachQuestion.trim();
@@ -5727,8 +5729,16 @@
 
     const simSpiritShortfall = sim => [sim?.after?.spiritUnreserved, sim?.spiritDelta?.freeAfter]
       .filter(value=>Number.isFinite(value) && value<0).sort((a,b)=>a-b)[0];
+    const simDefenseDropped = (sim) => {
+      if (Number.isFinite(sim?.ehpDeltaPct) && sim.ehpDeltaPct<0) return true;
+      const before=sim?.before?.stats || sim?.before, after=sim?.after?.stats || sim?.after;
+      const fields=['armour','evasion','blockChance','physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit'];
+      const ehp = values=>[values?.totalEhp,values?.ehp].find(Number.isFinite);
+      const lower=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && b<a;
+      return lower(ehp(before),ehp(after)) || fields.some(field=>lower(before?.[field],after?.[field]));
+    };
     const hasSimProblems = (sim) => Boolean(sim?.warnings?.length || sim?.unrecognizedMods?.length ||
-      sim?.lostSkills?.length || sim?.lostTriggers?.length || simSpiritShortfall(sim)!==undefined);
+      sim?.lostSkills?.length || sim?.lostTriggers?.length || simSpiritShortfall(sim)!==undefined || simDefenseDropped(sim));
 
     function summarizeSimForReceipt(sr, res) {
       // Older workers may still return internal configuration keys.
@@ -5753,7 +5763,7 @@
         ? ` [${res.perSkill.slice(0, 3).map((p) => `${p.skillName}: ${damage(p.metricLabel, p)}`).join(', ')}]`
         : '';
       const warn = hasSimProblems(res)
-        ? ` · ⚠ ${[...(res.warnings || []).map(playerText), simSpiritShortfall(res)!==undefined ? 'Unreserved Spirit drops to '+simSpiritShortfall(res) : '', res.lostSkills?.length ? 'A dependent skill stopped working' : '', res.lostTriggers?.length ? 'A trigger link stopped working' : '', unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
+        ? ` · ⚠ ${[...(res.warnings || []).map(playerText), simDefenseDropped(res) ? 'Measured defenses went down' : '', simSpiritShortfall(res)!==undefined ? 'Unreserved Spirit drops to '+simSpiritShortfall(res) : '', res.lostSkills?.length ? 'A dependent skill stopped working' : '', res.lostTriggers?.length ? 'A trigger link stopped working' : '', unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
         : '';
       const gain = res.perSkill?.length === 1 && res.perSkill[0].fromZero ? res.perSkill[0] : null;
       return `${damage(gain?.metricLabel || res.dpsMetricLabel, gain || res)}${per} · EHP ${fmtDelta(res.ehpDeltaPct)}${warn}`;
@@ -5985,7 +5995,7 @@
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
           build: currentBuildPayload(turnBuild, turnPlaystyle),
-          pobLab: turnPobLab,
+          pobLab: turnPobLab ? {...turnPobLab,characterName:turnChar,importedAt:turnImportedAt} : null,
           shopperPlan: turnShopperPlan,
           bundleSimB: turnBundleSimB,
           selectedMainSkills: turnSelectedSkillNames,

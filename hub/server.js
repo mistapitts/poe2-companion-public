@@ -21,6 +21,7 @@ const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, isSpiritShortageWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
+const { coachLabAttributes } = require('./pob-parser');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
@@ -2644,6 +2645,7 @@ function createLocalHubServer({
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const pobLabForAsk = req.body?.pobLab || null;
+      const labAttributes = coachLabAttributes(build,pobLabForAsk);
       const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
@@ -2666,7 +2668,7 @@ function createLocalHubServer({
         const queued = askAgent({
           feature: 'buildCoach',
           question: fullQ,
-          coachVerification: captureCoachVerification({ build }),
+          coachVerification: captureCoachVerification({ build:{...build,stats:{...build.stats,...labAttributes}} }),
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -2698,10 +2700,10 @@ function createLocalHubServer({
       }
       const parsed = parseStructuredCoachJson(raw.text);
       const written = typeof parsed?.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : String(raw.text).trim();
-      const verification = verifyCoachRecommendations({build,answer:written,changes:parsed?.changes});
+      const verification = verifyCoachRecommendations({build,answer:written,changes:parsed?.changes,labAttributes});
       const answer = [written,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
       res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
-        tldr: verification.blockRecommendations ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
+        tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
         sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
       if (!signal.aborted) sendError(res, err, 'Build question failed');
@@ -3529,7 +3531,7 @@ function createLocalHubServer({
         const source=isRecord(value?.stats?.stats)?value.stats.stats:isRecord(value?.stats)?value.stats:value;
         return Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
           'life','energyShield','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
-          'averageDamage','totalDps','totalDotDps','totalEhp','armour','evasion','blockChance','deflectChance','ward','mana','manaRegen',
+          'averageDamage','totalDps','totalDotDps','totalEhp','ehp','armour','evasion','blockChance','deflectChance','ward','mana','manaRegen',
           'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
           'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
@@ -3875,6 +3877,7 @@ function createLocalHubServer({
       let earlierNotes = [];
       let savedComparison='';
       let verifiedRequests = [], verifiedSkips = [];
+      let labAttributes = coachLabAttributes(build,pobLab);
       const buildDigest = coachBuildDigest(build);
       if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();
@@ -3887,7 +3890,9 @@ function createLocalHubServer({
           });
         }
         earlierNotes = bound.simulationNotes || [];
+        labAttributes = {};
         if (bound.buildDigest === buildDigest && bound.question === question && bound.webSearchRequested===webSearchRequested) {
+          labAttributes = bound.labAttributes || {};
           savedComparison=bound.savedComparison || '';
           verifiedRequests = bound.requests || [];
           verifiedSkips = bound.skips || [];
@@ -3907,7 +3912,11 @@ function createLocalHubServer({
       const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
         kind:'query',ok:true,queryType:row.data.queryType || 'stats',...row.data,
       })),{requirementsOnly:true});
+      const boundLabText = [['str','Str'],['dex','Dex'],['int','Int']]
+        .filter(([key])=>Number.isFinite(labAttributes[key]))
+        .map(([key,label])=>label+' '+labAttributes[key]).join(', ');
       const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,
+        boundLabText && '[PoB2 Lab baseline for this turn — use the latest matched stats below if available]\n'+boundLabText,
         verifiedGemText && '[Latest matched local checks — prefer these attributes and requirements over the older import]\n'+verifiedGemText,
         selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
@@ -3940,7 +3949,7 @@ function createLocalHubServer({
               spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
               isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
             })) },
-          coachVerification: captureCoachVerification({ build, gemLookups, wholePlanProofs }),
+          coachVerification: captureCoachVerification({ build:{...build,stats:{...build.stats,...labAttributes}}, gemLookups, wholePlanProofs }),
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -4080,10 +4089,13 @@ Return STRICT JSON ONLY (no markdown fences):
       const proof = checkCoachTradeOff({ answer: writtenAnswer, question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,changes:parsed?.changes,whatIfResults:wholePlanProofs});
+      const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,
+        changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
-      const baseAnswer=proof.blocked ? proof.answer : verification.warnings.some(row=>row.code==='net_swap_worse')
-        ? writtenAnswer.replace(/\bthis is a straight upgrade\b/gi,'This is a trade-off, not a straight upgrade')
+      const baseAnswer=proof.blocked ? proof.answer : verification.warnings.some(row=>
+        ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row.code))
+        ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
+          'Check the trade-offs before treating this as an upgrade')
         : writtenAnswer;
       const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n');
       const actualExecutionMode = !writtenAnswer ? 'pending_checks' :
@@ -4132,7 +4144,8 @@ Return STRICT JSON ONLY (no markdown fences):
           fingerprint: currentProviderFingerprint,
           hasKey,
           simulationNotes,
-          requests: [...verifiedRequests, ...rawSims], skips: [...verifiedSkips, ...notRunSims], buildDigest, question, savedComparison, webSearchRequested,
+          requests: [...verifiedRequests, ...rawSims], skips: [...verifiedSkips, ...notRunSims],
+          buildDigest, question, savedComparison, webSearchRequested, labAttributes,
           createdAt: Date.now(),
         });
       } else if (String(simFollowupToken || '').trim()) {

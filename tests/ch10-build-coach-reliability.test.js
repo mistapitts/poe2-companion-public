@@ -216,3 +216,22 @@ test('RC4-10 an untyped imported Life Flask is a potential source for Strong Bre
   assert.equal(pack.wordingRules.flaskEvidence(bare,'life_flask').relevant,true);
   assert.equal(pack.wordingRules.flaskEvidence(bare,'mana_flask').relevant,false);
 });
+
+test('RC5-07 explicit XML flask activity survives import and saved comparison, but absent and malformed values stay unknown',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const parse=active=>parsePobXml('<PathOfBuilding2><Build level="82"/><Items activeItemSet="1">'+
+    '<Item id="1">Rarity: UNIQUE\nLavianga\'s Spirits\nUltimate Mana Flask\n--------\n50% increased Amount Recovered</Item>'+
+    '<ItemSet id="1"><Slot name="Flask 2" itemId="1"'+(active===null?'':' active="'+active+'"')+
+    '/></ItemSet></Items></PathOfBuilding2>',{overrideCharacterName:activeName});
+  const off=parse('false'), on=parse('true');
+  assert.deepEqual([off.flasks[0].active,off.flasks[0].flaskActive],[false,false]);
+  assert.deepEqual([on.flasks[0].active,on.flasks[0].flaskActive],[true,true]);
+  for(const unknown of [null,'yes']) {
+    const row=parse(unknown).flasks[0];
+    assert.ok(!Object.hasOwn(row,'active') && !Object.hasOwn(row,'flaskActive'));
+  }
+  const diff=diffBuildsForCoach(on,off,'Fixture old flask');
+  assert.match(diff.flasks.changed[0],/Lavianga's Spirits.*inactive → active/);
+  assert.doesNotMatch(diff.flasks.changed[0],/state unknown/);
+});
