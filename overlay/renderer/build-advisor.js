@@ -86,6 +86,237 @@
     localModelAvailable = () => true, savedLocalCatalog = () => null }) {
     const $ = (id) => document.getElementById(id);
 
+    const staleGoalDismissed = new Set();
+    let pendingStaleGoal = null;
+    const localMechanicsKey = 'poe2_coach_local_mechanic_notes_v1';
+    const coachText = (value,max) => typeof value==='string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g,' ').trim().slice(0,max) : '';
+    const coachChoice = (label,action) => {
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='btn btn-secondary btn-sm';
+      button.textContent=label;
+      button.addEventListener('click',event=>{ if(event.isTrusted===true) action(); });
+      return button;
+    };
+
+    function renderStaleCoachGoal() {
+      const panel=$('build-coach-stale-goal');
+      if (!panel) return;
+      const active=bState.build;
+      const currentGoal=bState.memory?.coreProfile?.targetContent;
+      const fromReply=pendingStaleGoal?.forChar===active?.characterName &&
+        pendingStaleGoal?.forImportedAt===active?.importedAt && pendingStaleGoal?.currentGoal===currentGoal ? pendingStaleGoal : null;
+      const nudge=fromReply || (active?.characterName && bState.memory ? {code:'STALE_CHARACTER_GOAL',
+        forChar:active.characterName,forImportedAt:active.importedAt,currentGoal,level:active.level} : null);
+      const fits=nudge && nudge.code==='STALE_CHARACTER_GOAL' && !active?.isReferenceBuild &&
+        ['leveling','campaign'].includes(currentGoal) && Number.isSafeInteger(nudge.level) && nudge.level>=70 && nudge.level<=100;
+      const key=fits ? JSON.stringify([nudge.forChar,nudge.forImportedAt,currentGoal]) : '';
+      panel.classList.toggle('hidden',!fits||staleGoalDismissed.has(key));
+      panel.textContent='';
+      if (!fits||staleGoalDismissed.has(key)) return;
+      const text=document.createElement('p');
+      text.className='small';
+      text.textContent='This level '+nudge.level+' character still has a leveling goal. What should Build Coach plan for now?';
+      const choices=document.createElement('div');
+      choices.className='form-actions';
+      const apply=async value=>{
+        if (nudge.forChar!==bState.build?.characterName ||
+            nudge.forImportedAt!==bState.build?.importedAt || currentGoal!==bState.memory?.coreProfile?.targetContent || isCoachBusy()) return;
+        for (const option of choices.children) option.disabled=true;
+        try {
+          const result=await persistMemoryPatch({goalUpdate:{coreProfilePatch:{targetContent:value},
+            expected:goalMemorySnapshot(),source:'intake'}},nudge.forChar);
+          if (nudge.forChar!==bState.build?.characterName || nudge.forImportedAt!==bState.build?.importedAt) return;
+          if (result?.goalChange?.applied || result?.goalChange?.reason==='unchanged') {
+            syncSavedGoalControls();
+            bumpCalcRev();
+            runLabAfterChange();
+            showToast('Character goals','Saved your new goal.');
+          } else showToast('Character goals','The saved goal did not change. Please try again.');
+        } finally { renderCoachIntake(); }
+      };
+      choices.append(coachChoice('Mapping / Endgame',()=>apply('mapping')),coachChoice('Bossing',()=>apply('bossing')),
+        coachChoice('Dismiss',()=>{
+          if (staleGoalDismissed.size>=100) staleGoalDismissed.delete(staleGoalDismissed.values().next().value);
+          staleGoalDismissed.add(key); renderStaleCoachGoal();
+        }));
+      panel.append(text,choices);
+    }
+
+    function savedCoachNameHints(question) {
+      const tokenize=value=>coachText(value,16000).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
+      const q=' '+tokenize(question)+' ';
+      const names=Array.isArray(bState.status?.savedBuilds)?bState.status.savedBuilds:[];
+      return names.slice(0,200).map(row=>coachText(row?.characterName,100)).filter(name=>{
+        const token=tokenize(name);
+        return token && q.includes(' '+token+' ');
+      }).slice(0,4);
+    }
+
+    function clippedCoachBugBundle(raw) {
+      if (!raw || raw.schemaVersion!==1 || raw.kind!=='build_coach_bug_report') return null;
+      const number=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max?value:undefined;
+      const limit=(rows,n)=>Array.isArray(rows)?rows.slice(0,n):[];
+      const character={};
+      for (const k of ['level','str','dex','int']) {
+        const value=number(raw.character?.[k],k==='level'?1:0,k==='level'?100:10000);
+        if (value!==undefined) character[k]=value;
+      }
+      const allowedChecks=['unstructured_advice','gear_unverified','passives_unverified','net_swap_worse','net_swap_not_better',
+        'gem_requirements_unknown','gem_attributes_unknown','gem_attribute_shortfall','gem_plan_unverified'];
+      const checks=limit(raw.checks,16).flatMap(row=>{
+        if (!allowedChecks.includes(row?.code)) return [];
+        const check={code:row.code};
+        if (['str','dex','int'].includes(row.attribute)) check.attribute=row.attribute;
+        for (const [k,min,max] of [['targetLevel',1,40],['required',0,10000],['available',0,10000]]) {
+          const value=number(row[k],min,max);
+          if (value!==undefined) check[k]=value;
+        }
+        return [check];
+      });
+      const tools=['get_character_stats','get_equipped_gear','get_skills_and_spirit','get_allocated_passives','get_saved_build_section',
+        'run_pob_query','run_pob_whatif','run_synergy_scan'];
+      const lookups=limit(raw.lookups,12).filter(row=>tools.includes(row?.tool)&&['returned','unavailable','unknown'].includes(row?.status))
+        .map(row=>({tool:row.tool,status:row.status}));
+      const changes=limit(raw.changes,24).filter(row=>['gem_level','gear_swap','passive_add','passive_remove'].includes(row?.kind))
+        .map(row=>({kind:row.kind,...(row.kind==='gem_level'&&number(row.level,1,40)?{level:row.level}:{})}));
+      return {schemaVersion:1,kind:'build_coach_bug_report',character,checks,lookups,changes,
+        ...(['solo','council','direct_simple','moderate_build','nuanced_council'].includes(raw.actualExecutionMode)?{actualExecutionMode:raw.actualExecutionMode}:{})};
+    }
+
+    function showCoachMechanicNotesIn(list) {
+      list.textContent='';
+      try {
+        const rows=JSON.parse(localStorage.getItem(localMechanicsKey) || '[]');
+        if (!Array.isArray(rows)) return;
+        for (const row of rows.slice(0,40).reverse()) {
+          if (row?.verifiedScope!=='local_player_note') continue;
+          const title=coachText(row.topic,90), body=coachText(row.observation,360);
+          if (!title || !body) continue;
+          const entry=document.createElement('li');
+          entry.textContent=title+': '+body;
+          list.append(entry);
+        }
+      } catch { /* corrupted storage is not displayed or overwritten */ }
+    }
+
+    function saveCoachMechanicOnThisPc(topic,observation) {
+      topic=coachText(topic,90); observation=coachText(observation,360);
+      if (!topic || !observation) return false;
+      try {
+        const value=localStorage.getItem(localMechanicsKey);
+        const notes=value===null ? [] : JSON.parse(value);
+        if (!Array.isArray(notes) || notes.length>40) return false;
+        const key=topic.toLowerCase();
+        const found=notes.findIndex(row=>row?.verifiedScope==='local_player_note' && String(row.topic).toLowerCase()===key);
+        const entry={topic,observation,verifiedScope:'local_player_note'};
+        if (found>=0) notes[found]=entry;
+        else if (notes.length<40) notes.push(entry);
+        else return false;
+        localStorage.setItem(localMechanicsKey,JSON.stringify(notes));
+        return true;
+      } catch { return false; }
+    }
+
+    function showCoachCorrection(button, message) {
+      if (!message || message.role!=='assistant' || message.pendingLocalAgent) return;
+      const panel=button.closest('.coach-msg')?.querySelector('.coach-correction-panel');
+      if (!panel) return;
+      const show=panel.classList.contains('hidden');
+      panel.classList.toggle('hidden',!show);
+      button.setAttribute('aria-expanded',String(show));
+      panel.textContent='';
+      if (!show) return;
+
+      const heading=document.createElement('strong');
+      heading.textContent='What should Build Coach remember or fix?';
+      const options=document.createElement('div');
+      options.className='form-actions';
+      const fields=document.createElement('div');
+      fields.className='coach-correction-fields';
+      const note=document.createElement('p');
+      note.className='small';
+      note.setAttribute('role','status');
+      const input=(label,kind,length)=>{
+        const wrap=document.createElement('label');
+        const caption=document.createElement('span');
+        caption.textContent=label;
+        const el=document.createElement(kind);
+        el.maxLength=length;
+        if (kind==='textarea') el.rows=3;
+        wrap.append(caption,el); fields.append(wrap);
+        return el;
+      };
+      options.append(
+        coachChoice('Remember my playstyle (this character)',()=>{
+          fields.textContent=''; note.textContent='';
+          const text=input('What do you do in play?', 'textarea',320);
+          const tag=input('Related skill or notable (optional)', 'input',90);
+          const kind=document.createElement('select');
+          kind.setAttribute('aria-label','Kind of related choice');
+          for (const [value,label] of [['skill','Skill'],['passive','Notable']]) {
+            const choice=document.createElement('option');
+            choice.value=value; choice.textContent=label; kind.append(choice);
+          }
+          fields.append(kind);
+          const save=coachChoice('Save for this character',async()=>{
+            const mismatch=findAnswerMismatch(message);
+            if (mismatch || bState.build?.isReferenceBuild || isCoachBusy()) {
+              note.textContent=mismatch || 'Wait for the current reply or open your own character.'; return;
+            }
+            const reason=coachText(text.value,320);
+            if (reason.length<3) { note.textContent='Write a short note about what you do in play.'; return; }
+            const linked=coachText(tag.value,90);
+            const entityKind=linked?kind.value:'playstyle';
+            const entityName=linked || reason.slice(0,70);
+            const playerText='Remember: I keep '+entityKind+' '+entityName+' because '+reason;
+            const command=window.POE2_COACH_HABITS?.operationFromExplicitText?.(playerText);
+            if (!command || command.entityName!==entityName) { note.textContent='Use a simple skill or notable name and a short plain-text note.'; return; }
+            save.disabled=true;
+            try {
+              const saved=await persistMemoryPatch({habitNoteOps:{playerText}},message.forChar);
+              const applied=saved && saved.ok!==false && Array.isArray(saved.habitNotes) && saved.habitNotes.some(row=>
+                row?.entityKind===entityKind && row.entityName===entityName && row.rationale===reason && row.status==='active');
+              note.textContent=applied?'Saved for this character. Build Coach can use it next time.':'The note was not saved. Try again.';
+            } finally {save.disabled=false;}
+          });
+          fields.append(save); text.focus?.();
+        }),
+        coachChoice('Note a game mechanic I verified (this PC only)',()=>{
+          fields.textContent='';
+          note.textContent='This stays on this PC. It is not sent to AI and does not change the game rules.';
+          const topic=input('What mechanic did you check?', 'input',90);
+          const observation=input('What happened in the game?', 'textarea',360);
+          const localList=document.createElement('ul');
+          localList.className='coach-local-mechanic-list small';
+          localList.setAttribute('aria-label','Notes stored on this PC');
+          fields.append(coachChoice('Save on this PC',()=>{
+            const saved=saveCoachMechanicOnThisPc(topic.value,observation.value);
+            note.textContent=saved ? 'Saved on this PC. It was not sent anywhere.' :
+              'Enter a mechanic and what you saw. Check that local storage is available.';
+            if (saved) showCoachMechanicNotesIn(localList);
+          }),localList);
+          showCoachMechanicNotesIn(localList);
+          topic.focus?.();
+        }),
+        coachChoice('Flag wrong advice (save redacted report)',()=>{
+          fields.textContent='';
+          const bundle=clippedCoachBugBundle(message.coachBugBundle);
+          if (!bundle) { note.textContent='No redacted report is available for this older reply.'; return; }
+          note.textContent='The report includes only basic numbers and check results. It does not include names, chat, items or account details.';
+          fields.append(coachChoice('Copy redacted report',async()=>{
+            try {
+              const copied=await copyText?.(JSON.stringify(bundle,null,2));
+              if (copied===false || !copyText) throw new Error('Copy unavailable');
+              note.textContent='Redacted report copied. Nothing was uploaded.';
+            } catch { note.textContent='Could not copy the report. Please try again.'; }
+          }));
+        })
+      );
+      panel.append(heading,options,fields,note);
+      options.querySelector?.('button')?.focus?.();
+    }
+
     function createDefaultPlaystyle() {
       return {
         waystoneTier: 'auto',
@@ -1241,8 +1472,8 @@
       try {
         const saved = await api.pobSaveMemory(expectedCharacter, { ...chatToo, ...outgoingPatch });
         // A change of goals that is refused saves nothing at all.
-        if (!saved || typeof saved !== 'object' || saved.goalChange?.applied === false) keepUnsaved();
-        if (!saved || typeof saved !== 'object') return false;
+        if (!saved || typeof saved !== 'object' || saved.ok===false || saved.goalChange?.applied === false) keepUnsaved();
+        if (!saved || typeof saved !== 'object' || saved.ok===false) return false;
         if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
         let retriedGoalApplied = false;
         if (mergedPendingKeys.length && saved.goalChange?.applied !== false && bState.pendingManualPrefs === pendingPrefs) {
@@ -1460,6 +1691,7 @@
         if ($(id)) $(id).disabled = saving || !memoryReady;
       }
       renderGoalUpdateBanner();
+      renderStaleCoachGoal();
     }
 
     function openCoachIntakeEdit() {
@@ -4205,6 +4437,14 @@
           const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims);
           const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
           const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
+          const canRerun=m.actualExecutionMode==='solo_auto_council_off'&&m.nuanceDetected===true&&typeof m.coachQuestion==='string'&&m.coachQuestion.trim();
+          const reviewHtml=!m.pendingLocalAgent && m.role==='assistant' ? `
+            <div class="coach-review-actions">
+              ${canRerun ? `<div class="coach-solo-council-notice"><span>Tricky build question · Model Council was off · Answered by ${esc(m.modelLabel || 'one model')} alone.</span>
+              <button type="button" class="btn btn-secondary btn-sm coach-run-council-btn" data-msg-idx="${idx}" title="Send the same question to your configured Council models; attachments will not be sent again. Provider charges may apply.">Run Model Council Now</button></div>` : ''}
+              <button type="button" class="btn btn-secondary btn-sm coach-correct-btn" data-msg-idx="${idx}" aria-expanded="false">Correct this</button>
+              <div class="coach-correction-panel hidden"></div>
+            </div>` : '';
           const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
             ? m.clarifyingQuestions.map((cq) => `
                 <div class="coach-clarify-box">
@@ -4244,12 +4484,29 @@
               ${feedbackHtml}
               ${clarifyHtml}
               ${rateHtml}
+              ${reviewHtml}
             </div>
           `;
         })
         .join('');
 
       addMessageCopyButtons?.(thread, msgs);
+      thread.querySelectorAll?.('.coach-correct-btn').forEach(btn=>btn.addEventListener('click',event=>{
+        if (event.isTrusted===true) showCoachCorrection(btn,msgs[Number(btn.dataset.msgIdx)]);
+      }));
+      thread.querySelectorAll?.('.coach-run-council-btn').forEach(btn=>btn.addEventListener('click',async event=>{
+        if (event.isTrusted!==true || isCoachBusy()) return;
+        const message=msgs[Number(btn.dataset.msgIdx)];
+        if (!message || message.actualExecutionMode!=='solo_auto_council_off' || !message.nuanceDetected ||
+            typeof message.coachQuestion!=='string' || !message.coachQuestion.trim()) return;
+        const mismatch=findAnswerMismatch(message);
+        if (mismatch || state.hubSettings?.aiMode!=='api') {
+          showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
+        }
+        btn.disabled=true;
+        try { await handleBuildCoachSend({question:message.coachQuestion,answeringFor:message,useCouncilOverride:true}); }
+        finally {btn.disabled=false;}
+      }));
       if (scrollAnchor) {
         const bTop = scrollAnchor.box.getBoundingClientRect().top;
         const target = [...(thread.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
@@ -5508,6 +5765,7 @@
       extraAttachments = [],
       screenshots = [],
       forceSmarter = false,
+      useCouncilOverride = false,
       source = 'coach',
       onStatus = null,
     } = {}) {
@@ -5553,6 +5811,9 @@
       const turnPobLab = getCurrentLab();
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
+      const turnSavedBuildNames = savedCoachNameHints(q);
+      const webSearchChoice = source==='coach' && useDraftAttachments ? $('build-coach-web-once') : null;
+      const turnWebSearch = webSearchChoice?.checked===true;
       const turnGoalExpected = goalMemorySnapshot();
       const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
       const turnSelectedSkillGroups = getResolvedSelectedSkillGroups();
@@ -5635,12 +5896,13 @@
           ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
           : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
 
-        const useCouncilNow = Boolean($('build-council-enabled-chk')?.checked);
+        const useCouncilNow = useCouncilOverride===true || Boolean($('build-council-enabled-chk')?.checked);
+        if (turnWebSearch) webSearchChoice.checked=false;
         const getLiveCouncilSlots = () => (typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
           ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
           : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null));
         const getCurrentProviderSnap = () => {
-          const liveUseCouncil = Boolean($('build-council-enabled-chk')?.checked);
+          const liveUseCouncil = useCouncilOverride===true || Boolean($('build-council-enabled-chk')?.checked);
           const liveArbEl = $('build-council-arbiter-select');
           const hasLiveArb = Boolean(liveArbEl && liveArbEl.value !== '' &&
             (liveUseCouncil || state.hubSettings?.modelCouncil?.configured === true || liveArbEl.dataset?.inlineEdited === '1'));
@@ -5688,6 +5950,8 @@
           playstyle: turnPlaystyle,
           dreamNotes: turnDreamNotes,
           characterMemory: turnCharacterMemory,
+          ...(turnSavedBuildNames.length ? {savedBuildNames:turnSavedBuildNames} : {}),
+          ...(turnWebSearch ? {webSearch:true} : {}),
           recommendationHistory: turnRecHistory,
           attachments: attachedNow,
           screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
@@ -5998,11 +6262,17 @@
           : (res.answer || '');
 
         const pendingQid = res.pendingQuestionId ? String(res.pendingQuestionId).trim() : '';
+        pendingStaleGoal = res.staleCharacterGoal ? {...res.staleCharacterGoal,forChar:turnChar,forImportedAt:turnImportedAt} : null;
+        renderStaleCoachGoal();
+        const coachBugBundle=clippedCoachBugBundle(res.coachBugBundle);
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,
           edition: res.edition || '',
           modelLabel: res.modelLabel || 'Build Coach',
+          ...(!pendingQid && res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true
+            ? {actualExecutionMode:'solo_auto_council_off',nuanceDetected:true,coachQuestion:q} : {}),
+          ...(coachBugBundle ? {coachBugBundle} : {}),
           ...(pendingQid ? { questionId: pendingQid, pendingLocalAgent: true } : {}),
           ...(res.truncated ? { truncated: true, stopReason: res.stopReason || 'max_tokens' } : {}),
           arbiterFallbackNotice: res.arbiterFallbackNotice || '',
@@ -6164,7 +6434,7 @@
     const STALE_COACH_TURN = 'Your character or build changed while Build Coach was working. Ask again for the build that is open now.';
 
     // A `question` from a button leaves the draft and its attachments alone.
-    async function handleBuildCoachSend({ question = '', forceSmarter = false, answeringFor = null } = {}) {
+    async function handleBuildCoachSend({ question = '', forceSmarter = false, answeringFor = null, useCouncilOverride = false } = {}) {
       const input = question ? null : $('build-ask-input');
       const q = question || input?.value.trim() || '';
       if (!bState.build || !q || bState.loadingChat) return;
@@ -6183,6 +6453,7 @@
           question: q,
           answeringFor,
           forceSmarter,
+          useCouncilOverride,
           useDraftAttachments: Boolean(input),
           source: 'coach',
           onStatus: (txt) => {

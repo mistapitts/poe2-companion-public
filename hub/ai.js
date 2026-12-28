@@ -841,6 +841,18 @@ async function finishPublicCoachReply(raw, { allowContinuation = false, request,
   }
   return { ...raw, text: JSON.stringify({ answer }), truncated: !complete, stopReason: complete ? null : raw.stopReason || 'length' };
 }
+// The classifier affects a notice, not permission to start Model Council.
+function councilNeedsNuance(question) {
+  return /\b(?:weapon[\s-]+(?:swaps?|sets?)|frenzy|boss(?:es|ing)?|feels?\s+worse|los[et]\s+damage|compar(?:e|es|ing|ison)|(?:old|older|saved)\s+build|multi[\s-]+slot|spirit|crowd[\s-]+control|play[\s-]?feel|archetypes?)\b/i
+    .test(typeof question === 'string' ? question.slice(0,16000) : '');
+}
+
+function requestsCoachWebSearch(question) {
+  const q=typeof question==='string'?question.slice(0,16000):'';
+  if (/\b(?:do not|don't|no need to|never|without)\b[^.!?\r\n]{0,45}\b(?:look up|search|check|browse|use)\b/i.test(q)) return false;
+  return /\b(?:search|browse|check|look up|verify|use)\b[^.!?\r\n]{0,42}\b(?:the web|the internet|online|(?:official |latest |current )?patch notes|patch news|official announcement)\b/i.test(q);
+}
+
 async function runPublicModelCouncil({
   cfg,
   systemPrompt,
@@ -854,6 +866,7 @@ async function runPublicModelCouncil({
   expectJson = false,
   allowSimOnly = true,
   coachOutput = false,
+  allowBuildCoachWebSearch = false,
   allowLengthContinuation = false,
   continuationCurrent = () => true,
   signal = null,
@@ -901,11 +914,17 @@ async function runPublicModelCouncil({
   };
 
   let searchNotice = '';
+  let coachSearchDispatched = false;
   const callSlot = async (slot, sPrompt, uPrompt, continuation = false) => {
     signal?.throwIfAborted();
     const apiKey = cfg?.apiKeys?.[slot.provider] || '';
     const baseUrl = slot.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
     const controller = new AbortController();
+    const enableGeminiSearch = !continuation && cfg?.geminiSearchGrounding !== false && (
+      !coachOutput || allowBuildCoachWebSearch===true && slot.provider==='gemini' && !coachSearchDispatched
+    );
+    // Reserve before awaiting: specialists can start in parallel.
+    if (coachOutput && enableGeminiSearch) coachSearchDispatched=true;
     const work = callAiProvider({
       provider: slot.provider,
       apiKey,
@@ -916,7 +935,7 @@ async function runPublicModelCouncil({
       userPrompt: uPrompt,
       screenshots: continuation ? [] : screenshots,
       coachOutput,
-      enableGeminiSearch: !continuation && cfg?.geminiSearchGrounding !== false,
+      enableGeminiSearch,
       fetchImpl,
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     }).then((out) => {
@@ -1162,6 +1181,8 @@ async function runPublicModelCouncil({
 }
 
 module.exports = {
+  councilNeedsNuance,
+  requestsCoachWebSearch,
   finishPublicCoachReply,
   answerQuestion,
   consolidateBuildMemory,

@@ -3584,3 +3584,17 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
 #tab-settings .settings-ask-hotkeys { flex-wrap: wrap; }
 #tab-settings .settings-ask-hotkey { min-width: min(100%, 11.5rem); }
 #tab-settings .settings-ask-hotkey select { width: 100%; min-width: 0; }
+
+/* Build Coach: a reply's evidence actions and local correction form. */
+.coach-review-actions { margin-top: 8px; display: grid; gap: 6px; justify-items: start; }
+.coach-solo-council-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: .85rem; }
+.coach-correction-panel, .coach-stale-goal { border: 1px solid var(--border, #615640); border-radius: 6px; padding: 8px; min-width: 0; }
+.coach-correction-panel { width: 100%; display: grid; gap: 6px; }
+.coach-correction-panel.hidden, .coach-stale-goal.hidden { display: none; }
+.coach-correction-fields { display: grid; gap: 6px; }
+.coach-correction-fields label { display: grid; gap: 4px; }
+.coach-correction-fields :is(textarea,input,select) { max-width: 100%; }
+.coach-correction-fields button { justify-self: start; }
+.coach-stale-goal { margin-bottom: 6px; }
+.coach-stale-goal p, .coach-correction-panel p { margin: 0; }
+.coach-web-once { margin: 0 0 5px; }

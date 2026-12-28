@@ -550,6 +550,7 @@
               <div class="muted small build-dream-disclosure">Manual Save Memory may send recent chat and saved goals to your configured Memory/Rollover AI provider and incur BYOK charges. Automatic consolidation stays on your PC.</div>
               <div id="build-history-panel" class="build-history-panel hidden"></div>
               <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
+              <div id="build-coach-stale-goal" class="coach-stale-goal hidden" role="status"></div>
               <div id="build-coach-goal-update-banner" class="build-coach-goal-update-banner hidden" role="status">
                 <div><strong class="gold-text">Character goals updated</strong><span id="build-coach-goal-update-summary" class="small"></span></div>
                 <div class="form-actions">
@@ -635,6 +636,9 @@
                 <span class="small muted" style="font-size:10.5px;">Uses 1 BYOK request per active slot per turn/sim round; drafts go to your Arbiter.</span>
                 <div id="build-council-slot-pickers" style="width:100%;display:flex;flex-direction:column;gap:4px;margin-top:3px;"></div>
               </div>
+              <label class="checkbox-inline small coach-web-once" title="For this question only, allow your configured Gemini model to search if web search is enabled in AI Setup.">
+                <input type="checkbox" id="build-coach-web-once" /> Search the web for this question
+              </label>
               <div class="build-coach-composer">
                 <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
                 <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
