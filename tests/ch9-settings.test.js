@@ -23,7 +23,7 @@ test('release version agrees across package, lockfile, app footer and top change
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const release = JSON.parse(read('hub','changelog.json')).releases[0];
-  assert.equal(pkg.version, '1.3.42');
+  assert.equal(pkg.version, '1.3.43');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(release.version, pkg.version);
@@ -175,7 +175,7 @@ test('Public keeps its explicit Model Council switch without adding a fictional 
   assert.match(html, /id="build-council-enabled-chk"\s*\/>\s*<span>Model Council<\/span>/);
   assert.doesNotMatch(html, /id="(?:coach-v2-send-preview|coach-v2-skip-confirm|set-coach-skip-confirm|coach-v2-auto-council|set-coach-auto-council)"/);
   assert.doesNotMatch(direct, /\b(?:autoCouncilOnNuance|skipSendConfirm)\b/);
-  assert.match(direct, /const useCouncilNow = Boolean\(\$\('build-council-enabled-chk'\)\?\.checked\);/);
+  assert.match(direct, /const useCouncilNow = useCouncilOverride===true \|\| Boolean\(\$\('build-council-enabled-chk'\)\?\.checked\);/);
   assert.match(direct, /useCouncil: useCouncilNow,/);
   assert.match(server, /if \(useCouncil === true\) \{\s*councilMeta = await runPublicModelCouncil\(/);
 });

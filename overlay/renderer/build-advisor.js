@@ -262,13 +262,20 @@
         const caption=document.createElement('span');
         caption.textContent=label;
         const el=document.createElement(kind);
+        if (kind==='input') el.type='text';
         el.maxLength=length;
         if (kind==='textarea') el.rows=3;
         wrap.append(caption,el); fields.append(wrap);
         return el;
       };
-      options.append(
-        coachChoice('Remember my playstyle (this character)',()=>{
+      const markActiveOption = (activeBtn) => {
+        for (const btn of options.children) {
+          btn.classList.toggle('btn-primary', btn === activeBtn);
+          btn.classList.toggle('btn-secondary', btn !== activeBtn);
+        }
+      };
+      const optHabit = coachChoice('Remember my playstyle (this character)',()=>{
+          markActiveOption(optHabit);
           fields.textContent=''; note.textContent='';
           const text=input('What do you do in play?', 'textarea',320);
           const tag=input('Related skill or notable (optional)', 'input',90);
@@ -301,8 +308,9 @@
             } finally {save.disabled=false;}
           });
           fields.append(save); text.focus?.();
-        }),
-        coachChoice('Note a game mechanic I verified (this PC only)',()=>{
+        });
+      const optMech = coachChoice('Note a game mechanic I verified (this PC only)',()=>{
+          markActiveOption(optMech);
           fields.textContent='';
           note.textContent='This stays on this PC and appears above Build Coach chat. It is not sent to AI and does not change the game rules.';
           const topic=input('What mechanic did you check?', 'input',90);
@@ -321,8 +329,9 @@
           }),localList);
           showCoachMechanicNotesIn(localList);
           topic.focus?.();
-        }),
-        coachChoice('Flag wrong advice (save redacted report)',()=>{
+        });
+      const optBug = coachChoice('Flag wrong advice (save redacted report)',()=>{
+          markActiveOption(optBug);
           fields.textContent='';
           const bundle=clippedCoachBugBundle(message.coachBugBundle);
           if (!bundle) { note.textContent='No redacted report is available for this older reply.'; return; }
@@ -334,8 +343,8 @@
               note.textContent='Redacted report copied. Nothing was uploaded.';
             } catch { note.textContent='Could not copy the report. Please try again.'; }
           }));
-        })
-      );
+        });
+      options.append(optHabit, optMech, optBug);
       panel.append(heading,options,fields,note);
       options.querySelector?.('button')?.focus?.();
     }
@@ -1714,7 +1723,7 @@
         if ($(id)) $(id).disabled = saving || !memoryReady;
       }
       renderGoalUpdateBanner();
-      renderStaleCoachGoal();
+      if (typeof renderStaleCoachGoal === 'function') renderStaleCoachGoal();
     }
 
     function openCoachIntakeEdit() {
