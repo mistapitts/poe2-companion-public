@@ -776,6 +776,7 @@ const { canCloseToGame } = require('./modal-focus-policy');
 let externalAppBackgrounded = false;
 let overlayLowered = false; // the open panel gave up its place above all other windows
 let overlayInputYielded = false; // it also lets clicks through
+let lowerOverlayGen = 0;
 
 function modalFocusAuxiliaryBusy() {
   return snipInProgress || dialogOpen || contextMenuOpen || externalTradeHandoff
@@ -784,10 +785,10 @@ function modalFocusAuxiliaryBusy() {
 function suspendOverlayEscape() {
   // This edition handles Escape only in its focused renderer.
 }
-function yieldOverlayInput(win) {
+function yieldOverlayInput(win, { keepTopmost = false } = {}) {
   if (!win || win.isDestroyed() || overlayInputYielded) return;
   overlayInputYielded = true;
-  if (!overlayLowered) {
+  if (!keepTopmost && !overlayLowered) {
     overlayLowered = true;
     win.setAlwaysOnTop(false);
   }
@@ -797,26 +798,38 @@ function yieldOverlayInput(win) {
 }
 
 /**
- * Puts the open panel right behind the app in front: that app gets its own clicks, and the panel stays visible and
- * clickable beside it. Only a helper that cannot do this leaves letting every click through.
+ * Puts the open panel right behind the app in front (or behind the window under a clicked backdrop point):
+ * that app gets its own clicks, and the panel stays visible and clickable beside it. Only a helper that
+ * cannot place the panel behind another app falls back to click-through, and never while focused and active.
  */
-async function lowerOverlayForOtherApp(win) {
-  if (!win || win.isDestroyed()) return;
+async function lowerOverlayForOtherApp(win, point = null) {
+  if (!win || win.isDestroyed() || externalSnipActive) return;
+  const reqGen = ++lowerOverlayGen;
   if (!overlayLowered) {
     overlayLowered = true;
     win.setAlwaysOnTop(false);
   }
   let lowered = false;
-  try { lowered = await winInput.lowerOverlayBehindForeground(win) === true; } catch { /* no helper */ }
+  try { lowered = await winInput.lowerOverlayBehindForeground(win, point) === true; } catch { /* no helper */ }
   if (mainWindow !== win || win.isDestroyed()) return;
   if (!overlayLowered) {
     // The player came back in the meantime, and the late answer took the place on top away again.
     if (win.isVisible() && !externalAppBackgrounded) win.setAlwaysOnTop(true, 'screen-saver');
     return;
   }
+  if (reqGen !== lowerOverlayGen || externalSnipActive) return;
   if (!modalOrEditInteractive) return;
-  if (!lowered) yieldOverlayInput(win);
-  else if (overlayInputYielded && !externalSnipActive) {
+  if (!lowered) {
+    // Never leave an actively focused, non-backgrounded panel stuck click-through after a stale/failed lowering call.
+    if (win.isFocused() && !externalAppBackgrounded) {
+      overlayLowered = false;
+      overlayInputYielded = false;
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setIgnoreMouseEvents(false);
+      return;
+    }
+    yieldOverlayInput(win);
+  } else if (overlayInputYielded && !externalSnipActive) {
     overlayInputYielded = false;
     win.setIgnoreMouseEvents(false);
   }
@@ -848,7 +861,7 @@ async function openExternalWithOverlayYield(url) {
   }
 }
 
-function keepModalForOtherApp(snipper = false) {
+function keepModalForOtherApp(snipper = false, point = null) {
   if (!mainWindow || mainWindow.isDestroyed() || (!modalOrEditInteractive && (!snipper || !mainWindow.isVisible()))) return;
   returnFocusToPoe2OnClose = false;
   externalSnipActive = snipper;
@@ -857,15 +870,24 @@ function keepModalForOtherApp(snipper = false) {
   if (modalOrEditInteractive) {
     externalAppBackgrounded = true;
     if (!mainWindow.isVisible()) mainWindow.showInactive();
-    if (snipper) yieldOverlayInput(mainWindow);
-    else void lowerOverlayForOtherApp(mainWindow);
+    if (snipper) {
+      lowerOverlayGen += 1;
+      if (overlayLowered) {
+        overlayLowered = false;
+        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      }
+      yieldOverlayInput(mainWindow, { keepTopmost: true });
+    } else {
+      void lowerOverlayForOtherApp(mainWindow, point);
+    }
   } else if (!externalAppBackgrounded) {
     externalAppBackgrounded = true;
-    mainWindow.setAlwaysOnTop(false);
+    if (!snipper) mainWindow.setAlwaysOnTop(false);
   }
 }
 /** Back in the game from another app: the panel that stayed open goes above the game again, not behind it. */
 function raisePanelAboveGame() {
+  lowerOverlayGen += 1;
   externalTradeHandoff = false;
   externalTradeSawOtherApp = false;
   overlayLowered = false;
@@ -873,6 +895,8 @@ function raisePanelAboveGame() {
   externalAppBackgrounded = false;
   externalSnipActive = false;
   tradeReturnedToGame = true;
+  gameReturnOnRefocus = true;
+  returnFocusToPoe2OnClose = true;
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setIgnoreMouseEvents(false);
   if (!mainWindow.isVisible()) mainWindow.showInactive();
@@ -886,8 +910,11 @@ function restorePassiveHudAfterSnip() {
 function restoreFocusedModal(focusEvent = false) {
   if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
   // A poll can still find the old foreground while a shell launch is
-  // pending. Re-enable input on a genuine return, not on that stale sample.
-  if ((overlayInputYielded || externalAppBackgrounded || externalTradeHandoff) && !focusEvent) return;
+  // pending. Re-enable input on a genuine return, not on that stale sample;
+  // however, if the overlay is actively focused and no longer backgrounded, clear stale click-through.
+  if ((externalAppBackgrounded || externalTradeHandoff || externalSnipActive) && !focusEvent) return;
+  if (overlayInputYielded && !focusEvent && !mainWindow.isFocused()) return;
+  if (focusEvent) lowerOverlayGen += 1;
   tradeReturnedToGame = false;
   const hadYieldedInput = overlayInputYielded;
   overlayInputYielded = false;
@@ -919,7 +946,7 @@ function closeWhenGameAlreadyFocused(generation, verifiedGame) {
 }
 
 let backdropPending = false;
-async function dismissOverlayBackdrop() {
+async function dismissOverlayBackdrop(clickPoint = null) {
   const win = mainWindow;
   if (backdropPending || externalAppBackgrounded || overlayInputYielded || !modalOrEditInteractive || !win ||
       win.isDestroyed() || !win.isFocused() || modalFocusAuxiliaryBusy()) return { ok: false };
@@ -927,16 +954,19 @@ async function dismissOverlayBackdrop() {
   // Not the blur count: handing over to the game is itself a blur.
   const currentSession = () => mainWindow === win && !win.isDestroyed() && session === focusCheckGen &&
     modalOrEditInteractive && !externalAppBackgrounded && !externalSnipActive && !modalFocusAuxiliaryBusy();
+  const rawCursor = clickPoint && typeof clickPoint === 'object' &&
+    Number.isFinite(Number(clickPoint.x)) && Number.isFinite(Number(clickPoint.y))
+    ? { x: Math.round(Number(clickPoint.x)), y: Math.round(Number(clickPoint.y)) }
+    : screen.getCursorScreenPoint();
+  const point = typeof screen.dipToScreenPoint === 'function' ? screen.dipToScreenPoint(rawCursor) : rawCursor;
   const stepBack = () => {
     if (!currentSession()) return;
-    keepModalForOtherApp();
+    keepModalForOtherApp(false, point);
     // A panel that is still in front itself must judge its next backdrop click again.
     if (win.isFocused()) externalAppBackgrounded = false;
   };
   backdropPending = true;
   try {
-    const cursor = screen.getCursorScreenPoint();
-    const point = typeof screen.dipToScreenPoint === 'function' ? screen.dipToScreenPoint(cursor) : cursor;
     // The game's rectangle is not evidence that the game is what the player
     // sees there. Only the window order tells whether the click meant it.
     const underPoe2 = await winInput.isPoe2DirectlyUnderPoint(point, process.pid);
@@ -977,6 +1007,7 @@ async function dismissOverlayBackdrop() {
 function isExternalSnipToolTitle(title) {
   const clean = String(title || '').trim();
   if (!clean) return false;
+  if (/\s[-–—|]\s(?:google chrome|microsoft edge|mozilla firefox|brave|opera|vivaldi|arc|chromium|safari)\b/i.test(clean)) return false;
   return /^(?:snipping tool|screen snipping|screen clipping|snip & sketch|adobe express|sharex|greenshot|lightshot|gyazo|snagit)\b|\b(?:snipping tool|adobe express)\b/i.test(clean);
 }
 
@@ -1002,6 +1033,7 @@ function setOverlayInteractive(interactive, dismissToGame = false, gameAlreadyFo
   }
   const wasInteractive = modalOrEditInteractive;
   modalOrEditInteractive = nextInteractive;
+  lowerOverlayGen += 1;
   overlayLowered = false;
   overlayInputYielded = false;
   lastHoverAllowClick = false;
@@ -1917,13 +1949,14 @@ async function checkFrontWindow() {
     if (!current() || !isPoe2GameTitle(latestTitle)) return;
   }
   if (!inPoe2) tradeReturnedToGame = false;
+  const snipperActive = !inPoe2 && !inOverlay && await isExternalSnipToolFocused(title, { allowProcessProbe: true });
   if (current()) showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin,
-    verifiedGame: Boolean(identity && identity !== 'timeout'), observedGeneration: openedAt });
+    verifiedGame: Boolean(identity && identity !== 'timeout'), observedGeneration: openedAt, snipperActive });
   showUnseenToasts();
   reportHotkeyProblems();
 }
 
-function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, verifiedGame, observedGeneration }) {
+function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, verifiedGame, observedGeneration, snipperActive = false }) {
   const inPob = /path of building/i.test(title);
   if (inPob && !modalOrEditInteractive) {
     hideOverlayCompletely();
@@ -1932,7 +1965,7 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
   if (snipInProgress) {
     return;
   }
-  if (!inPoe2 && !inOverlay && isExternalSnipToolTitle(title)) {
+  if (!inPoe2 && !inOverlay && (snipperActive || isExternalSnipToolTitle(title))) {
     keepModalForOtherApp(true);
     return;
   }
@@ -2060,32 +2093,33 @@ function createWindow() {
     }
 
     suspendOverlayEscape();
-    // Step back immediately, not after the next foreground poll. When the
-    // destination is known below, its identity determines the next state.
+    // Identify whether the destination is a snipping tool before lowering so
+    // external snips never drop topmost or hide the Companion.
     if (!modalFocusAuxiliaryBusy()) {
       returnFocusToPoe2OnClose = false;
-      if (!backdropPending) void lowerOverlayForOtherApp(mainWindow);
     }
     const blurGen = focusCheckGen;
     const blurForeground = foregroundTransitionGen;
-    setTimeout(async () => {
-      const current = () => blurGen === focusCheckGen && blurForeground === foregroundTransitionGen && modalOrEditInteractive && !backdropPending &&
-        mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() && !modalFocusAuxiliaryBusy();
-      if (!current()) return;
+    const blurCurrent = () => blurGen === focusCheckGen && blurForeground === foregroundTransitionGen && modalOrEditInteractive && !backdropPending &&
+      mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() && !modalFocusAuxiliaryBusy();
+    const resolveBlurTarget = async (allowGameClose) => {
+      if (!blurCurrent()) return;
       const title = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
-      if (!current()) return;
+      if (!blurCurrent()) return;
       if (isPoe2GameTitle(title)) {
-        if (Date.now() < suppressBlurCloseUntil || typeof winInput.getForegroundPoe2Identity !== 'function') return;
+        if (!allowGameClose || Date.now() < suppressBlurCloseUntil || typeof winInput.getForegroundPoe2Identity !== 'function') return;
         const verified = Boolean(await winInput.getForegroundPoe2Identity().catch(() => null));
-        if (!verified || !current()) return;
+        if (!verified || !blurCurrent()) return;
         const latestTitle = await winInput.getActiveWindowTitle().catch(() => '');
-        if (current() && isPoe2GameTitle(latestTitle)) closeWhenGameAlreadyFocused(blurGen, true);
+        if (blurCurrent() && isPoe2GameTitle(latestTitle)) closeWhenGameAlreadyFocused(blurGen, true);
         return;
       }
       if (isOverlayTitle(title) || tradeBrowser.isTradeWindowFocused()) return;
       const snipper = await isExternalSnipToolFocused(title, { allowProcessProbe: true });
-      if (current() && (snipper || title)) keepModalForOtherApp(snipper);
-    }, 110);
+      if (blurCurrent() && (snipper || title)) keepModalForOtherApp(snipper);
+    };
+    if (!backdropPending && !modalFocusAuxiliaryBusy()) void resolveBlurTarget(false);
+    setTimeout(() => { void resolveBlurTarget(true); }, 110);
   });
 
   mainWindow.on('focus', () => {
@@ -2843,7 +2877,7 @@ function registerAcceptedRuntimeIpc() {
     if (!focusPollTimer) armFocusPoll(cfg);
   });
   ipcMain.on('overlay:set-interactive', (event, interactive, dismissToGame) => setOverlayInteractive(interactive, dismissToGame === true && trustedCraft(event)));
-  ipcMain.handle('overlay:backdrop-click', (event) => trustedCraft(event) ? dismissOverlayBackdrop() : { ok: false });
+  ipcMain.handle('overlay:backdrop-click', (event, point) => trustedCraft(event) ? dismissOverlayBackdrop(point) : { ok: false });
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
   ipcMain.on('overlay:log-action', (_e, payload) => {
     if (!payload || !diagLog) return;

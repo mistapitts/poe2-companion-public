@@ -543,14 +543,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return answer?.underPoint === 'poe2';
   }
 
-  /** Puts our own window right behind the app in front, still visible and clickable. False when the helper cannot do that. */
-  async lowerOverlayBehindForeground(win) {
+  /** Puts our own window right behind the app in front (or under a clicked backdrop point), still visible and clickable. False when the helper cannot place it behind another app. */
+  async lowerOverlayBehindForeground(win, point = null) {
     let handle = null;
     try { handle = win.getNativeWindowHandle(); } catch { /* the window is gone */ }
     if (!Buffer.isBuffer(handle) || (handle.length !== 8 && handle.length !== 4)) return false;
     const hwnd = handle.length === 8 ? handle.readBigUInt64LE(0) : handle.readUInt32LE(0);
-    const answer = await this._askWindowOrder('LOWER_OVERLAY_BEHIND_FG', hwnd + ' ' + process.pid);
-    return answer?.lowered === true;
+    let arg = hwnd + ' ' + process.pid;
+    if (point && typeof point === 'object') {
+      const x = Math.round(point.x);
+      const y = Math.round(point.y);
+      if ([x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647)) {
+        arg += ' ' + x + ' ' + y;
+      }
+    }
+    const answer = await this._askWindowOrder('LOWER_OVERLAY_BEHIND_FG', arg);
+    return answer?.lowered === true && answer?.behindFg === true;
   }
 
   /** The monitor the game is on, in real pixels (not scaled by the Windows display setting), or null. */

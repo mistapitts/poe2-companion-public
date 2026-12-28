@@ -3685,9 +3685,12 @@ function createLocalHubServer({
             return { error: 'The selected local Ollama Coach needs a loopback URL in AI Setup.' };
           }
         }
+        const selectedModel = slot.model || config.aiModels?.[slot.provider] || info.defaultModel || feature.model;
+        const rawEffort = slot.effort || feature.reasoningEffort;
+        const normalizedEffort = selectedModel === 'gpt-6.2-sol' && String(rawEffort || '').toLowerCase() === 'max' ? 'xhigh' : rawEffort;
         const feat = { ...feature, provider: slot.provider, apiKey,
-          model: slot.model || config.aiModels?.[slot.provider] || info.defaultModel || feature.model,
-          baseUrl, reasoningEffort: slot.effort || feature.reasoningEffort };
+          model: selectedModel,
+          baseUrl, reasoningEffort: normalizedEffort };
         return { feat, soloArbiterSlotIndex: index,
           soloArbiterLabel: 'Slot ' + (index + 1) + ' (' + (info.badge || slot.provider) + ' - ' + (feat.model || 'default') + ')' };
       }

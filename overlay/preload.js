@@ -11,7 +11,7 @@ async function invoke(channel, ...args) {
 
 contextBridge.exposeInMainWorld('poe2Overlay', {
   setInteractive: (interactive, dismissToGame = false) => ipcRenderer.send('overlay:set-interactive', Boolean(interactive), dismissToGame),
-  dismissBackdrop: () => ipcRenderer.invoke('overlay:backdrop-click'),
+  dismissBackdrop: (point) => ipcRenderer.invoke('overlay:backdrop-click', point),
   setHoverPassthrough: (allowClick) => ipcRenderer.send('overlay:hover-passthrough', Boolean(allowClick)),
   notifyRendererReady: () => ipcRenderer.send('overlay:renderer-ready'),
   getAppVersion: () => invoke('overlay:get-app-version'),

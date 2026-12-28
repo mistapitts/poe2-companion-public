@@ -661,7 +661,7 @@ function applyHubSettings({ settings, agentInboxWarnings = [] } = {}) {
     clearTradeResults();
     if ($('price-search-btn')) $('price-search-btn').disabled = false;
     if ($('price-search-status')) $('price-search-status').textContent = settings.tradeBrowserOnlyMode === true
-      ? 'Browser-only mode is on. Select Search PoE2 Trade to prepare an official link.' : '';
+      ? '“Use the trade website only on this PC” is on. Select Prepare Trade link to prepare an official link.' : '';
   }
   followSettingsLeague();
   if (previousLeague && previousLeague !== settings.poe2League) {
@@ -2669,7 +2669,7 @@ function showPauseAnswer(answer) {
 function chatScrollParents(el) {
   const parents = [];
   for (let node = el.parentElement; node; node = node.parentElement) {
-    if (node.matches?.('.tab-view, #build-sub-coach')) parents.push(node);
+    if (node.matches?.('.tab-view, #build-sub-coach, #build-main-content')) parents.push(node);
   }
   return parents;
 }
@@ -6050,7 +6050,7 @@ function attachPriceItemPreview(row, listing, url, actions = row) {
 }
 
 
-const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open on Trade \u2197 to view listings in your browser.';
+const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open Trade Listing \u2197 to view listings in your browser.';
 
 function updatePriceBrowserModeControls() {
   const search = $('price-search-btn');
@@ -7704,7 +7704,12 @@ async function init() {
     // dismissal and invalidate this click's pending focus return.
     e.stopPropagation();
     e.preventDefault();
-    if (e.isTrusted && state.modalOpen) void api.dismissBackdrop?.().catch(() => {});
+    if (e.isTrusted && state.modalOpen) {
+      const point = Number.isFinite(e.screenX) && Number.isFinite(e.screenY)
+        ? { x: Math.round(e.screenX), y: Math.round(e.screenY) }
+        : null;
+      void api.dismissBackdrop?.(point).catch(() => {});
+    }
   });
   $('tutorial-shell').addEventListener('mousedown', (e) => { if (e.target === $('tutorial-shell')) closeTutorial(true); });
 

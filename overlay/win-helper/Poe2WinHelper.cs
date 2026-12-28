@@ -1094,6 +1094,7 @@ namespace Poe2WinHelper
             }
             if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || !Native.IsWindowVisible(hwnd)) return "not-found";
             if (Native.IsIconic(hwnd)) return "minimized";
+            if (!IsWindowOnScreen(hwnd)) return "not-found";
             uint pid;
             if (Native.GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0) return "not-found";
             try
@@ -1115,7 +1116,7 @@ namespace Poe2WinHelper
             {
                 Native.RECT rect;
                 uint checkedPid;
-                if (!Native.GetWindowRect(hwnd, out rect) || Native.IsIconic(hwnd) || !Native.IsWindowVisible(hwnd) ||
+                if (!Native.GetWindowRect(hwnd, out rect) || Native.IsIconic(hwnd) || !IsWindowOnScreen(hwnd) ||
                     Native.GetWindowThreadProcessId(hwnd, out checkedPid) == 0 || checkedPid != pid) return "not-found";
                 long width = (long)rect.Right - rect.Left;
                 long height = (long)rect.Bottom - rect.Top;
@@ -1189,6 +1190,21 @@ namespace Poe2WinHelper
             return false;
         }
 
+        private static IntPtr FindNonOverlayWindowUnderPoint(int x, int y, uint overlayPid)
+        {
+            var hwnd = Native.GetTopWindow(IntPtr.Zero);
+            for (int i = 0; hwnd != IntPtr.Zero && i < MaxWindowsInOrder; i++, hwnd = Native.GetWindow(hwnd, Native.GW_HWNDNEXT))
+            {
+                Native.RECT rect;
+                if (!IsWindowOnScreen(hwnd) || GetWindowProcessId(hwnd) == overlayPid ||
+                    (Native.GetWindowLongPtrSafe(hwnd, Native.GWL_EXSTYLE) & Native.WS_EX_TRANSPARENT) != 0 ||
+                    !Native.GetWindowRect(hwnd, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top ||
+                    x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) continue;
+                return hwnd;
+            }
+            return IntPtr.Zero;
+        }
+
         // Read-only query ("x y overlayPid", in physical pixels): is the game the very first window under this point,
         // once the overlay itself is left out? Its rectangle alone does not tell, because another window can cover it.
         private static string DescribeWindowUnderPoint(string arg)
@@ -1204,16 +1220,8 @@ namespace Poe2WinHelper
             if (before == IntPtr.Zero) return "{\"ok\":false,\"error\":\"unsupported\"}";
             try
             {
-                var hwnd = Native.GetTopWindow(IntPtr.Zero);
-                for (int i = 0; hwnd != IntPtr.Zero && i < MaxWindowsInOrder; i++, hwnd = Native.GetWindow(hwnd, Native.GW_HWNDNEXT))
-                {
-                    Native.RECT rect;
-                    if (!IsWindowOnScreen(hwnd) || GetWindowProcessId(hwnd) == overlayPid ||
-                        (Native.GetWindowLongPtrSafe(hwnd, Native.GWL_EXSTYLE) & Native.WS_EX_TRANSPARENT) != 0 ||
-                        !Native.GetWindowRect(hwnd, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top ||
-                        x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) continue;
-                    return IsVerifiedPoe2Window(hwnd) && !IsOutOfReach((int)GetWindowProcessId(hwnd)) ? "{\"ok\":true,\"underPoint\":\"poe2\"}" : "{\"ok\":true,\"underPoint\":\"other\"}";
-                }
+                var hwnd = FindNonOverlayWindowUnderPoint(x, y, overlayPid);
+                if (hwnd != IntPtr.Zero && IsVerifiedPoe2Window(hwnd) && !IsOutOfReach((int)GetWindowProcessId(hwnd))) return "{\"ok\":true,\"underPoint\":\"poe2\"}";
                 return "{\"ok\":true,\"underPoint\":\"other\"}";
             }
             finally
@@ -1222,16 +1230,19 @@ namespace Poe2WinHelper
             }
         }
 
-        // "overlayHwnd overlayPid": moves only a window of the overlay itself, to right behind the app in front. That app then
-        // gets its clicks, and the overlay stays visible and clickable beside it. It never goes behind the game or the desktop,
-        // where it would be gone.
+        // "overlayHwnd overlayPid [x y]": moves only a window of the overlay itself, to right behind the app in front
+        // (or the visible non-game window under the clicked backdrop point if the overlay still owns foreground).
+        // That app then gets its clicks, and the overlay stays visible and clickable beside it. Never goes behind PoE 2 or desktop.
         private static string LowerOverlayBehindForeground(string arg)
         {
             var fields = (arg ?? "").Split(' ');
             ulong handle = 0;
             uint overlayPid = 0;
+            int px = 0, py = 0;
+            bool hasPoint = fields.Length == 4;
             bool isHex = fields[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase);
-            if (fields.Length != 2 || !uint.TryParse(fields[1], out overlayPid) ||
+            if ((fields.Length != 2 && !hasPoint) || !uint.TryParse(fields[1], out overlayPid) ||
+                (hasPoint && (!int.TryParse(fields[2], out px) || !int.TryParse(fields[3], out py))) ||
                 !ulong.TryParse(isHex ? fields[0].Substring(2) : fields[0],
                     isHex ? System.Globalization.NumberStyles.AllowHexSpecifier : System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out handle)) return "{\"ok\":false,\"error\":\"bad-arguments\"}";
@@ -1246,6 +1257,10 @@ namespace Poe2WinHelper
                 const uint orderOnly = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
                 if (!Native.SetWindowPos(overlay, Native.HWND_NOTOPMOST, 0, 0, 0, 0, orderOnly)) return "{\"ok\":false,\"error\":\"refused\"}";
                 var fg = Native.GetForegroundWindow();
+                if (hasPoint && (fg == IntPtr.Zero || fg == overlay || GetWindowProcessId(fg) == overlayPid))
+                {
+                    fg = FindNonOverlayWindowUnderPoint(px, py, overlayPid);
+                }
                 bool behind = fg != IntPtr.Zero && fg != overlay && GetWindowProcessId(fg) != overlayPid &&
                     !IsVerifiedPoe2Window(fg) && !IsDesktopWindow(fg) &&
                     // Once it is behind, moving it again would lift it over the other apps behind the one in front.
