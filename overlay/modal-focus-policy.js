@@ -7,8 +7,8 @@ function pointInGameWindow(point, rect) {
     point.y >= rect.y && point.y < rect.y + rect.height;
 }
 
-function canCloseToGame({ active, auxiliary, insideGrace, overlayFocused, verifiedGame }) {
-  return active === true && !auxiliary && !insideGrace && !overlayFocused && verifiedGame === true;
+function canCloseToGame({ active, auxiliary, insideGrace, overlayFocused, observedOverlayFocus, verifiedGame }) {
+  return active === true && observedOverlayFocus === true && !auxiliary && !insideGrace && !overlayFocused && verifiedGame === true;
 }
 
 module.exports = { pointInGameWindow, canCloseToGame };

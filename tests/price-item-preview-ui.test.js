@@ -276,7 +276,7 @@ test('boot-time null settings are safe and only exact official search hosts are 
   h.run('fillSettingsForm()');
   assert.equal(h.get('set-trade-browser-only').checked,false);
   h.render(quote({browserOnly:true,queryMeta:{tradeUrl:otherOfficial}}));
-  assert.match(h.get('price-auto-status').textContent,/Trade browser-only mode is on/);
+  assert.match(h.get('price-auto-status').textContent,/Use the trade website only on this PC.*is on/);
   assert.ok(h.get('price-auto-wider-btn').classList.contains('hidden'));
   h.run("openOfficialPriceTradeUrl('https://example.invalid/trade/search/poe2/Standard/fixture')");
   h.run("openOfficialPriceTradeUrl('https://pathofexile2.com/news')");

@@ -362,7 +362,14 @@ test('RC26 tray Settings preserves the previous application and older helpers us
   app.helper.replies.FOREGROUND_OWNER = 'unknown';
   await page.receive('overlay:open-drawer', { tab: 'guide' });
   await page.click('close-btn');
-  await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'legacy focus return');
+  await app.sleep(100);
+  assert.equal(app.helper.sent('FOCUS_POE').length,0,'an older helper cannot return a panel opened outside the game');
+  app.helper.foreground = 'Path of Exile 2';
+  await app.pollFocus();
+  await page.receive('overlay:open-drawer', { tab: 'guide' });
+  app.helper.foreground = 'PoE2 Companion';
+  await page.click('close-btn');
+  await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'legacy return for a game-origin panel');
   assert.match(app.helper.sent('FOCUS_POE')[0].arg, /^\d+$/);
 });
 
@@ -1140,7 +1147,7 @@ test('Strugglescream requires both anoints before and after explicit pagination'
   assert.equal(queries.length, 1);
 });
 
-test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t => {
+test('Only Show in PoE 2 backgrounds but keeps the open drawer after leaving external Trade', async t => {
   const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
   const { app } = page;
   await page.receive('overlay:open-drawer', { tab: 'guide' });
@@ -1151,9 +1158,11 @@ test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t
   app.helper.foreground = 'Trade - Path of Exile';
   await app.pollFocus();
   assert.equal(app.windows[0].isVisible(), true);
-  app.helper.foreground = 'Notepad';
+  app.helper.foreground = 'Discord';
   await app.pollFocus();
-  assert.equal(app.windows[0].isVisible(), false);
+  assert.equal(app.windows[0].isVisible(),true);
+  assert.equal(app.windows[0].onTop,false);
+  assert.equal(app.windows[0].ignoresMouse,false);
 });
 
 test('Strugglescream applies exact finished-item price bounds on both user-requested pages', async () => {
@@ -1202,7 +1211,7 @@ test('Unresolved Rare anoint still requires a modifiable amulet and leaves room 
   assert.deepEqual(result.omittedAnointments, [anoints[0]]);
 });
 
-test('Trade handoff survives loading but releases unrelated tabs and browser shortcuts immediately', async t => {
+test('Trade handoff preserves the panel behind loading and unrelated tabs without stealing browser shortcuts', async t => {
   const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
   const { app } = page;
   let now = Date.now();
@@ -1214,7 +1223,8 @@ test('Trade handoff survives loading but releases unrelated tabs and browser sho
       now += quick || title === 'Video' ? 150 : 3000;
       app.helper.foreground = title + ' - Google Chrome';
       await app.pollFocus();
-      assert.equal(app.windows[0].isVisible(), title !== 'Other tab', title);
+      assert.equal(app.windows[0].isVisible(),true,title);
+      assert.equal(app.windows[0].onTop,false,title);
       assert.ok(!app.hotkeys.has('Alt+L'), title);
     }
   }
@@ -1292,7 +1302,7 @@ test('Strugglescream stays exact and revalues later-page bids using the latest v
   assert.equal(rates.queries.length, 1);
 });
 
-test('Opening a second listing tolerates loading titles but leaving Trade ends the handoff', async t => {
+test('Opening a second listing preserves the backgrounded panel through loading and unrelated tabs', async t => {
   for (const other of ['Just a moment...', 'Path of Exile 2 Trade Guide - YouTube']) {
     const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
     const { app } = page;
@@ -1308,7 +1318,9 @@ test('Opening a second listing tolerates loading titles but leaving Trade ends t
     await open('second');
     for (const title of ['Trade - Path of Exile', 'Untitled - Google Chrome', 'Mozilla Firefox',
       'New tab and 3 more pages - Microsoft Edge', 'Trade - Path of Exile']) await focus(title, true);
-    await focus(other + ' - Google Chrome', false);
+    await focus(other + ' - Google Chrome', true);
+    assert.equal(app.windows[0].onTop,false);
+    assert.equal(app.windows[0].ignoresMouse,false);
   }
   const app = await startMainApp(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: false, hotkeys: { drawer: 'Ctrl+L' } } });
   app.helper.foreground = 'Path of Exile 2';

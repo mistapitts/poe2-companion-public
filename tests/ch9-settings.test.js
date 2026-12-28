@@ -169,3 +169,10 @@ test('Public keeps its explicit Model Council switch without adding a fictional 
   assert.match(direct, /useCouncil: useCouncilNow,/);
   assert.match(server, /if \(useCouncil === true\) \{\s*councilMeta = await runPublicModelCouncil\(/);
 });
+
+test('the Public browser setting remains local and shared standing-review settings stay out of this edition', () => {
+  assert.match(html,/id="set-trade-browser-only"[^>]*>\s*Use the trade website only on this PC/);
+  const server = read('hub','server.js');
+  const cfg = read('hub','config.js');
+  assert.doesNotMatch(html + server + cfg, /council-standing-v1|coachStandingReviewVersion|unlimitedTurnApproved/);
+});

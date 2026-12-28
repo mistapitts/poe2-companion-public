@@ -21,11 +21,13 @@ function declaration(name) {
 }
 
 function mockBackdrop({ bounds, cursor = { x: -119, y: 103 }, bridge = true, focused = true,
-  auxiliary = false, afterQuery = () => {}, afterFocus = () => {}, accepted = true, identity = "game", conversion } = {}) {
-  const events = [];
+  auxiliary = false, afterQuery = () => {}, afterFocus = () => {}, afterIdentity = () => {}, accepted = true, identity = "game", foreground = "Path of Exile 2", conversion } = {}) {
+  const events = [], timers = [];
   let queries = 0, attempts = 0;
   const sandbox = vm.createContext({
     pointInGameWindow, backdropPending: false, focusCheckGen: 1, foregroundTransitionGen: 0,
+    overlayBlurGen: 0, isPoe2GameTitle: title => title === 'Path of Exile 2',
+    setTimeout: (run, ms) => timers.push({run, ms}),
     externalSnipActive: false, modalOrEditInteractive: true, lastPoe2Focused: false, returnFocusToPoe2OnClose: false,
     mainWindow: { isDestroyed: () => false, isFocused: () => focused },
     screen: {
@@ -36,14 +38,20 @@ function mockBackdrop({ bounds, cursor = { x: -119, y: 103 }, bridge = true, foc
     winInput: bridge ? {
       getPoe2WindowBounds: async () => { queries += 1; afterQuery(sandbox); return bounds; },
       focusPoe2: async () => { attempts += 1; afterFocus(sandbox); return accepted; },
-      getForegroundPoe2Identity: async () => identity,
-      getPoe2ForegroundIdentity: async () => identity,
+      getForegroundPoe2Identity: async () => { afterIdentity(sandbox); return identity; },
+      getPoe2ForegroundIdentity: async () => { afterIdentity(sandbox); return identity; },
+      getForegroundOwner: async () => foreground === 'Taskbar' ? 'shell' : 'unrelated-process',
+      getActiveWindowTitle: async options => { if (options) options.known = true; return foreground; },
     } : {},
     sendToRenderer: (event, data) => events.push({ event, data }),
-    setOverlayInteractive: (...args) => events.push({ close: args }),
+    setOverlayInteractive: (...args) => {
+      sandbox.modalOrEditInteractive = false;
+      sandbox.focusCheckGen += 1;
+      events.push({ close: args });
+    },
   });
   vm.runInContext(declaration('dismissOverlayBackdrop'), sandbox);
-  return { run: () => vm.runInContext('dismissOverlayBackdrop()', sandbox), events, queries: () => queries, attempts: () => attempts };
+  return { run: () => vm.runInContext('dismissOverlayBackdrop()', sandbox), timers, events, queries: () => queries, attempts: () => attempts };
 }
 
 test('geometry uses a finite window rectangle, including negative monitor coordinates and half-open edges', () => {
@@ -57,10 +65,10 @@ test('geometry uses a finite window rectangle, including negative monitor coordi
 });
 
 test('a passive blur cannot close the overlay without verified game focus and eligible state', () => {
-  const eligible = { active: true, auxiliary: false, insideGrace: false, overlayFocused: false, verifiedGame: true };
+  const eligible = { active: true, auxiliary: false, insideGrace: false, overlayFocused: false, observedOverlayFocus: true, verifiedGame: true };
   assert.equal(canCloseToGame(eligible), true);
   for (const [key, value] of Object.entries({
-    active: false, auxiliary: true, insideGrace: true, overlayFocused: true, verifiedGame: null,
+    active: false, auxiliary: true, insideGrace: true, overlayFocused: true, observedOverlayFocus: false, verifiedGame: null,
   })) assert.equal(canCloseToGame({ ...eligible, [key]: value }), false, key);
 });
 
@@ -84,7 +92,7 @@ test('outside rect, no bridge, lost focus, busy capture, and stale generation do
   for (const options of [
     { bounds, cursor: { x: -19, y: 103 } }, { bounds, bridge: false }, { bounds, focused: false },
     { bounds, auxiliary: true }, { bounds, afterQuery: state => { state.focusCheckGen += 1; } }, { bounds: null },
-    { bounds, afterQuery: state => { state.foregroundTransitionGen += 1; } },
+    { bounds, afterQuery: state => { state.overlayBlurGen += 1; } },
   ]) {
     const f = mockBackdrop(options);
     assert.equal((await f.run()).ok, false);
@@ -109,7 +117,7 @@ test('external focus disarms game return and keeps the panel visible; actual pan
   const calls = [];
   const sandbox = vm.createContext({
     modalOrEditInteractive: true, externalAppBackgrounded: false, externalSnipActive: false,
-    returnFocusToPoe2OnClose: true, gameReturnOnRefocus: true, externalTradeHandoff: false,
+    returnFocusToPoe2OnClose: true, gameReturnOnRefocus: true, externalTradeHandoff: false, observedOverlayFocus: false,
     escapeCheckGen: 0, modalEscapeForegroundAllowed: false,
     suspendOverlayEscape: () => calls.push('suspend'), syncModalEscapeShortcut: () => calls.push('restore'),
     mainWindow: {
@@ -197,7 +205,7 @@ test('refocusing the Companion undoes click-through left by an external Trade ha
   const calls = [];
   const sandbox = vm.createContext({
     modalOrEditInteractive:true, externalTradeHandoff:true, externalAppBackgrounded:true,
-    externalSnipActive:false, gameReturnOnRefocus:false, escapeCheckGen:0,
+    externalSnipActive:false, gameReturnOnRefocus:false, escapeCheckGen:0, observedOverlayFocus:false,
     modalEscapeForegroundAllowed:false, syncModalEscapeShortcut() {},
     mainWindow:{ isDestroyed:() => false, setIgnoreMouseEvents:value => calls.push(['clickThrough', value]),
       setAlwaysOnTop:(...args) => calls.push(['top', ...args]) },
@@ -227,7 +235,7 @@ test('a foreground transition during a monitor answer cannot dispatch stale game
   let endMonitor;
   const calls = [];
   const sandbox = vm.createContext({
-    focusCheckGen:1, foregroundTransitionGen:0, observedForegroundTitle:null, shutdownInProgress:false,
+    focusCheckGen:1, foregroundTransitionGen:0, observedForegroundTitle:null, shutdownInProgress:false, externalTradeHandoff:false,
     unansweredTitles:0, unansweredIdentities:0, lastPoe2Focused:false, lastPoe2Running:true,
     frontWindow:'overlay', gameBehindTray:false, hasOverlayBeenInFront:true, modalOrEditInteractive:true,
     lastHotkeyCheckAt:10000, lastShortcutRetryAt:0, lastMonitorCheckAt:0, lastRunningCheckAt:0,
@@ -247,4 +255,64 @@ test('a foreground transition during a monitor answer cannot dispatch stale game
   endMonitor();
   await pending;
   assert.deepEqual(calls, []);
+});
+
+test('a panel never granted foreground stays open after grace; a verified earlier focus permits passive closure', () => {
+  const events = [];
+  const sandbox = vm.createContext({
+    canCloseToGame, focusCheckGen:1, backdropPending:false, tradeReturnedToGame:false,
+    observedOverlayFocus:false, hasOverlayBeenInFront:false,
+    mainWindow:{isDestroyed:() => false, isFocused:() => false},
+    modalOrEditInteractive:true, modalFocusAuxiliaryBusy:() => false, suppressBlurCloseUntil:0,
+    returnFocusToPoe2OnClose:false, lastPoe2Focused:false,
+    sendToRenderer:(...args) => events.push(args), setOverlayInteractive() {},
+  });
+  vm.runInContext(declaration('closeWhenGameAlreadyFocused'), sandbox);
+  assert.equal(sandbox.closeWhenGameAlreadyFocused(1,true),false);
+  assert.deepEqual(events,[]);
+  sandbox.observedOverlayFocus = sandbox.hasOverlayBeenInFront = true;
+  assert.equal(sandbox.closeWhenGameAlreadyFocused(1,true),true);
+  assert.equal(events.length,1);
+});
+
+test('early Backdrop click tolerates its own focus changes, settles immediately, and only corrects verified taskbar focus', async () => {
+  const bounds = {x:-120,y:100,width:100,height:25};
+  const f = mockBackdrop({ bounds,
+    afterQuery: state => { state.foregroundTransitionGen++; },
+    afterFocus: state => { state.foregroundTransitionGen++; },
+    afterIdentity: state => { state.foregroundTransitionGen++; },
+  });
+  assert.equal((await f.run()).ok,true);
+  assert.equal(f.attempts(),1);
+  assert.equal(f.events.length,2);
+  assert.equal(publicEdition ? f.events[1].close[2] : f.events[1].close[1].gameAlreadyFocused,true);
+  assert.equal(f.timers[0].ms,60);
+  await f.timers[0].run();
+  assert.equal(f.attempts(),1);
+  const shell = mockBackdrop({bounds, foreground:'Taskbar'});
+  assert.equal((await shell.run()).ok,true);
+  await shell.timers[0].run();
+  assert.equal(shell.attempts(),2);
+  const foreign = mockBackdrop({bounds, foreground:'Discord', afterIdentity: state => { state.foregroundTransitionGen++; }});
+  assert.equal((await foreign.run()).ok,false);
+  assert.deepEqual(foreign.events,[]);
+});
+
+test('external Trade stays open and goes behind slow browsers and other apps without staying click-through', () => {
+  const calls = [];
+  const sandbox = vm.createContext({
+    modalOrEditInteractive:true, externalTradeHandoff:true, snipInProgress:false,
+    returnFocusToPoe2OnClose:true, externalAppBackgrounded:false, externalSnipActive:false,
+    suspendOverlayEscape() {},
+    mainWindow:{isDestroyed:() => false,isVisible:() => true,isFocused:() => false,
+      setAlwaysOnTop:value => calls.push(['top',value]),
+      setIgnoreMouseEvents:value => calls.push(['ignoreMouse',value])},
+  });
+  vm.runInContext(['showOverlayWhereItBelongs','isExternalSnipToolTitle','keepModalForOtherApp','restorePassiveHudAfterSnip'].map(declaration).join('\n'),sandbox);
+  for (const title of ['Previous tab - Google Chrome','Just a moment...','Discord']) {
+    sandbox.showOverlayWhereItBelongs(title,{}, {inPoe2:false,inOverlay:false,inTradeWin:false});
+  }
+  assert.equal(sandbox.modalOrEditInteractive,true);
+  assert.equal(sandbox.externalTradeHandoff,true);
+  assert.deepEqual(calls,[['top',false],['ignoreMouse',false],['ignoreMouse',false],['ignoreMouse',false]]);
 });

@@ -326,7 +326,7 @@ test('RC16 the overlay can be clicked after a Trade page was opened in the brows
     await bringToFront(app, BROWSER);
     t.mock.timers.tick(4000);
     await bringToFront(app, BROWSER);
-    assert.deepEqual([win.ignoresMouse, win.onTop, app.sentTo('overlay:force-close-modal').length], [onlyShowInPoe2, false, 0], 'An overlay that stays next to the browser stays usable');
+    assert.deepEqual([win.ignoresMouse, win.onTop, app.sentTo('overlay:force-close-modal').length], [false, false, 0], 'The backgrounded panel stays open and is no longer click-through');
     await bringToFront(app, COMPANION);
     assert.deepEqual([win.ignoresMouse, win.onTop], [false, true], `RC15 let every click through until the next hotkey (only in game: ${onlyShowInPoe2})`);
   }
