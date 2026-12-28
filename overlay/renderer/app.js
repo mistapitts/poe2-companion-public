@@ -2669,7 +2669,7 @@ function showPauseAnswer(answer) {
 function chatScrollParents(el) {
   const parents = [];
   for (let node = el.parentElement; node; node = node.parentElement) {
-    if (node.matches?.('.tab-view, #build-sub-coach, #build-main-content')) parents.push(node);
+    if (node.matches?.('.tab-view, .build-stage, #build-sub-coach, #build-main-content')) parents.push(node);
   }
   return parents;
 }
@@ -4032,6 +4032,17 @@ function renderAskChatThread({ force = false } = {}) {
   const el = $('ask-chat-thread');
   if (!el) return;
   const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(el) ?? true;
+  let scrollAnchor = null;
+  if (!force && !wasNearBottom && el.scrollTop > 0 && typeof el.getBoundingClientRect === 'function') {
+    const elTop = el.getBoundingClientRect().top;
+    for (const node of el.querySelectorAll?.('[data-msg-key]') || []) {
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > elTop + 1) {
+        scrollAnchor = { key: node.dataset.msgKey, offset: rect.top - elTop };
+        break;
+      }
+    }
+  }
   const store = loadAskChatStore();
   if (!store.active.length && !state.askCoachMode) {
     el.classList.add('hidden');
@@ -4042,11 +4053,13 @@ function renderAskChatThread({ force = false } = {}) {
   if (store.archived.length > 0) {
     blocks.push(`<div class="ask-archive-divider" id="ask-archive-jump-btn">📦 Earlier Messages Have Been Archived — Check "Knowledge Base" Tab for Archived Messages</div>`);
   }
-  for (const m of store.active) {
+  for (let idx = 0; idx < store.active.length; idx += 1) {
+    const m = store.active[idx];
+    const msgKey = `${m.role || ''}|${m.ts || ''}|${m.optimisticId || m.sourceQuestionId || ''}|${String(m.text || '').slice(0, 48)}`;
     if (m.role === 'transfer') {
-      blocks.push(`<div class="ask-transfer-card"><strong>⚔️ Transferring you to your Build Coach</strong><div class="small" style="margin-top:3px;">${escapeHtml(m.text)}</div></div>`);
+      blocks.push(`<div class="ask-transfer-card" data-msg-key="${escapeHtml(msgKey)}"><strong>⚔️ Transferring you to your Build Coach</strong><div class="small" style="margin-top:3px;">${escapeHtml(m.text)}</div></div>`);
     } else if (m.role === 'user') {
-      blocks.push(`<div class="coach-msg user"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
+      blocks.push(`<div class="coach-msg user" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
     } else {
       const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims) || '';
       const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
@@ -4072,13 +4085,18 @@ function renderAskChatThread({ force = false } = {}) {
             `;
           }).join('')
         : '';
-      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
+      blocks.push(`<div class="coach-msg assistant" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
     }
   }
   if (unsavedAskChat) {
     blocks.push('<div class="ask-chat-unsaved">⚠ The app could not save this chat. It stays here until you close PoE2 Companion.</div>');
   }
   el.innerHTML = blocks.join('');
+  if (scrollAnchor) {
+    const elTop = el.getBoundingClientRect().top;
+    const target = [...(el.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
+    if (target) el.scrollTop = Math.max(0, el.scrollTop + (target.getBoundingClientRect().top - elTop) - scrollAnchor.offset);
+  }
   addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
   el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
@@ -4870,7 +4888,7 @@ function selectedAiModel() {
     || (state.hubSettings?.aiProvider === provider && state.hubSettings.aiModel) || state.providers.find((p) => p.id === provider)?.defaultModel || '';
 }
 
-function syncEffortLimit(select, model) {
+function syncEffortLimit(select, model, modelFieldId = '') {
   const maximum = select?.querySelector?.('option[value="max"]');
   if (!maximum) return;
   const isSol = /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '').trim());
@@ -4878,8 +4896,9 @@ function syncEffortLimit(select, model) {
   maximum.hidden = isSol;
   if (isSol && select.value === 'max') {
     select.value = 'xhigh';
+    const overrideModelId = modelFieldId || (select.id?.startsWith('ai-ov-') ? select.id.replace(/-effort$/, '-model') : '');
     if (typeof isEdited === 'function' && typeof markEdited === 'function' &&
-        (isEdited('ai-model-select') || isEdited('ai-provider-select') || isEdited(select.id))) {
+        (isEdited('ai-model-select') || isEdited('ai-provider-select') || isEdited(select.id) || (overrideModelId && isEdited(overrideModelId)))) {
       markEdited(select);
     }
   }
@@ -4887,9 +4906,9 @@ function syncEffortLimit(select, model) {
 
 function syncAiEffortLimits() {
   const model = selectedAiModel();
-  syncEffortLimit($('ai-default-effort'), model);
+  syncEffortLimit($('ai-default-effort'), model, 'ai-model-select');
   for (const key of AI_FEATURES) {
-    syncEffortLimit($('ai-ov-' + key + '-effort'), $('ai-ov-' + key + '-model')?.value || model);
+    syncEffortLimit($('ai-ov-' + key + '-effort'), $('ai-ov-' + key + '-model')?.value || model, 'ai-ov-' + key + '-model');
   }
 }
 

@@ -964,6 +964,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
   if (backdropPending || externalAppBackgrounded || overlayInputYielded || !modalOrEditInteractive || !win ||
       win.isDestroyed() || !win.isFocused() || modalFocusAuxiliaryBusy()) return { ok: false };
   const session = focusCheckGen;
+  const startBlur = overlayBlurGen;
   // Not the blur count: handing over to the game is itself a blur.
   const currentSession = () => mainWindow === win && !win.isDestroyed() && session === focusCheckGen &&
     modalOrEditInteractive && !externalAppBackgrounded && !externalSnipActive && !modalFocusAuxiliaryBusy();
@@ -974,14 +975,17 @@ async function dismissOverlayBackdrop(clickPoint = null) {
   const point = typeof screen.dipToScreenPoint === 'function' ? screen.dipToScreenPoint(rawCursor) : rawCursor;
   const stepBack = async () => {
     if (!currentSession()) return;
+    if (overlayBlurGen !== startBlur && win.isFocused()) return;
     const title = typeof winInput?.getActiveWindowTitle === 'function'
       ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
       : '';
     if (!currentSession()) return;
+    if (overlayBlurGen !== startBlur && win.isFocused()) return;
     const snipper = typeof isExternalSnipToolFocused === 'function'
       ? await isExternalSnipToolFocused(title, { allowProcessProbe: true })
       : false;
     if (!currentSession()) return;
+    if (overlayBlurGen !== startBlur && win.isFocused()) return;
     if (snipper) {
       keepModalForOtherApp(true);
       return;
@@ -998,14 +1002,17 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     const underPoe2 = await winInput.isPoe2DirectlyUnderPoint(point, process.pid);
     if (!currentSession()) return { ok: false };
     if (underPoe2 === 'elevated') {
+      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       const title = typeof winInput?.getActiveWindowTitle === 'function'
         ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
         : '';
       if (!currentSession()) return { ok: false };
+      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       const snipper = typeof isExternalSnipToolFocused === 'function'
         ? await isExternalSnipToolFocused(title, { allowProcessProbe: true })
         : false;
       if (!currentSession()) return { ok: false };
+      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       if (snipper) {
         keepModalForOtherApp(true);
         return { ok: false };
@@ -1052,8 +1059,9 @@ async function dismissOverlayBackdrop(clickPoint = null) {
 function isExternalSnipToolTitle(title) {
   const clean = String(title || '').trim();
   if (!clean) return false;
-  if (/\s[-–—|]\s(?:google chrome|microsoft edge|mozilla firefox|brave|opera|vivaldi|arc|chromium|safari)\b/i.test(clean)) return false;
-  return /^(?:snipping tool|screen snipping|screen clipping|snip & sketch|adobe express|sharex|greenshot|lightshot|gyazo|snagit)\b|\b(?:snipping tool|adobe express)\b/i.test(clean);
+  if (/\s[-–—|]\s(?:google chrome|microsoft edge|mozilla firefox|brave|opera|vivaldi|arc|chromium|safari|notepad(?:\+\+)?|wordpad|visual studio code|cursor|sublime text|microsoft word|libreoffice(?:\s+\w+)?)\b/i.test(clean)) return false;
+  if (/^\*?\s*[^-–—|]+\.(?:txt|md|json|js|ts|py|log|html|css|xml|csv|pdf|docx?|xlsx?|png|jpe?g|gif|webp|bmp)\b/i.test(clean)) return false;
+  return /^(?:snipping tool(?:\s+overlay)?|screen snipping|screen clipping|snip & sketch|adobe express|sharex|greenshot|lightshot|gyazo|snagit)(?:$|\s+[-–—|]|\s+\()/i.test(clean);
 }
 
 function isTransientWindowsShellTitle(title) {
@@ -2049,8 +2057,9 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
 
   if (modalOrEditInteractive) {
     if (externalTradeHandoff) {
+      const tradeLaunchExpired = typeof externalLaunchAt === 'number' && externalLaunchAt > 0 && Date.now() - externalLaunchAt >= 2500;
       if (inOverlay && mainWindow.isFocused()) restoreFocusedModal();
-      else if (externalTradeSawOtherApp && inPoe2 && verifiedGame === true) raisePanelAboveGame();
+      else if (inPoe2 && (externalTradeSawOtherApp || tradeLaunchExpired)) raisePanelAboveGame();
       else if (!inPoe2 && !inOverlay && !inTradeWin && otherAppForeground) {
         // Browser loading and unrelated apps both leave the panel open, but
         // backgrounded. Keep native Trade/game hotkey scoping separate.
@@ -3361,7 +3370,7 @@ function registerAcceptedRuntimeIpc() {
     let logBoundary;
     try { logBoundary = logWatcher?.markTradeBoundary(); } catch { /* log unavailable */ }
     const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea, logBoundary });
-    if (generation === focusCheckGen && modalOrEditInteractive && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
+    if (generation === focusCheckGen && modalOrEditInteractive && !externalSnipActive && !snipInProgress && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
       externalTradeSawOtherApp = false;
       externalLaunchAt = Date.now();

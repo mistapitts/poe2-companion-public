@@ -1593,7 +1593,8 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: rgba(14, 13, 15, 0.55);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1615,7 +1616,7 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
 .build-stage > .build-goal-card, .build-stage > .build-agent-answers { max-height: 45%; }
 .build-stage .build-sub-pane { flex: 1; min-height: 160px; overflow-y: auto; padding-right: 4px; }
 .build-stage .build-coach-pane { overflow-y: auto; }
-.build-coach-thread { flex: 1 1 auto; min-height: 320px; max-height: none; }
+.build-coach-thread { flex: 1 1 auto; min-height: 180px; max-height: none; }
 .build-coach-composer, .build-coach-starters, .build-coach-chips { flex-shrink: 0; }
 .build-locate-prompt {
   display: inline-flex;

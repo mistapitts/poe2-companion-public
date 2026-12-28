@@ -685,4 +685,40 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   assert.equal(snipExitBox.externalSnipActive, false);
   assert.equal(snipExitBox.overlayInputYielded, false);
   assert.deepEqual(snipExitCalls, ['topmost', 'clickable']);
+
+  // 10. Ordinary document titles (Snipping Tool.txt - Notepad) are NOT snipping tools
+  assert.equal(snipBox.isExternalSnipToolTitle('Snipping Tool.txt - Notepad'), false);
+  assert.equal(snipBox.isExternalSnipToolTitle('Snipping Tool'), true);
+  assert.equal(snipBox.isExternalSnipToolTitle('Screen Snipping'), true);
+
+  // 11. Trade launch with no focus transfer + direct return to PoE 2 (or elevated PoE 2) raises panel after 2.5s
+  let gameTradeNow = 60000;
+  const { box: gameTradeBox, calls: gameTradeCalls } = openPanel({
+    focused: false,
+    externalTradeHandoff: true,
+    externalTradeSawOtherApp: false,
+    externalAppBackgrounded: true,
+    externalLaunchAt: gameTradeNow,
+    overlayLowered: true,
+    overlayInputYielded: true,
+    Date: { now: () => gameTradeNow },
+    functions: ['showOverlayWhereItBelongs'],
+  });
+  gameTradeNow += 2600;
+  gameTradeBox.showOverlayWhereItBelongs('Path of Exile 2', {}, { inPoe2: true, inOverlay: false, inTradeWin: false, verifiedGame: false });
+  assert.equal(gameTradeBox.externalTradeHandoff, false);
+  assert.equal(gameTradeBox.overlayInputYielded, false);
+  assert.deepEqual(gameTradeCalls, ['topmost', 'clickable']);
+
+  // 12. Delayed backdrop snip title after Companion blur -> focus cycle NEVER makes focused panel click-through
+  let releaseTitle;
+  const lateSnip = mockBackdrop({ under: false });
+  lateSnip.sandbox.winInput.getActiveWindowTitle = () => new Promise((resolve) => { releaseTitle = resolve; });
+  const pendingLate = lateSnip.run();
+  await settle();
+  lateSnip.sandbox.overlayBlurGen += 1;
+  lateSnip.sandbox.actualFocus = true;
+  releaseTitle('Screen Snipping');
+  assert.equal((await pendingLate).ok, false);
+  assert.deepEqual(lateSnip.events, [], 'stale backdrop after blur+refocus must neither snip-lock nor lower');
 });
