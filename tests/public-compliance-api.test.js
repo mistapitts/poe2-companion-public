@@ -276,13 +276,13 @@ test('legal callback blocks pre-acceptance API activity; encrypted Gemini BYOK w
   assert.deepEqual(ask.sources, [source]);
   assert.deepEqual(ask.searchEntryPoint, { suggestions: [suggestion] });
   const build = parsePobXml('<PathOfBuilding2><Build level="60" className="Huntress" ascendClassName="Amazon"><PlayerStat stat="Life" value="1200"/></Build><Tree/><Skills/><Items activeItemSet="1"><Item id="1">Rarity: RARE\nFixture Boots\nTrimmed Greaves\n+25% to Fire Resistance</Item><ItemSet id="1"><Slot name="Boots" itemId="1"/></ItemSet></Items></PathOfBuilding2>', { characterNameHint: 'Fixture' });
-  const buildAsk = await post('/api/build/ask', { build, question: 'Fixture' }).then(r => r.json());
+  const buildAsk = await post('/api/build/ask', { build, question: 'Fixture', webSearch: true }).then(r => r.json());
   assert.equal(buildAsk.ok, true);
   assert.deepEqual(buildAsk.searchEntryPoint, { suggestions: [suggestion] });
   const triage = await post('/api/build/goal-triage', { build }).then(r => r.json());
   assert.equal(triage.ok, true);
   assert.deepEqual(triage.searchEntryPoint, { suggestions: [suggestion] });
-  const coach = await post('/api/build/chat', { build, question: 'Fixture coaching question' }).then(r => r.json());
+  const coach = await post('/api/build/chat', { build, question: 'Fixture coaching question', webSearch: true }).then(r => r.json());
   assert.equal(coach.ok, true);
   assert.deepEqual(coach.searchEntryPoint, { suggestions: [suggestion] });
   const advise = await post('/api/build/advise', { build }).then(r => r.json());

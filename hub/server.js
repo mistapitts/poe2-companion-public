@@ -18,7 +18,7 @@ const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbidde
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
-const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning } = require('./coach-action-verifier');
+const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
 const { coachLabAttributes } = require('./pob-parser');
@@ -2694,8 +2694,11 @@ function createLocalHubServer({
       }
       const parsed = parseStructuredCoachJson(raw.text);
       const written = typeof parsed?.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : String(raw.text).trim();
-      const verification = verifyCoachRecommendations({build,answer:written,changes:parsed?.changes,labAttributes});
-      const answer = [written,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
+      const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
+      const verification = verifyCoachRecommendations({build,answer:written,summaries,changes:parsed?.changes,labAttributes});
+      const checkedText=verification.blockRecommendations ? written.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
+        'Check the trade-offs before treating this as an upgrade') : written;
+      const answer = [checkedText,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
       res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
         tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
         ...(verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
@@ -3553,6 +3556,7 @@ function createLocalHubServer({
         if (typeof value!=='string') return [];
         const clean=value.slice(0,280).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069<>]/g,' ').trim();
         if (!clean) return [];
+        if (isEquipmentLimitWarning(clean)) return ['Jewel or equipment limit exceeded.'];
         if (/(?:\b\w+:\/\/|[A-Za-z]:[\\/]|(?:^|\s)[\\/](?=\S)|\S+@\S+\.\S+|\b(?:token|password|secret|authorization|api[ _-]?key)\s*[:=])/i.test(clean)) {
           return isSpiritShortageWarning(clean)?['Breaks Spirit reservation.']:
             isEquipmentRequirementWarning(clean)?['Cannot equip: a requirement is not met.']:[];
@@ -3564,12 +3568,20 @@ function createLocalHubServer({
         changes,anointments,skills,before:readStats(row.before,row.manaSustainDelta?.netBefore),
          after:readStats(row.after,row.manaSustainDelta?.netAfter),
         source:'pob2',measurementType:row.measurementType,
+        ...([1,2,3].includes(row.before.weaponSet) && row.before.weaponSet===row.after.weaponSet ?
+          {measuredWeaponSet:row.before.weaponSet}:{}),
         ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
         ...(Object.keys(delta).length ? {spiritDelta:delta} : {}),
         ...(warningRows.length ? {warnings:warningRows} : {}),
         ...(flaggedLoss('lostSkills') ? {lostSkills:['A dependent skill was lost.']} : {}),
         ...(flaggedLoss('lostTriggers') ? {lostTriggers:['A trigger link was lost.']} : {})}}];
     });
+  }
+
+  // A set-scoped stats receipt is shown only after matching its issued request below.
+  function arrayCoachSimRows(results) {
+    return (Array.isArray(results)?results:[]).filter(row=>!(row?.kind==='query' &&
+      normalizeQueryType(row.queryType)==='stats' && (row.measuredWeaponSet!==undefined || row.weaponSetApplied!==undefined)));
   }
 
   /** The gem, skill and stats lookups the Hub asked for in this turn: what the verifier may count as measured. */
@@ -3584,9 +3596,17 @@ function createLocalHubServer({
           (row.queryType && normalizeQueryType(row.queryType)!==type) ||
           (row.characterName && String(row.characterName).trim().toLowerCase()!==String(build.characterName).trim().toLowerCase())) return [];
       if (type==='stats') {
+        const requested=request.weaponSet;
+        const reported=row.measuredWeaponSet;
+        const current=coachActiveWeaponSet(build);
+        if (row.weaponSetApplied===false || reported!==undefined && row.stats?.weaponSet!==undefined && row.stats.weaponSet!==reported ||
+            requested!==undefined && (![1,2,3].includes(requested) || row.weaponSetApplied!==true || reported!==requested || !row.characterName) ||
+            requested===undefined && reported!==undefined && reported!==current) return [];
         const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
           .filter(([,value])=>typeof value==='number' && Number.isFinite(value)).slice(0,200);
-        return measured.length ? [{tool:'get_character_stats',ok:true,data:{characterName:build.characterName,stats:Object.fromEntries(measured)}}] : [];
+        return measured.length ? [{tool:'get_character_stats',ok:true,data:{characterName:build.characterName,stats:Object.fromEntries(measured),
+          ...([1,2,3].includes(reported)?{measuredWeaponSet:reported,weaponSetMatched:true,
+            ...([2,3].includes(row.weaponSetCount) && row.weaponSetCount>=reported ? {weaponSetCount:row.weaponSetCount} : {})}:{})}}] : [];
       }
       return [{tool:'run_pob_query',ok:true,data:{queryType:type,characterName:build.characterName,
         ...(type==='gems'?{results:Array.isArray(row.results)?row.results.slice(0,60):[]}:
@@ -3668,7 +3688,7 @@ function createLocalHubServer({
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
-      const simText = formatSimulationResultsForCoach(simulationResults,{includeMeasuredRequirements:false});
+      const simText = formatSimulationResultsForCoach(arrayCoachSimRows(simulationResults),{includeMeasuredRequirements:false});
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
         .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
@@ -3917,7 +3937,11 @@ function createLocalHubServer({
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
       const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build);
       const wholePlanProofs=verifiedCoachWholePlanProofs(simulationResults,verifiedRequests,verifiedSkips,build);
-      const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
+      const setMeasurements=gemLookups.filter(row=>row.tool==='get_character_stats' && row.data.weaponSetMatched)
+        .map(({data})=>'Weapon Set '+data.measuredWeaponSet+': '+[['str','Str'],['dex','Dex'],['int','Int']]
+          .filter(([key])=>Number.isFinite(data.stats[key])).map(([key,label])=>label+' '+data.stats[key]).join(' / '))
+        .filter(line=>!line.endsWith(': ')).join('\n');
+      const verifiedGemText = formatSimulationResultsForCoach(gemLookups.filter(row=>!row.data.weaponSetMatched || row.data.measuredWeaponSet===activeCoachSet).map(row=>({
         kind:'query',ok:true,queryType:row.data.queryType || 'stats',...row.data,
       })),{requirementsOnly:true});
       const boundLabText = [['str','Str'],['dex','Dex'],['int','Int']]
@@ -3926,6 +3950,7 @@ function createLocalHubServer({
       const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,
         boundLabText && '[PoB2 Lab baseline for this turn — use the latest matched stats below if available]\n'+boundLabText,
         verifiedGemText && '[Latest matched local checks — prefer these attributes and requirements over the older import]\n'+verifiedGemText,
+        setMeasurements && '[Matched weapon-set attributes — do not use one set to verify another]\n'+setMeasurements,
         selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
         ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
@@ -3992,7 +4017,7 @@ function createLocalHubServer({
      (swap: "gemName" is the NEW gem and "replaceGemName" the gem it replaces; toggle without a "gemName" switches the whole skill group)
    - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
-   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 } (for "nodes", add "allocatedOnly": true to get every passive this character has)
+   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 } (for "nodes", add "allocatedOnly": true to read all allocated passives; for "stats", use a separate request with numeric "weaponSet": 1, 2, or 3 for each assigned set whose attributes could affect an upgrade)
    - { "kind": "history", "label": "...", "query": "keyword from earlier chat" }
    - { "kind": "synergy", "label": "Check conditional synergies", "skillGroupIndex": 1 } (optional selected skill; local, read-only, and not evidence of combat uptime)
 3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].
@@ -4094,13 +4119,14 @@ Return STRICT JSON ONLY (no markdown fences):
       const writtenAnswer = parsed
         ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
         : rawFallbackText;
-      const proof = checkCoachTradeOff({ answer: writtenAnswer, question, changes: parsed?.changes,
+      const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
+      const proof = checkCoachTradeOff({ answer: writtenAnswer ? [writtenAnswer,...summaries].join('\n') : '', question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,
+      const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,summaries,
         changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
-      const baseAnswer=proof.blocked ? proof.answer : verification.warnings.some(row=>
+      const baseAnswer=proof.blocked ? [writtenAnswer,proof.caveat].filter(Boolean).join('\n\n') : verification.warnings.some(row=>
         ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row.code))
         ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
           'Check the trade-offs before treating this as an upgrade')
@@ -4200,6 +4226,7 @@ Return STRICT JSON ONLY (no markdown fences):
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
         recommendationSummary: writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
+          : proof.blocked ? 'Check Build Coach before making these changes.'
           : typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
           ? parsed.recommendationSummary.trim().slice(0, 220)
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),

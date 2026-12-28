@@ -627,3 +627,77 @@ test('RC8 parity R5-09 late advice in a 192-KiB answer cannot escape inspection'
   const oversized='x'.repeat(200001);
   assert.deepEqual(codes(verifyCoachRecommendations({build,answer:oversized})),['unstructured_advice']);
 });
+
+test('RC9-07 an identical implicit and explicit are two rolls, not two copies of a summary',()=>{
+  const line='+10 to Intelligence';
+  const item={name:'Azure Beads',corrupted:true,implicitMods:[line],implicits:[line],explicitMods:[line],explicits:[line],
+    mods:[line,line]};
+  const before=buildFixture(), after=buildFixture();
+  before.stats.int=105;
+  before.equipped.Amulet=item;
+  after.equipped.Amulet={...item,explicitMods:[],explicits:[],mods:[line]};
+  before.skills[0].activeSkill={...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]};
+  const result=verifyCoachRecommendations({build:before,answer:'Remove your amulet. Raise Elemental Weakness to level 18.'});
+  assert.equal(result.postChangeAttributes.int,85);
+  assert.equal(result.warnings.find(row=>row.code==='gem_attribute_shortfall').available,85);
+  assert.match(diffBuildsForCoach(after,before,fixtureSaved).text,/Azure Beads.*previously \+10 to Intelligence/);
+  assert.deepEqual(diffBuildsForCoach({...before,equipped:{...before.equipped,Amulet:{...item,mods:[line]}}},before,fixtureSaved).gear.changed,[]);
+});
+
+test('RC9-05 every issued verification code survives the report allowlist without private detail',()=>{
+  const {COACH_VERIFICATION_CODES}=require('../hub/coach-action-verifier');
+  const checks=COACH_VERIFICATION_CODES.map(code=>({code,message:'Fixture private raw text'}));
+  const report=buildRedactedCoachBugBundle({verification:{warnings:checks}});
+  assert.deepEqual(report.checks,COACH_VERIFICATION_CODES.map(code=>({code})));
+  assert.doesNotMatch(JSON.stringify(report),/Fixture private/);
+});
+
+test('R6 parity 03 the same equipment aliases check the same attribute loss',()=>{
+  for (const [stored,aliases] of [['Ring 1',['Ring1','Left Ring','Left Hand Ring']],['Helmet',['Helm','Helmet']],
+    ['Body Armour',['Body Armor','Body Armour']],['Arm 1',['Arm 1','Transcendent Limb 1']]]) {
+    const build=buildFixture();
+    build.equipped[stored]={name:'Fixture '+stored,mods:['+10 to Intelligence']};
+    build.stats.int=140;
+    build.skills[0].activeSkill={...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]};
+    for (const slot of aliases) {
+      const result=verifyCoachRecommendations({build,changes:[gemUpgrade,{kind:'gear_swap',slot,remove:true}]});
+      assert.equal(result.warnings.find(row=>row.code==='gem_attribute_shortfall').available,130,slot);
+    }
+  }
+});
+
+test('R6 parity 04 a removed percentage bonus requires a measured result, not invented base attributes',()=>{
+  const build=buildFixture();
+  build.stats.int=138;
+  build.equipped.Helmet={name:'Black Sun Crest',explicitMods:['15% increased Intelligence']};
+  build.skills[0].activeSkill={...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]};
+  const unknown=verifyCoachRecommendations({build,changes:[gemUpgrade,{kind:'gear_swap',slot:'Helm',remove:true}]});
+  assert.equal(unknown.postChangeAttributes.int,null);
+  assert.ok(unknown.warnings.some(w=>w.code==='gem_attributes_unknown'&&/percentage bonus/.test(w.message)));
+  const swap={kind:'gear_swap',slot:'Helm',itemName:'Fixture Helmet',fromName:'Black Sun Crest'};
+  const proof=measurement([swap],{before:{...build.stats,combinedDps:300},after:{...build.stats,int:120,combinedDps:350}});
+  const known=verifyCoachRecommendations({build,changes:[swap,gemUpgrade],whatIfResults:[proof]});
+  assert.ok(known.warnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120&&w.required===137));
+  assert.ok(known.warnings.some(w=>w.code==='net_swap_worse'));
+});
+
+test('R6 parity 05 a measured allocation cannot vouch for a different passive or opposite direction',()=>{
+  const build=buildFixture();
+  const measured={kind:'passive_add',nodeName:'Embracing Frost'};
+  const proof=measurement([measured],{measurementType:'passives'});
+  const verify=answer=>verifyCoachRecommendations({build,answer,changes:[measured],whatIfResults:[proof]});
+  assert.equal(verify('Allocate Embracing Frost.').ok,true);
+  for (const answer of ['Allocate Embracing Frost and the Short Temper notable.',
+    'Refund the Short Temper passive and allocate Embracing Frost.','Refund Embracing Frost.']) {
+    assert.ok(verify(answer).warnings.some(w=>w.code==='passives_unverified'),answer);
+  }
+});
+
+test('R6 parity 08 compact level notation still checks exact gem requirements',()=>{
+  const build=buildFixture();
+  build.skills[0].activeSkill={...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]};
+  for(const level of ['Lv18','lv18','Lvl18','LV.18','level18']) {
+    const result=verifyCoachRecommendations({build,answer:'Upgrade Elemental Weakness to '+level+'.'});
+    assert.deepEqual(result.warnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,137]],level);
+  }
+});

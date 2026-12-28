@@ -321,3 +321,43 @@ test('RC8-09 Short Temper cannot borrow proof from a melee attack or a spender o
   assert.equal(verdict().status,'met_by_build_source');
   assert.match(verdict().detail,/Fixture Spender.*not measured/);
 });
+
+test('RC9-08 a skill pinned to a weapon slot only counts on that slot’s weapon set',()=>{
+  const passive={name:'Stalk and Leap',stats:['Gain 10% damage if you have dealt a Melee Hit in the past 8 seconds']};
+  const activeSkill={name:'Mace Strike',tags:['Attack','Melee'],enabled:true};
+  for(const [slot,owner] of [['Weapon 1',1],['Weapon 2',1],['Weapon 1 Swap',2],['Weapon 2 Set 3',3]]) {
+    for(const measuredWeaponSet of [1,2,3]) {
+      const build={...fixture(),measuredWeaponSet,allocatedPassives:[passive],skills:[{slot,weaponSets:[1,2,3],activeSkill}]};
+      assert.equal(buildConditionSatisfactionSummary(build).find(row=>row.passive===passive.name).status,
+        owner===measuredWeaponSet?'met_by_build_source':'no_source_found',slot+' on '+measuredWeaponSet);
+      assert.equal(activeSourcesForBuild(build).includes('Mace Strike'),owner===measuredWeaponSet);
+    }
+  }
+});
+
+test('R6 parity 07 long gem descriptions and linked Ferocity keep explicit Frenzy spend evidence',()=>{
+  const passive={name:'Short Temper',stats:['Gain Rage after you spend a Frenzy Charge Recently.']};
+  const filler='Long synthetic wording about ordinary attack damage. '.repeat(8);
+  const check=group=>buildConditionSatisfactionSummary({...fixture(),allocatedPassives:[passive],skills:[group]})[0];
+  for(const name of ['Lightning Spear','Explosive Spear','Storm Lance']) {
+    const description=filler+'Consumes a Frenzy Charge to enhance the attack.';
+    assert.ok(description.indexOf('Consumes')>180);
+    assert.equal(check({activeSkill:{name,description,tags:['Attack']}}).status,'met_by_build_source',name);
+    assert.equal(check({activeSkill:{name,description:description.slice(0,180),frenzyChargeSpender:true}}).status,'met_by_build_source',name);
+  }
+  const activeSkill={name:'Mace Strike',tags:['Attack','Melee']};
+  const support={name:'Ferocity',enabled:true,description:'Supported Skills will consume a Frenzy Charge.'};
+  assert.match(check({activeSkill,supports:[support]}).detail,/Mace Strike \+ Ferocity/);
+  assert.equal(check({activeSkill,supports:[{...support,enabled:false}]}).status,'no_source_found');
+  assert.equal(check({activeSkill:{...activeSkill,description:filler+'If a Frenzy Charge was spent, deal more damage.'}}).status,'no_source_found');
+  const source=read('overlay/pob-headless/coach_synergy.lua');
+  assert.match(source,/frenzyChargeSpender\(description\)[\s\S]{0,140}description:sub\(1, 180\)/);
+});
+
+test('R6 parity 02 the existing PoB2 query rejects a set it did not actually calculate',()=>{
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  assert.match(worker,/weaponSetApplied == true and tonumber\(stats\.weaponSet\) ~= reqWeaponSet/);
+  assert.match(worker,/measuredWeaponSet = tonumber\(stats\.weaponSet\)/);
+  const ui=read('overlay/renderer/build-advisor.js');
+  assert.match(ui,/qType==='stats' && \[1,2,3\]\.includes\(sr\.weaponSet\) \? \{weaponSet:sr\.weaponSet\}/);
+});

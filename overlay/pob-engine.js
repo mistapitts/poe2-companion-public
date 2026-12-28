@@ -32,17 +32,17 @@ const CANCELLED = { ok: false, cancelled: true, error: 'Calculation cancelled.' 
 function withLeftOutWarning(res) {
   const list = (value) => (Array.isArray(value) ? value : []);
   const leftOut = [...list(res?.unapplied), ...list(res?.skippedItems).map((it) => `${it.slot || `Item ${it.index}`} (${it.reason})`)];
-  const jewelLimits = [res, res?.stats, res?.after, res?.unbuffed, res?.mapping, res?.bossing]
-    .flatMap(row => list(row?.jewelLimitWarning)).filter(name => typeof name === 'string' && name.trim());
-  if (!leftOut.length && !jewelLimits.length) return res;
-  const warnings = [...list(res.warnings)];
-  for (const name of new Set(jewelLimits)) {
-    if (!warnings.some(line => /exceeding jewel limit|jewel limit exceeded/i.test(line) && line.includes(name))) {
-      warnings.push('Jewel limit exceeded: ' + name);
-    }
-  }
-  if (leftOut.length) warnings.unshift('Not included in these numbers: ' + leftOut.join('; '));
-  return { ...res, warnings };
+  const { isEquipmentLimitWarning }=require('../hub/coach-action-verifier');
+  const hasLimit = [res, res?.stats, res?.after, res?.unbuffed, res?.mapping, res?.bossing]
+    .some(row=>list(row?.jewelLimitWarning).some(name=>typeof name==='string' && name.trim()));
+  const warnings = list(res?.warnings);
+  const reportedLimit = warnings.some(isEquipmentLimitWarning);
+  if (!leftOut.length && !hasLimit && !reportedLimit) return res;
+  // An invalid equipment plan must stay invalid after warning count limits. Do not copy the item's name into the notice.
+  const ordered=warnings.filter(line=>!isEquipmentLimitWarning(line));
+  if (hasLimit || reportedLimit) ordered.unshift('Jewel or equipment limit exceeded.');
+  if (leftOut.length) ordered.unshift('Not included in these numbers: ' + leftOut.join('; '));
+  return { ...res, warnings:ordered };
 }
 
 function encodeXmlToPobCode(xmlText = '') {

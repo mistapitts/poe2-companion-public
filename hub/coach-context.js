@@ -7,6 +7,13 @@ const { matchPatchDiffs } = require('./coach-core/state-unused-engine');
 const { habitDecision, normalizeHabitNotes } = require('./coach-core/habit-memory-bridge');
 const { compactCoachScan } = require('./coach-scan-receipt');
 const { normalizeQueryType } = require('./coach-sim-schema');
+const { coachWeaponSet } = require('./pob-parser');
+const onWeaponSet = (group,set) => {
+  const bound=coachWeaponSet(String(group?.slot || '').trim());
+  const assigned=Array.isArray(group?.weaponSets) ? group.weaponSets.map(Number).filter(n=>[1,2,3].includes(n)) : [];
+  const only=Number(group?.weaponSet);
+  return (!bound || bound===set) && (assigned.length ? assigned.includes(set) : ![1,2,3].includes(only) || only===set);
+};
 
 const COACH_1_0_1_RULES = [
   'Ask why the player keeps a choice before calling it weak when the calculation finds no effect. Never nag them to remove a kept choice.',
@@ -155,7 +162,7 @@ function activeSourcesForBuild(build) {
   }
   for (const group of array(build?.skills)) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
-        (Array.isArray(group?.weaponSets) && group.weaponSets.length && !group.weaponSets.map(Number).includes(activeSet))) continue;
+        !onWeaponSet(group,activeSet)) continue;
     for (const gem of [group?.activeSkill,...array(group?.gems),...array(group?.supports)]) {
       if (gem?.enabled!==false && gem?.active!==false) append(gem);
     }
@@ -371,6 +378,12 @@ function withVerifiedQueries(build, requests, submitted) {
     const type=request?.kind==='query' ? normalizeQueryType(request.queryType) : '';
     const result=submitted[i];
     const measuredOwner=characterLabel(result?.characterName || result?.character).toLowerCase();
+    if (type==='stats') {
+      const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;
+      const active=Number(build.measuredWeaponSet ?? build.activeWeaponSet ?? 1);
+      if (result?.weaponSetApplied===false || set!==undefined && set!==active ||
+          request.weaponSet!==undefined && (request.weaponSet!==active || set!==active || result?.weaponSetApplied!==true)) return [];
+    }
     return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&
       result.label===String(request.label || request.queryType).slice(0,80) && (!measuredOwner || measuredOwner===owner) ? [{type,result}] : [];
   });
@@ -425,8 +438,17 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
   const owner = nameKey(characterLabel(build));
   const melee = [], frenzySpenders = [];
-  const spendsFrenzy=value=>/(?:^|[.!?]\s+)(?:(?:this|the) skill\s+)?(?:can\s+)?(?:consumes?|spends?)\s+(?:(?:up to|all)\s+)?(?:(?:a|an|one|your|\d+)\s+)?frenzy charges?\b/i
-    .test(clean(value,280));
+  const spendsFrenzy=gem=>{
+    if (gem?.frenzyChargeSpender===true) return true;
+    const value=typeof gem?.description==='string'?gem.description.slice(0,16000):'';
+    const charge=String.raw`\s+(?:(?:up to|all)\s+)?(?:(?:a|an|one|your|\d+)\s+)?frenzy charges?\b`;
+    return value.split(/[.!?;\r\n]+/).some(raw=>{
+      const clause=raw.trim().replace(/^(?:(?:supported|this|the)\s+skills?|it)\s+/i,'')
+        .replace(/^(?:(?:will|can|always|also)\s+){0,4}/i,'');
+      return new RegExp('^(?:consumes?|spends?)'+charge,'i').test(clause) ||
+        new RegExp('^(?:consuming|spending)'+charge+'\\s+(?:causes?|allows?|empowers?|to)\\b','i').test(clause);
+    });
+  };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
     nameKey(characterLabel(scan.character))===owner).slice(0,8).flatMap(scan=>
       array(compactCoachScan(scan).states).filter(row=>row.switchId==='conditionHitMeleeRecently' &&
@@ -435,10 +457,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   for (const group of array(build.skills)) {
     if (!group || group.enabled === false || group.active === false || group.weaponSetActive === false ||
         group.isMetaGroup === true || group.triggered === true ||
-        (/\bweapon\s*[12]\s+swap\b/i.test(group.slot || '') && weaponSet!==2) ||
-        (/\bweapon\s*[12]\s+set\s+3\b/i.test(group.slot || '') && weaponSet!==3) ||
-        (Array.isArray(group.weaponSets) && group.weaponSets.length ? !group.weaponSets.map(Number).includes(weaponSet) :
-          [1,2,3].includes(Number(group.weaponSet)) && Number(group.weaponSet)!==weaponSet)) continue;
+        !onWeaponSet(group,weaponSet)) continue;
     const primary = group.activeSkill;
     const gems = [primary, ...array(group.gems), ...array(group.otherActiveGems)].filter(plain);
     const triggered = new Set(array(group.triggeredSkills).map(nameKey));
@@ -451,10 +470,10 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       if (!name) continue;
       const supports = [...array(group.supports), ...array(group.gems).filter(candidate => candidate?.isSupport === true)]
         .filter(item => item?.enabled !== false);
-      if (spendsFrenzy(gem.description)) frenzySpenders.push(name);
+      if (spendsFrenzy(gem)) frenzySpenders.push(name);
       for (const support of supports) {
         const label=clean(support?.name);
-        if (label && spendsFrenzy(support.description)) frenzySpenders.push(name+' + '+label);
+        if (label && spendsFrenzy(support)) frenzySpenders.push(name+' + '+label);
       }
       if (!tags.has('melee') || !tags.has('attack')) continue;
       melee.push({name,supports:distinct(supports.map(item=>clean(typeof item==='string'?item:item?.name)))

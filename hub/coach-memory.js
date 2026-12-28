@@ -643,8 +643,7 @@ function detectStaleCharacterGoal(coreProfile, build) {
 }
 
 const REPORT_MODES = new Set(['direct_simple','moderate_build','nuanced_council','solo','council']);
-const REPORT_CHECKS = new Set(['unstructured_advice','gear_unverified','passives_unverified','net_swap_worse',
-  'net_swap_not_better','gem_requirements_unknown','gem_attributes_unknown','gem_attribute_shortfall','gem_plan_unverified']);
+const REPORT_CHECKS = new Set(require('./coach-action-verifier').COACH_VERIFICATION_CODES);
 const REPORT_TOOLS = new Set(['get_character_stats','get_equipped_gear','get_skills_and_spirit','get_allocated_passives',
   'get_saved_build_section','run_pob_query','run_pob_whatif','run_synergy_scan']);
 const REPORT_CHANGE_KINDS = new Set(['gem_level','gear_swap','passive_add','passive_remove']);

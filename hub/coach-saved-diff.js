@@ -1,5 +1,6 @@
 'use strict';
 const { UNCOUNTED_PASSIVE_NODES, inferFlaskType } = require('./pob-parser');
+const { coachItemModLines } = require('./coach-action-verifier');
 
 // Read-only projections. A current question may identify a saved label but
 // never supplies a file name; only the caller's canonical saved labels leave this module.
@@ -90,8 +91,7 @@ function slotted(build) {
 }
 
 function itemShape(item) {
-  const lines = sorted(['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods']
-    .flatMap(field=>array(item?.[field]).slice(0,30).map(v=>quote(v))).filter(Boolean));
+  const lines = coachItemModLines(item,quote,30).sort(compare);
   const active = item?.flaskActive ?? item?.active;
   const anoints = sorted([...lines.map(v=>/^allocates (.+)$/i.exec(v)?.[1]), ...array(item?.anointments),
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
@@ -146,7 +146,14 @@ function diffGear(active, saved) {
     }
     if (previous && current && previous.openSlots!==current.openSlots)
       details.push('open crafting slots: '+(previous.openSlots ?? 'not reported')+' → '+(current.openSlots ?? 'not reported'));
-    const mods=listDiff(current?.lines || [],previous?.lines || []);
+    const remaining=[...(previous?.lines || [])];
+    const added=(current?.lines || []).filter(line=>{
+      const index=remaining.indexOf(line);
+      if (index<0) return true;
+      remaining.splice(index,1);
+      return false;
+    });
+    const mods={added,removed:remaining};
     const oldPhys=physical(previous?.lines || []), newPhys=physical(current?.lines || []);
     if (oldPhys && newPhys && oldPhys!==newPhys) details.push('Physical Damage roll: '+oldPhys+' → '+newPhys);
     const gain=mods.added.filter(v=>v!==newPhys || !oldPhys), loss=mods.removed.filter(v=>v!==oldPhys || !newPhys);
@@ -293,9 +300,14 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   }):[];
   const passives={activeCount:active.count,savedCount:saved.count,sharedCount:ids.shared.length,
     addedCount:complete?ids.added.length:null,removedCount:complete?ids.removed.length:null,complete,notables,anoints,weaponSetsKnown,weaponSetChanges};
+  const movedNames=new Set(weaponSetChanges.flatMap(row=>row.name?[norm(row.name)]:[]));
+  const sharedWithoutMoves=weaponSetsKnown?ids.shared.length-weaponSetChanges.length:0;
+  // A node can still be allocated and yet behave differently after a set change.
+  const unchangedNotables=weaponSetsKnown && weaponSetChanges.every(row=>row.name) ?
+    notables.shared.filter(name=>!movedNames.has(norm(name))) : [];
   const unchanged=[gear.unchanged.length?'gear: '+display(gear.unchanged,6):'',flasks.unchanged.length?'flasks: '+display(flasks.unchanged,6):'',
-    skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',ids.shared.length?ids.shared.length+' shared allocated passives':'',
-    notables.shared.length?'notables: '+display(notables.shared):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
+    skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',sharedWithoutMoves?sharedWithoutMoves+' allocated passives with the same assignments':'',
+    unchangedNotables.length?'notables: '+display(unchangedNotables):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
   const lines=['Compared with '+label+' (saved → current, using the reported details).'];
   const extras=[];
   const fit=(line,budget)=>line.length<=budget?line:line.slice(0,Math.max(0,budget-1)).replace(/[\ud800-\udbff]$/,'')+'…';

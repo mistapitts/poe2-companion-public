@@ -6153,7 +6153,7 @@
                   Boolean(typeof sr.skillGroupName === 'string' && sr.skillGroupName.trim());
                 const querySelectedGroups = hasExplicitRequestTarget
                   ? resolveSimSkillTargets(sr, [])
-                  : (qType === 'skills' || (qType === 'stats' && Boolean(explicitExact))
+                  : (qType === 'skills' || (qType === 'stats' && (Boolean(explicitExact) || [1,2,3].includes(sr.weaponSet)))
                     ? undefined
                     : resolveSimSkillTargets(sr, turnSelectedSkillGroups));
                 const qRes = await api.pobEngineQuery({
@@ -6165,6 +6165,7 @@
                   limit: qType === 'nodes' && sr.allocatedOnly ? 1024 : qType === 'skills' ? 30 : Number(sr.limit || 15),
                   selectedSkillGroups: querySelectedGroups,
                   ...(exactSkill ? { exactSkill } : {}),
+                  ...(qType==='stats' && [1,2,3].includes(sr.weaponSet) ? {weaponSet:sr.weaponSet} : {}),
                   supportOnly: Boolean(sr.supportOnly),
                   activeOnly: Boolean(sr.activeOnly),
                   allocatedOnly: Boolean(sr.allocatedOnly),
@@ -6174,7 +6175,8 @@
                   liveCharLevel: liveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
-                simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query' };
+                simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query',
+                  ...(qType==='stats' && [1,2,3].includes(sr.weaponSet) && qRes?.ok===true ? {characterName:qRes.characterName || turnChar} : {}) };
               } else if (kind === 'bundle' && api.pobEngineSimulateBundle) {
                 const bRes = await api.pobEngineSimulateBundle({
                   characterName: turnChar,
@@ -7848,11 +7850,12 @@
           const waiting = isLoaded && qid
             ? [...(bState.memory?.chatMessages || []), ...(bState.memory?.chatArchive || [])].find((m) => m?.role === 'assistant' && String(m.questionId || '').trim() === qid)
             : null;
-          const coachBugBundle = clippedCoachBugBundle(rec.coachBugBundle);
+          const {coachBugBundle,verificationWarnings}=coachVerificationEvidence(rec);
           // The correction actions under a reply need to know whose build it was about, and which import of it.
           msg.forChar = isLoaded ? bState.build.characterName : owner;
           msg.forImportedAt = rec.importedAt || waiting?.forImportedAt || (isLoaded ? bState.build?.importedAt : null) || null;
           if (coachBugBundle) msg.coachBugBundle = coachBugBundle;
+          if (verificationWarnings.length) msg.verificationWarnings=verificationWarnings;
           return enqueueForKey(owner.toLowerCase(), async () => {
             const saveSeq = ++memorySaveSeq;
             try {
@@ -7870,7 +7873,8 @@
                   window.POE2_NOTIFY_AI_READY?.({
                     badge: `${msg.modelLabel} · Build Coach`,
                     meta: rec.title || 'Build Coach',
-                    preview: coachWarningPreview(rec.verificationPreview, coachBugBundle?.checks) || rec.tldr || rec.answer,
+                    preview: coachWarningPreview(rec.verificationPreview, coachBugBundle?.checks) ||
+                      (verificationWarnings.length ? 'Check Build Coach before making these changes.' : rec.tldr || 'Open Build Coach to read the reply.'),
                     targetTab: 'build',
                     targetSubTab: 'coach',
                   });

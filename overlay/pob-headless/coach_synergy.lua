@@ -163,6 +163,29 @@ local function removal(node)
   return dropped, points
 end
 
+-- Extract the mechanic from the unshortened built-in description, not the display excerpt.
+local function frenzyChargeSpender(value)
+  if type(value) ~= "string" then return false end
+  for raw in value:sub(1, 16000):lower():gmatch("[^.!?;\r\n]+") do
+    local clause = raw:gsub("^%s+", ""):gsub("^supported skills?%s+", ""):gsub("^this skill%s+", "")
+      :gsub("^the skill%s+", ""):gsub("^it%s+", ""):gsub("^will%s+", ""):gsub("^can%s+", "")
+      :gsub("^also%s+", ""):gsub("^always%s+", "")
+    local rest = clause:match("^consumes?%s+(.+)$") or clause:match("^spends?%s+(.+)$")
+    local consuming = clause:match("^consuming%s+(.+)$") or clause:match("^spending%s+(.+)$")
+    local function spendText(text)
+      return text:gsub("^up to%s+", ""):gsub("^all%s+", ""):gsub("^a%s+", "")
+        :gsub("^an%s+", ""):gsub("^one%s+", ""):gsub("^your%s+", ""):gsub("^%d+%s+", "")
+    end
+    if rest and spendText(rest):match("^frenzy charges?%f[%A]") then return true end
+    if consuming then
+      local suffix = spendText(consuming):match("^frenzy charges?%s+(.+)$")
+      if suffix and (suffix:match("^causes?%f[%A]") or suffix:match("^allows?%f[%A]") or
+        suffix:match("^empowers?%f[%A]") or suffix:match("^to%s+")) then return true end
+    end
+  end
+  return false
+end
+
 -- These are projections of installed PoB2 data, not guessed requirements.
 function M.gemMetadata(gd, level)
   local out = {}
@@ -180,7 +203,10 @@ function M.gemMetadata(gd, level)
   if #tags > 0 then out.tags = tags end
   -- Some gems have no description, or an empty one. Those rows are sent without it.
   local description = type(effect.description) == "string" and effect.description ~= "" and effect.description or gd.description
-  if type(description) == "string" and description ~= "" then out.description = description:sub(1, 180) end
+  if type(description) == "string" and description ~= "" then
+    if frenzyChargeSpender(description) then out.frenzyChargeSpender = true end
+    out.description = description:sub(1, 180)
+  end
   level = math.max(1, math.min(40, math.floor(tonumber(level) or 1)))
   local function reqAt(n)
     local row = type(effect.levels) == "table" and effect.levels[n] or nil
@@ -203,7 +229,7 @@ function M.gemMetadata(gd, level)
     end
     -- PoB2 0.27.0 stores a character level and gem multipliers, not the
     -- per-level attribute values. Use precisely the calculation SkillsTab uses.
-    if req.reqLevel and calcLib and type(calcLib.getGemStatRequirement) == "function" then
+    if req.reqLevel and req.reqLevel > 0 and calcLib and type(calcLib.getGemStatRequirement) == "function" then
       for _, field in ipairs({"reqStr", "reqDex", "reqInt"}) do
         local multiplier = gd[field]
         if req[field] == nil and type(multiplier) == "number" and multiplier >= 0 and multiplier < math.huge then

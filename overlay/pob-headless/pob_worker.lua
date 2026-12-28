@@ -1186,7 +1186,9 @@ local function buildScenarioStatsWithPerSkill(targetGroups, named)
   restoreSkillSelectionState(saved)
   if not okM then error(result, 0) end
   if #measured.snaps == 0 then
-    return extractOutput(build.calcsTab.mainOutput)
+    local out = extractOutput(build.calcsTab.mainOutput)
+    out.weaponSet = build.calcsTab.mainEnv.weaponSet
+    return out
   end
   local perSkill = {}
   for _, s in ipairs(measured.snaps) do
@@ -1202,6 +1204,7 @@ local function buildScenarioStatsWithPerSkill(targetGroups, named)
   end
   -- The DPS of the first selected skill. A character uses one skill at a time, so a sum would promise damage nobody deals.
   local out = extractOutput(measured.rawOut, measured.snaps[1].showAverage)
+  out.weaponSet = measured.weaponSet
   out.combinedDps = measured.snaps[1].displayVal
   out.primaryMetricLabel = measured.snaps[1].metricLabel
   out.perSkill = perSkill
@@ -4849,6 +4852,7 @@ local function exactQuerySkill(request, selection, reqWeaponSet)
             local score = extractSkillScore(build.calcsTab.mainOutput)
             local metricLabel = (score.averageMode or (score.rawDps < 1.0 and score.rawAvg >= 1.0)) and "Avg Hit" or "DPS"
             local out = extractOutput(build.calcsTab.mainOutput, metricLabel == "Avg Hit")
+            out.weaponSet = build.calcsTab.mainEnv.weaponSet
             out.primaryMetricLabel = metricLabel
             out.combinedDps = metricLabel == "Avg Hit" and round1(score.rawAvg) or round1(score.rawDps)
             local supports = {}
@@ -5286,7 +5290,11 @@ local function queryPobData(req)
           savedWeaponSet = build.itemsTab.activeItemSet.weaponSet
           build.itemsTab.activeItemSet.weaponSet = reqWeaponSet
           activeWeaponSet = reqWeaponSet
-          pcall(rebuildCalcs)
+          if not pcall(rebuildCalcs) then
+            build.itemsTab.activeItemSet.weaponSet = savedWeaponSet
+            pcall(rebuildCalcs)
+            return { ok = false, error = "Path of Building 2 could not measure the requested weapon set." }
+          end
         end
       else
         weaponSetApplied = false
@@ -5339,10 +5347,15 @@ local function queryPobData(req)
     end)
     if savedWeaponSet ~= nil then
       build.itemsTab.activeItemSet.weaponSet = savedWeaponSet
-      pcall(rebuildCalcs)
+      if not pcall(rebuildCalcs) then
+        return { ok = false, error = "Path of Building 2 could not restore the original weapon set." }
+      end
     end
     if not okStats then error(stats, 0) end
     if stats == nil then return { ok = false, error = measuredSkill or "Requested skill is not enabled in this build" } end
+    if weaponSetApplied == true and tonumber(stats.weaponSet) ~= reqWeaponSet then
+      return { ok = false, error = "Path of Building 2 did not measure the requested weapon set." }
+    end
     local equipped = {}
     for slotName, slotObj in pairs(build.itemsTab.slots) do
       local item = build.itemsTab.items[slotObj.selItemId]
@@ -5358,6 +5371,7 @@ local function queryPobData(req)
       matchedTrigger = matchedTrigger,
       equipped = equipped,
       activeWeaponSet = activeWeaponSet,
+      measuredWeaponSet = tonumber(stats.weaponSet),
       weaponSetCount = weaponSetCount,
       weaponSetApplied = weaponSetApplied,
     }

@@ -4,7 +4,7 @@ const path = require('path');
 const EventEmitter = require('events');
 const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 const { atomicWriteText } = require('./kb');
-const { formatVerificationPreview } = require('./coach-action-verifier');
+const { formatVerificationPreview, byImportance } = require('./coach-action-verifier');
 const { verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck, recordedCoachFooter, coachPlanIdentity, coachCheckMetadata } = require('./coach-agent-verification');
 
 function ensureDir(dir) {
@@ -938,13 +938,29 @@ class AgentInboxManager extends EventEmitter {
       let context = null;
       try { context = JSON.parse(readTextFile(path.join(path.dirname(found.jsonPath), VERIFICATION_FILE))); } catch { /* checked as an unknown build */ }
       const changes = Array.isArray(payload.changes) ? payload.changes : undefined;
-      const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: answerText, changes });
+      // The short copy can make a recommendation the written answer never makes.
+      const advice=[answerText,summary===firstLine.trim()?'':summary].filter(Boolean).join('\n\n');
+      const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: advice, changes });
       const { warningText, importedAt } = checked;
-      const kept = q.status === 'answered'
+      let kept = q.status === 'answered'
         ? keepEarlierCheck(q.answer, { answer:answerText, guardedAnswer:guarded.answer, changes, checked, metadata:q.coachCheck }) : null;
-      guarded = { ...guarded, answer: kept?.answer || [guarded.answer, warningText].filter(Boolean).join('\n\n') };
-      coachCheck = kept ? kept.metadata : coachCheckMetadata(warningText,coachPlanIdentity(changes));
+      if (kept && warningText) {
+        // An unchanged answer with a new TL;DR must not discard its newly identified warnings.
+        const lines=text=>String(text || '').split('\n').filter(line=>line.startsWith('- '));
+        const oldLines=lines(kept.warningText), union=[...new Set([...oldLines,...lines(warningText)])];
+        const oldChecks=kept.coachBugBundle?.checks || [];
+        const checks=[...new Map([...oldChecks,...(checked.coachBugBundle?.checks || [])].map(row=>[JSON.stringify(row),row])).values()];
+        if (union.length>oldLines.length || checks.length>oldChecks.length) {
+          const footer=['**Check before making these changes**',...union.slice(0,40)].join('\n');
+          kept={...kept,answer:[guarded.answer,footer].filter(Boolean).join('\n\n'),warningText:footer,
+            coachBugBundle:{...kept.coachBugBundle,checks:byImportance(checks).slice(0,16)},metadata:coachCheckMetadata(footer,'')};
+        }
+      }
       const coachBugBundle = (kept || checked).coachBugBundle;
+      const baseAnswer=kept?.answer || [guarded.answer,warningText].filter(Boolean).join('\n\n');
+      guarded={...guarded,answer:coachBugBundle?.checks?.length ? baseAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
+        'Check the trade-offs before treating this as an upgrade') : baseAnswer};
+      coachCheck = kept ? kept.metadata : coachCheckMetadata(warningText,coachPlanIdentity(changes));
       const verificationPreview = formatVerificationPreview(coachBugBundle?.checks);
       if (verificationPreview) guarded.summary=verificationPreview;
       coachFields = { coachBugBundle, ...(verificationPreview ? {verificationPreview} : {}), ...(importedAt ? { importedAt } : {}) };
