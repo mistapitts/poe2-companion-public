@@ -934,9 +934,16 @@ const LOOKUP_EVENT_GATE=/\b(?:when|once|until|after)\s+(?:the|my|our|next|new|a|
 const LOOKUP_CONDITION_GATE=/\b(?:provided(?:\s+that\b|(?=\s+(?:there|it|this|i|we|you|no|the\s+(?:cost|price|fee|charge|lookup|search))\b))|(?:as|so)\s+long\s+as|on\s+(?:the\s+)?condition(?:\s+that)?|assuming(?:\s+that)?|contingent\s+on|only\s+(?:if|when|after|once|with)|unless)\s+(?=[\p{L}\p{N}])/iu;
 const LOOKUP_PRICE_GATE=/\b(?:if\s+(?:it|there|this|that|i|we)\b[^.!?;\r\n]{0,80}\b(?:costs?|charg\w*|fees?|bill\w*|free|extra|paid|pay|spend\w*|money|credits?|permission|allow\w*|approv\w*|okay|ok)|(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:costs?|charges?|fees?|billing)|(?:with|after)\s+(?:(?:getting|asking(?:\s+for)?|obtaining|receiving)\s+)?(?:my|our)\s+(?:permission|approval|consent)|ask\s+(?:me\s+)?(?:first|before|permission))\b/i;
 
+// Conditions reserve the decision for a later approval. A source attribution
+// ("notes provided by ...") is not a conditional clause.
+const SEARCH_APPROVAL_GATE=/\b(?:(?:subject\s+to|pending|awaiting|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:(?:my|our|your|an?|the|later|further|additional|explicit|prior|final|getting|receiving)\s+){0,5}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?|decision|sign[-\s]*off)|(?:subject\s+to|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:whether|if)\b|(?:require[sd]?|requiring|with)\s+(?:(?:my|our|prior|explicit|further)\s+){0,4}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?))\b/i;
+const SEARCH_CONDITION_CLAUSE=/(?:^|[,;.!?—–]\s*|\bbut\s+)(?:subject\s+to|pending|awaiting|(?:contingent|conditional|depending)\s+(?:on|upon))\s+(?=[\p{L}\p{N}])/iu;
+const SEARCH_BILLING_GATE=/\b(?:if|unless|only(?:\s+(?:if|when|once|after|with))?|provided(?!\s+(?:by|for|in|on|to|with|from)\b))\s+[^.!?;\r\n]{0,105}\b(?:cost\w*|charg\w*|surcharg\w*|fees?|tariffs?|bill\w*|expens\w*|paid|pay\w*|spend\w*|credits?|quota|free|extra|money)\b|\b(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:surcharges?|tariffs?|expenses?|fees?|charges?|costs?|billing)\b/i;
+const LOOKUP_SCHEDULED_DATE=/\b(?:(?:on|by|after|until|before|starting(?:\s+on)?|from)\s+(?:(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)|20\d{2}-\d{2}-\d{2}\b|(?:on|next|this|until|after|by)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)(?!['’])/i;
 function defersCoachLookup(text) {
   if (LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
-      LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(text)) return true;
+      LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(text) || SEARCH_APPROVAL_GATE.test(text) ||
+      SEARCH_BILLING_GATE.test(text) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text)) return true;
   // A time question may be the object: "find out when the league starts."
   // Mask only a clearly introduced question object, never a trailing condition.
   const timing=text.replace(/\b(?:for|about|find\s+out|tell\s+me|check)\s+(?=when\b)/gi,'$&the date ');

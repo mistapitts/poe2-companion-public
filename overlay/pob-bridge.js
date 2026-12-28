@@ -240,7 +240,7 @@ const coachWithin = (a,b) => path.relative(a,b)==='';
 
 function coachComparisonBuild(saved,label) {
   const version=Number.isSafeInteger(saved.parserVersion)?saved.parserVersion:0;
-  if (version>=POB_PARSER_VERSION && saved.coachMutationEvidence===1) return saved;
+  if (version>=POB_PARSER_VERSION && saved.coachMutationEvidence===1 && saved.coachCatalystEvidence===1) return saved;
   const xml=[saved.rawXml,saved.xml,saved.pobXml].find(value=>typeof value==='string' &&
     value.length>0 && Buffer.byteLength(value,'utf8')<=COACH_SAVE_LIMIT);
   if (!xml) return saved;
@@ -264,6 +264,10 @@ function projectCoachSavedSnapshot(saved,label) {
       if (value) result[key]=value;
       else if (row[key]) itemComplete=false;
     }
+    const catalyst=coachLine(typeof row.catalyst==='number'?String(row.catalyst):row.catalyst,60);
+    if (catalyst) result.catalyst=catalyst;
+    const catalystQuality=coachNumber(row.catalystQuality,0,100);
+    if (catalystQuality!==undefined) result.catalystQuality=catalystQuality;
     const active=row.flaskActive ?? row.active;
     if (typeof active==='boolean') result.active=active;
     if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;

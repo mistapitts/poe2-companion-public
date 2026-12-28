@@ -8,7 +8,7 @@ const cors = require('cors');
 
 const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase } = require('./kb');
-const { COACH_1_0_1_RULES, formatVerifiedCoachSimContext, filterLabForHabits } = require('./coach-context');
+const { COACH_1_0_1_RULES, formatVerifiedCoachSimContext, filterLabForHabits, coachVerificationBuild } = require('./coach-context');
 const { checkCoachTradeOff } = require('./coach-trade-proof');
 const { guardCoachStats } = require('./coach-stat-evidence');
 const { AgentInboxManager } = require('./agent-inbox');
@@ -2654,6 +2654,7 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const pobLabForAsk = req.body?.pobLab || null;
       const labAttributes = coachLabVerificationStats(build,pobLabForAsk);
+      const verificationBuild=coachVerificationBuild(build,pobLabForAsk);
       const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
@@ -2676,7 +2677,7 @@ function createLocalHubServer({
         const queued = askAgent({
           feature: 'buildCoach',
           question: fullQ,
-          coachVerification: captureCoachVerification({build,labAttributes}),
+          coachVerification: captureCoachVerification({build:verificationBuild,labAttributes}),
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -2709,7 +2710,7 @@ function createLocalHubServer({
       const parsed = parseStructuredCoachJson(raw.text);
       const written = typeof parsed?.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : String(raw.text).trim();
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
-      const verification = verifyCoachRecommendations({build,answer:written,summaries,changes:parsed?.changes,labAttributes});
+      const verification = verifyCoachRecommendations({build:verificationBuild,answer:written,summaries,changes:parsed?.changes,labAttributes});
       const checkedText=verification.blockRecommendations ? written.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
         'Check the trade-offs before treating this as an upgrade')
           .replace(/\bis a straight upgrade\b/gi,'still needs a measured comparison') : written;
@@ -3469,8 +3470,14 @@ function createLocalHubServer({
     let catalog;
     try { catalog=await pobService.listCoachSavedBuilds(); } catch { return ''; }
     const names=(Array.isArray(catalog)?catalog:[]).slice(0,200);
-    const matches=findMentionedSavedBuilds(question,names)
-      .filter(name=>name.toLowerCase()!==String(build.characterName || '').trim().toLowerCase()).slice(0,2);
+    // Treat the full current name as an occupied mention even if not saved.
+    // An active "Storm Witch | Maps" must not borrow the "Storm Witch" save.
+    const active=String(build.characterName || '').trim();
+    const activeKey=active.normalize('NFKC').toLowerCase();
+    const known=names.map(row=>typeof row==='string'?row:row?.characterName)
+      .filter(name=>typeof name==='string' && name.normalize('NFKC').toLowerCase()!==activeKey);
+    const matches=findMentionedSavedBuilds(question,active?[...known,active]:known)
+      .filter(name=>name.normalize('NFKC').toLowerCase()!==activeKey).slice(0,2);
     // Hints are names only; the full catalog always determines ambiguity.
     const hinted=new Set((Array.isArray(savedBuildNames)?savedBuildNames:[]).slice(0,4).filter(name=>typeof name==='string'));
     const ordered=[...matches].sort((a,b)=>Number(hinted.has(b))-Number(hinted.has(a)));
@@ -3769,7 +3776,7 @@ function createLocalHubServer({
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
-      const simText = formatSimulationResultsForCoach(arrayCoachSimRows(simulationResults),{includeMeasuredRequirements:false});
+      const simText = formatSimulationResultsForCoach(arrayCoachSimRows(simulationResults),{includeMeasuredRequirements:false,reviewedWeaponSet:activeCoachSet});
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
         .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
@@ -4013,6 +4020,7 @@ function createLocalHubServer({
       if (settingsRevision!==coachAdmissionSettingsRevision || isLegalAccepted()!==true) {
         return res.status(409).json({ok:false,code:'PROVIDER_CHANGED',error:'AI settings changed. Review your question and send it again.'});
       }
+      const verificationBuild=coachVerificationBuild(build,pobLab);
       const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,verifiedSkips,simulationResults,
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
@@ -4031,7 +4039,7 @@ function createLocalHubServer({
       // Keep the entire matched combat snapshot, but leave each set labelled so the model does not apply it to another set.
       const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
         kind:'query',ok:true,queryType:row.data.queryType || 'stats',...row.data,
-      })),{requirementsOnly:true});
+      })),{requirementsOnly:true,reviewedWeaponSet:activeCoachSet});
       const boundLabText = [['str','Str'],['dex','Dex'],['int','Int']]
         .filter(([key])=>Number.isFinite(labAttributes[key]))
         .map(([key,label])=>label+' '+labAttributes[key]).join(', ');
@@ -4069,7 +4077,7 @@ function createLocalHubServer({
               spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
               isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
             })) },
-          coachVerification: captureCoachVerification({build,labAttributes,
+          coachVerification: captureCoachVerification({build:verificationBuild,labAttributes,
             gemLookups, wholePlanProofs, coachingWeaponSet:activeCoachSet}),
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
@@ -4211,7 +4219,7 @@ Return STRICT JSON ONLY (no markdown fences):
       const proof = checkCoachTradeOff({ answer: writtenAnswer ? [writtenAnswer,...summaries].join('\n') : '', question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,summaries,
+      const verification=verifyCoachRecommendations({build:verificationBuild,lookups:gemLookups,answer:writtenAnswer,summaries,
         changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const checkedAnswer=proof.blocked || verification.blockRecommendations

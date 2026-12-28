@@ -285,6 +285,18 @@ function M.projectWeaponSets(source)
   if known then return selected end
 end
 
+-- Used by queries and by the scan, without adding worker upvalues.
+function M.gemAvailableOnWeaponSet(gem, activeSet)
+  if type(gem) ~= "table" or gem.enabled == false or gem.enabled == "false" then return false end
+  local slot = tostring(gem.slot or "")
+  local bound = tonumber(slot:match("Set ([23])$")) or (slot:match(" Swap$") and 2) or (slot:match("^Weapon [12]$") and 1)
+  if bound and bound ~= activeSet then return false end
+  local sets = M.projectWeaponSets(gem)
+  if not sets then return true end
+  for _, set in ipairs(sets) do if set == activeSet then return true end end
+  return false
+end
+
 function M.groupGemRows(group)
   local rows = {}
   for _, gem in ipairs(group and group.gemList or {}) do
@@ -335,11 +347,7 @@ local function equippedAppliers(build, activeSet, expired)
   if activeSet ~= 1 and activeSet ~= 2 and activeSet ~= 3 then return out end
   local itemTab = build.itemsTab or {}
   local function gemActiveOnWeaponSet(gem)
-    if gem.enabled == false or gem.enabled == "false" then return false end
-    local sets = M.projectWeaponSets(gem)
-    if not sets then return true end
-    for _, set in ipairs(sets) do if set == activeSet then return true end end
-    return false
+    return M.gemAvailableOnWeaponSet(gem, activeSet)
   end
   local function add(key, kind, name)
     if not out[key] and type(name) == "string" and name ~= "" then

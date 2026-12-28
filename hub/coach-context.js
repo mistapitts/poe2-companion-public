@@ -433,6 +433,24 @@ function mergeLabPassiveWording(build,lab) {
   }
 }
 
+// Verification gets the same name/ID resolution as the prompt, but only
+// enriches the original build's passives; it must not replace gear or skills.
+function coachVerificationBuild(input,lab) {
+  if (!plain(input)) return input;
+  const key=value=>typeof value==='string'?nameKey(value.normalize('NFKC')):'';
+  const owner=key(characterLabel(input));
+  const owners=[lab?.characterName,lab?.baseline?.characterName,lab?.calculatedFor?.characterName,lab?.baseline?.calculatedFor?.characterName];
+  const imports=[lab?.importedAt,lab?.baseline?.importedAt,lab?.calculatedFor?.importedAt,lab?.baseline?.calculatedFor?.importedAt];
+  const matched=owner && owners.some(value=>key(value)===owner) &&
+    input.importedAt && imports.includes(input.importedAt);
+  const evidence={...input,passiveNodes:[],allocatedPassives:[]};
+  collectAllocated(evidence,input);
+  if (plain(input.passives)) collectAllocated(evidence,input.passives);
+  if (matched) mergeLabPassiveWording(evidence,lab);
+  const allocatedPassives=[...new Map(evidence.allocatedPassives.map(row=>[row.id || 'name:'+nameKey(row.name),row])).values()];
+  return {...input,allocatedPassives};
+}
+
 function normalizeBuildEvidence(input,lab) {
   if (!plain(input)) return input;
   const stats=plain(input.stats?.stats) ? input.stats.stats : input.stats;
@@ -741,4 +759,4 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
   return [card.prompt, evidence, summary.length?'Local conditional checks and context:\n'+summary.join('\n'):''].filter(Boolean).join('\n\n');
 }
 
-module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, formatVerifiedCoachSimContext, findCoachSynergy, findCoachSynergies, activeSourcesForBuild, buildConditionSatisfactionSummary, normalizeBuildEvidence, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };
+module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, formatVerifiedCoachSimContext, findCoachSynergy, findCoachSynergies, activeSourcesForBuild, buildConditionSatisfactionSummary, normalizeBuildEvidence, coachVerificationBuild, activePassiveFilter, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };

@@ -3,7 +3,7 @@
 // A local agent answers a Build Coach question later, often after a restart. What the Hub needs to check that answer is
 // kept with the question: only the parts of the build the checks read, never the raw import, links or credentials.
 const { createHash } = require('node:crypto');
-const { verifyCoachRecommendations, formatVerificationWarnings, normalizeSlot } = require('./coach-action-verifier');
+const { verifyCoachRecommendations, formatVerificationWarnings, normalizeSlot, gemRequirementPassives, gemRequirementPassiveKind } = require('./coach-action-verifier');
 const { buildRedactedCoachBugBundle } = require('./coach-memory');
 const { redactText } = require('./privacy-sanitizer');
 
@@ -83,6 +83,22 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
       activeSkill: safeGem(group.activeSkill), gems: safeGems(group.gems), supports: safeGems(group.supports),
       otherActiveGems: safeGems(group.otherActiveGems), triggeredSkills: array(group.triggeredSkills).slice(0, 12).map(nameOf).filter(Boolean),
     })),
+    allocatedPassives:[
+      ...[1,2,3].flatMap(set=>{
+        const {adaptive,reduced}=gemRequirementPassives(build,set);
+        return [
+          ...(adaptive?[{id:'53108',name:'Adaptive Capability',allocated:true,weaponSets:[set]}]:[]),
+          ...(reduced?[{id:'3084',name:'Reduced Attribute Requirements',allocated:true,weaponSets:[set],
+            stats:[reduced+'% reduced Attribute Requirements']}]:[]),
+        ];
+      }),
+      ...array(build.allocatedPassives).slice(0,300).flatMap(row=>{
+        if (!record(row) || row.allocated===false || gemRequirementPassiveKind(row)) return [];
+        const name=safeItemText(row.name || row.nodeName,100), id=String(row.id ?? row.nodeId ?? '');
+        // Other passives keep identity only, never raw Lab wording.
+        return name?[{name,allocated:true,...(/^\d{1,16}$/.test(id)?{id}:{})}]:[];
+      }),
+    ],
     gemLookups: array(gemLookups).slice(0, 12),
     wholePlanProofs: array(wholePlanProofs).slice(0, 12),
   };

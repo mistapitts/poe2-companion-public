@@ -24,11 +24,11 @@ function normalizeSavedBuildKey(name) {
   return label && words(label).join(' ');
 }
 
-// Middle dots and semicolons can be part of an app-owned saved name, rather than
+// Middle dots, semicolons and pipes can be part of an app-owned saved name, rather than
 // list metadata. Keep their position when disambiguating otherwise matching names.
 function normalizeCoachSavedIdentity(name) {
   const label=safeLabel(name);
-  return label && (literalLabel(label).match(/[\p{L}\p{N}]+|[·;]/gu) || []).join(' ');
+  return label && (literalLabel(label).match(/[\p{L}\p{N}]+|[·;|]/gu) || []).join(' ');
 }
 
 function findMentionedSavedBuilds(question, savedBuildNames) {
@@ -115,7 +115,7 @@ function slotted(build) {
   return {rows, known, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
 }
 
-const ITEM_TRAITS={quality:'quality',sockets:'sockets',itemLevel:'item level',rarity:'rarity',weaponSetActive:'weapon-set availability'};
+const ITEM_TRAITS={quality:'quality',catalyst:'catalyst type',catalystQuality:'catalyst quality',sockets:'sockets',itemLevel:'item level',rarity:'rarity',weaponSetActive:'weapon-set availability'};
 function itemTrait(item,field) {
   const value=item?.[field];
   if (field==='weaponSetActive') return typeof value==='boolean'?value:null;
@@ -130,7 +130,7 @@ function itemTrait(item,field) {
 function itemTraitText(field,value) {
   if (value==null) return 'not reported';
   if (field==='weaponSetActive') return value?'active':'inactive';
-  if (field==='quality' && typeof value==='number') return value+'%';
+  if (['quality','catalystQuality'].includes(field) && typeof value==='number') return value+'%';
   return String(value);
 }
 
@@ -306,7 +306,9 @@ function skillShape(build, hasThirdSet) {
   const subIndex=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
   const subName=quote(selected?.mainActiveSkillName || build?.mainActiveSkillName ||
     section?.mainActiveSkillName || savedMainActiveSkillName(selected,subIndex),100);
-  return {rows,complete,main:(name||index!==null)?{name,index,subName,subIndex}:null};
+  const triggerName=selected?.isMetaGroup || /(?:→|->)/.test(name)
+    ? nameOf(selected?.activeSkill) || name.split(/\s+(?:→|->)\s+/)[0] : '';
+  return {rows,complete,main:(name||index!==null)?{name:triggerName || name,index,subName,subIndex}:null};
 }
 
 function diffSkills(active,saved,activeHasThird,savedHasThird) {

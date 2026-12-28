@@ -4852,7 +4852,8 @@ local function exactQuerySkill(request, selection, reqWeaponSet)
           end
           local active = build.calcsTab.mainEnv.player.mainSkill
           local actual = active and active.activeEffect and active.activeEffect.grantedEffect
-          if active and active.socketGroup == group and actual and actual.id == effect.id then
+          if active and active.socketGroup == group and actual and actual.id == effect.id and
+            (not source or _G.__coachSynergyState.module.gemAvailableOnWeaponSet(source, tonumber(build.calcsTab.mainEnv.weaponSet))) then
             local score = extractSkillScore(build.calcsTab.mainOutput)
             local metricLabel = (score.averageMode or (score.rawDps < 1.0 and score.rawAvg >= 1.0)) and "Avg Hit" or "DPS"
             local out = extractOutput(build.calcsTab.mainOutput, metricLabel == "Avg Hit")
@@ -4863,12 +4864,13 @@ local function exactQuerySkill(request, selection, reqWeaponSet)
             for _, g in ipairs(group.gemList or {}) do
               local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
               local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
-              if isSupp and g.enabled ~= false and gn ~= "" then table.insert(supports, gn) end
+              if isSupp and gn ~= "" and _G.__coachSynergyState.module.gemAvailableOnWeaponSet(g, tonumber(out.weaponSet)) then table.insert(supports, gn) end
             end
             local gemLevel = (source and num(source.level, 0) > 0 and num(source.level, 1))
               or (picked and picked.activeEffect and num(picked.activeEffect.level, 0) > 0 and num(picked.activeEffect.level, 1))
               or 1
             return out, { socketGroupIndex = index, enabled = true, activeSkill = effect.name, measuredSkill = effect.name,
+              measuredWeaponSet = out.weaponSet,
               matchedTrigger = matchedTrigger,
               level = gemLevel,
               supports = supports,
@@ -4899,6 +4901,7 @@ local function queryPobData(req)
       local _, skill = exactQuerySkill(exact, selection)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       skill.gems = _G.__coachSynergyState.module.groupGemRows(build.skillsTab.socketGroupList[skill.socketGroupIndex])
+      skill.weaponSets = _G.__coachSynergyState.module.projectWeaponSets(build.skillsTab.socketGroupList[skill.socketGroupIndex])
       return { ok = true, queryType = "skills", query = req.query or "", skills = { skill },
         totalResults = 1, truncated = false, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
@@ -4916,6 +4919,10 @@ local function queryPobData(req)
     end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
+    local querySet = tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)
+    local function available(g, set)
+      return _G.__coachSynergyState.module.gemAvailableOnWeaponSet(g, set or querySet)
+    end
     local rows = {}
     local hasActiveMatch = false
     local compTrigger, compSpells = nil, nil
@@ -4996,18 +5003,22 @@ local function queryPobData(req)
             local gemLevel, firstGemLevel = 0, 0
             local labelLower = tostring(grp.label or ""):lower()
             local searchBlob = labelLower
+            local groupSets = _G.__coachSynergyState.module.projectWeaponSets(grp)
+            local slot = tostring(grp.slot or "")
+            local groupSet = tonumber(slot:match("Set ([23])$")) or (slot:match(" Swap$") and 2)
+              or (slot:match("^Weapon [12]$") and 1) or (groupSets and #groupSets == 1 and groupSets[1]) or querySet
             for _, g in ipairs(grp.gemList) do
               local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
               local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
               searchBlob = searchBlob .. " " .. gn:lower()
               if isSupp then
-                if g.enabled ~= false and gn ~= "" then table.insert(supports, gn) end
+                if available(g, groupSet) and gn ~= "" then table.insert(supports, gn) end
               elseif gn ~= "" then
                 if firstActiveName == "" then
                   firstActiveName = gn
                   firstGemLevel = num(g.level, 1)
                 end
-                if g.enabled ~= false and activeName == "" then
+                if available(g, groupSet) and activeName == "" then
                   activeName = gn
                   gemLevel = num(g.level, 1)
                 end
@@ -5020,15 +5031,15 @@ local function queryPobData(req)
               if not hasAnyTrig and grp.enabled ~= false then
                 trigOk = searchBlob:find(compTrigger, 1, true) ~= nil
               end
-              if trigOk and grp.enabled ~= false then
+              if trigOk and available(grp, groupSet) and (not trigGem or available(trigGem, groupSet)) then
                 local matchedGems, allMatched = {}, true
                 for _, sp in ipairs(compSpells) do
                   local foundGem = nil
                   for _, g in ipairs(grp.gemList) do
                     local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
-                    if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) then
+                    if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) and available(g, groupSet) then
                       foundGem = g
-                      if g.enabled ~= false then break end
+                      break
                     end
                   end
                   if foundGem then
@@ -5042,7 +5053,7 @@ local function queryPobData(req)
                   local seenSpell = {}
                   for _, mg in ipairs(matchedGems) do
                     local mgName = tostring((mg.gemData and mg.gemData.name) or mg.nameSpec or "")
-                    if mg.enabled ~= false and mgName ~= "" and not seenSpell[mgName:lower()] then
+                    if available(mg, groupSet) and mgName ~= "" and not seenSpell[mgName:lower()] then
                       seenSpell[mgName:lower()] = true
                       local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
                       local measuredSkill = mgName
@@ -5068,6 +5079,7 @@ local function queryPobData(req)
                         measuredSkill = measuredSkill,
                         level = num(mg.level, 1),
                         supports = supports,
+                        measuredWeaponSet = tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet) or groupSet,
                         dps = dps,
                         averageDamage = avgDmg,
                         speed = speed,
@@ -5084,7 +5096,7 @@ local function queryPobData(req)
               if qStr == "" then
                 rank = 3
                 if nameHitGem and not isTriggerGem(nameHitGem) then
-                  if nameHitGem.enabled ~= false then
+                  if available(nameHitGem, groupSet) then
                     matchedGem = nameHitGem
                     activeName = tostring((nameHitGem.gemData and nameHitGem.gemData.name) or nameHitGem.nameSpec or activeName)
                     gemLevel = num(nameHitGem.level, 1)
@@ -5101,7 +5113,7 @@ local function queryPobData(req)
                     local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or ""):lower()
                     if not isSupp then
                       if not isTriggerGem(g) and namedGemMatches(g, qStr) then
-                        if g.enabled ~= false then
+                        if available(g, groupSet) then
                           matchedGem = g
                           matchedDisabledName = nil
                           activeName = tostring((g.gemData and g.gemData.name) or g.nameSpec or activeName)
@@ -5129,7 +5141,7 @@ local function queryPobData(req)
               if rank > 0 then
                 if rank >= 2 then hasActiveMatch = true end
                 local rowDisabledTarget = matchedDisabledName ~= nil and matchedGem == nil
-                local rowEnabled = (grp.enabled ~= false) and (not rowDisabledTarget) and (activeName ~= "")
+                local rowEnabled = available(grp, groupSet) and (not rowDisabledTarget) and (activeName ~= "")
                 local displayActiveName = rowDisabledTarget and matchedDisabledName
                   or (activeName ~= "" and activeName or (firstActiveName ~= "" and firstActiveName or tostring(grp.label or ("Group #" .. i))))
                 local displayLevel = rowDisabledTarget and matchedDisabledLevel
@@ -5159,6 +5171,7 @@ local function queryPobData(req)
                   enabled = rowEnabled,
                   activeSkill = displayActiveName,
                   measuredSkill = measuredSkill,
+                  measuredWeaponSet = rowEnabled and tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet) or groupSet,
                   level = displayLevel,
                   supports = supports,
                   dps = dps,
@@ -5191,6 +5204,11 @@ local function queryPobData(req)
       row.matchRank = nil
       row.gems = _G.__coachSynergyState.module.groupGemRows(sgList[row.socketGroupIndex])
       row.weaponSets = _G.__coachSynergyState.module.projectWeaponSets(sgList[row.socketGroupIndex])
+      local checked = {}
+      for _, gem in ipairs(row.gems) do
+        if gem.isSupport and available(gem, row.measuredWeaponSet) then checked[#checked + 1] = gem.name end
+      end
+      row.supports = row.enabled ~= false and checked or {}
     end
     return { ok = true, queryType = "skills", query = req.query or "", skills = rows, totalResults = total, truncated = #rows < total }
   elseif qType == "gems" then

@@ -1194,6 +1194,7 @@ function parsePobItemBlock(rawBody = '') {
   let baseType = '';
   let itemLevel = null;
   let quality = 0;
+  let catalyst, catalystQuality;
   let sockets = '';
   let runes = [];
   let runeSocketNames = [];
@@ -1223,6 +1224,16 @@ function parsePobItemBlock(rawBody = '') {
     }
     if (/^Item Level:\s*(\d+)/i.test(line)) {
       itemLevel = Number(RegExp.$1);
+      continue;
+    }
+    const catalystType=/^Catalyst:\s*([\p{L}\p{N}][\p{L}\p{N} -]{0,59})$/iu.exec(line);
+    const catalystAmount=/^Catalyst\s*Quality:\s*\+?(\d{1,3})%?$/i.exec(line);
+    if (catalystType) {
+      catalyst=catalystType[1];
+      continue;
+    }
+    if (catalystAmount && Number(catalystAmount[1])<=100) {
+      catalystQuality=Number(catalystAmount[1]);
       continue;
     }
     if (/^Quality:\s*\+?(\d+)/i.test(line)) {
@@ -1334,6 +1345,8 @@ function parsePobItemBlock(rawBody = '') {
     baseType: baseType || name || '',
     itemLevel,
     quality,
+    ...(catalyst?{catalyst}:{}),
+    ...(catalystQuality===undefined?{}:{catalystQuality}),
     sockets,
     socketCount,
     occupiedRuneSockets,
@@ -1525,8 +1538,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const stats = {};
   for (const { attrs: a } of xmlChildren(buildNode, 'PlayerStat')) {
     if (a.stat) {
-      const num = Number(a.value);
-      stats[a.stat] = Number.isFinite(num) ? num : a.value;
+      const raw=typeof a.value==='string'?a.value.trim():a.value;
+      if (raw===undefined || raw===null || raw==='') continue;
+      const num = Number(raw);
+      stats[a.stat] = Number.isFinite(num) ? num : raw;
     }
   }
 
@@ -1843,6 +1858,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   return {
     parserVersion: POB_PARSER_VERSION,
     coachMutationEvidence: 1,
+    coachCatalystEvidence: 1,
     importedAt: new Date().toISOString(),
     source: 'pob2',
     characterName: resolvedCharName,
@@ -1897,9 +1913,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       chaosMaxHit: Math.round(chaosMaxHit),
       chaosImmune,
       moveSpeedPct,
-      str: Math.round(Number(stats.Str || 0)),
-      dex: Math.round(Number(stats.Dex || 0)),
-      int: Math.round(Number(stats.Int || 0)),
+      str: Number.isFinite(stats.Str) && stats.Str>=0 ? Math.round(stats.Str) : null,
+      dex: Number.isFinite(stats.Dex) && stats.Dex>=0 ? Math.round(stats.Dex) : null,
+      int: Number.isFinite(stats.Int) && stats.Int>=0 ? Math.round(stats.Int) : null,
     },
     skillDpsBreakdown,
     skills,
@@ -3146,6 +3162,37 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   };
 }
 
+// Reconcile the flat display list with the detailed gem projection for
+// the reviewed set. A name without flags cannot override its detailed row.
+function coachSkillEvidence(group,set) {
+  const list=value=>Array.isArray(value)?value:[];
+  const name=value=>typeof value==='string'?value.trim():String(value?.name || '').trim();
+  const key=value=>name(value).normalize('NFKC').toLowerCase();
+  const eligible=value=>value?.enabled!==false && value?.active!==false && value?.weaponSetActive!==false &&
+    (!coachWeaponSet(value?.slot) || coachWeaponSet(value.slot)===set) &&
+    (Array.isArray(value?.weaponSets)?value.weaponSets.some(n=>Number(n)===set):
+      ![1,2,3].includes(Number(value?.weaponSet)) || Number(value.weaponSet)===set);
+  if (!group || !eligible(group)) return null;
+  const gemRows=list(group.gems), links=list(group.supports);
+  const other=list(group.otherActiveGems);
+  const detailed=new Map();
+  for (const gem of [group.activeSkill,...gemRows,...links,...other].filter(gem=>gem && typeof gem==='object')) {
+    const id=key(gem);
+    if (id) detailed.set(id,{ gem:{...detailed.get(id)?.gem,...gem}, active:eligible(gem) && detailed.get(id)?.active!==false });
+  }
+  const active=value=>Boolean(key(value) && eligible(value) && detailed.get(key(value))?.active!==false);
+  const labelled=value=>detailed.get(key(value))?.gem ?? (typeof value==='string'?{name:value}:value);
+  const primary=group.activeSkill;
+  if (!active(primary)) return null;
+  const supports=[...new Map([...links,...gemRows.filter(gem=>gem?.isSupport===true)].filter(active)
+    .map(gem=>[key(gem),labelled(gem)])).values()];
+  const aliases=[...new Set([...list(group.triggeredSkills),...other].filter(active).map(name))];
+  // A raw display label may list inactive siblings, so build it from eligible names when we have them.
+  const display=aliases.length?name(primary)+' → '+aliases.join(', '):name(primary);
+  const measured=active(group.measuredSkill)?name(group.measuredSkill):'';
+  return {primary:labelled(primary),display,supports,measured,gems:gemRows.filter(active)};
+}
+
 function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   const { stats: s, labStats, isCi, xmlFallbackFields } = buildEffectiveBuildStats(build, pobLab);
   const fallbackTag = (fields) => {
@@ -3169,9 +3216,16 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     build.mainSkillName &&
     !selectedPrimary.some((x) => x.toLowerCase() === String(build.mainSkillName).toLowerCase())
   );
+  const reviewedSet=coachActiveWeaponSet(build);
+  const eligibleSkillRows=(Array.isArray(build.skills)?build.skills:[]).flatMap(group=>{
+    const evidence=coachSkillEvidence(group,reviewedSet);
+    return evidence?[{group,evidence}]:[];
+  });
+  const declaredMain=eligibleSkillRows.find(({group})=>(group.index ?? group.socketGroupIndex)===build.mainSocketGroup);
+  const confirmedMain=declaredMain?.evidence.display || (!Array.isArray(build.skills)||!build.skills.length?build.mainSkillName:'not available on this weapon set');
   const mainSkillLine = selectedPrimary.length
     ? `Player-Selected Main Damage Skill(s): ${selectedPrimary.join(', ')}${xmlMainDiffers ? ` (ignore PoB XML default "${build.mainSkillName}" — player explicitly chose ${selectedPrimary.join(', ')})` : ''}`
-    : `Main Skill: ${build.mainSkillName}`;
+    : `Main Skill: ${confirmedMain}`;
   const dpsIsFromLiveLab = Boolean(labStats && !xmlFallbackFields.has('combinedDps'));
   const dpsSourceNote = dpsIsFromLiveLab && selectedPrimary.length
     ? ` [live PoB2 Lab for selected skill(s): ${selectedPrimary.join(', ')}]`
@@ -3197,7 +3251,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
     `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
     `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
-    `Attributes: Str ${s.str} / Dex ${s.dex} / Int ${s.int} | Passive Points Spent (with ascendancy): ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
+    `Attributes: Str ${s.str ?? 'unknown'} / Dex ${s.dex ?? 'unknown'} / Int ${s.int ?? 'unknown'} | Passive Points Spent (with ascendancy): ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
   ];
 
   if (build.skills?.length) {
@@ -3205,13 +3259,15 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const isSelectedMain = (sk) => (selectedGroupSet.size > 0
       ? selectedGroupSet.has(Number(sk.index))
       : selectedPrimary.some((p) => [sk.displayLabel, sk.activeSkill?.name].some((name) => p.toLowerCase() === String(name || '').toLowerCase())));
-    const enabledSkills = build.skills.filter((sk) => sk.enabled && sk.activeSkill?.enabled !== false);
+    const enabledSkills=eligibleSkillRows.map(row=>row.group);
+    const evidenceByGroup=new Map(eligibleSkillRows.map(({group,evidence})=>[group,evidence]));
     const mainSkills = enabledSkills.filter((sk) => isSelectedMain(sk) || sk.index === build.mainSocketGroup);
     const listed = new Set([...mainSkills, ...enabledSkills].slice(0, Math.max(12, mainSkills.length)));
     for (const sk of enabledSkills.filter((one) => listed.has(one))) {
-      const supps = (sk.supports || []).filter((g) => g.enabled).map((g) => `${g.name} (L${g.level}/${g.quality}q)`).join(', ');
-      const skillDisp = sk.displayLabel || sk.activeSkill?.name || 'Skill';
-      lines.push(`- ${isSelectedMain(sk) ? '[MAIN] ' : ''}${skillDisp} (L${sk.activeSkill.level}/${sk.activeSkill.quality}q)${supps ? ` -> Supports: ${supps}` : ''}`);
+      const evidence=evidenceByGroup.get(sk);
+      const supps=evidence.supports.map(g=>`${g.name} (L${g.level ?? '?'}/${g.quality ?? '?'}q)`).join(', ');
+      const active=evidence.primary;
+      lines.push(`- ${isSelectedMain(sk) ? '[MAIN] ' : ''}${evidence.display} (L${active.level ?? '?'}/${active.quality ?? '?'}q)${supps ? ` -> Supports: ${supps}` : ''}`);
     }
     if (listed.size < enabledSkills.length) lines.push(`- (${enabledSkills.length - listed.size} more enabled skills are not listed)`);
   }
@@ -4421,7 +4477,7 @@ function measuredGemRequirements(gem, fallbackLevel) {
   return [...rows].sort(([a],[b])=>a-b).slice(0,6).map(([,value])=>value).join(', ');
 }
 
-function formatSimulationResultsForCoach(simulationResults = [], {includeMeasuredRequirements=true, requirementsOnly=false}={}) {
+function formatSimulationResultsForCoach(simulationResults = [], {includeMeasuredRequirements=true, requirementsOnly=false, reviewedWeaponSet}={}) {
   if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
   return simulationResults.map((s, idx) => {
     if (requirementsOnly) {
@@ -4482,14 +4538,20 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
       const queryType = normalizeQueryType(s.queryType);
       const search = (rows) => `"${s.query || ''}"${s.matchCount > rows.length ? `, ${rows.length} of ${s.matchCount} matches` : ''}`;
       if (queryType === 'skills') {
-        const rows = (s.skills || []).slice(0,100).map((r) => {
-          const reqs = includeMeasuredRequirements && (Array.isArray(r.gems) ? r.gems : []).slice(0,12).flatMap(gem=>{
+        const rows = (Array.isArray(s.skills)?s.skills:[]).slice(0,100).flatMap((r) => {
+          const declaredSet=r?.measuredWeaponSet ?? s.measuredWeaponSet;
+          if (declaredSet!=null && (![1,2,3].includes(declaredSet) ||
+              reviewedWeaponSet!=null && reviewedWeaponSet!==declaredSet)) return [];
+          const evidence=coachSkillEvidence(r,reviewedWeaponSet ?? declaredSet ?? 1);
+          if (!evidence) return [];
+          const reqs = includeMeasuredRequirements && evidence.gems.slice(0,12).flatMap(gem=>{
             const text=measuredGemRequirements(gem);
             const name=String(gem?.name || '').trim().slice(0,90);
             return text && /^[\p{L}\p{N} .’'-]+$/u.test(name) ? [name+': '+text] : [];
           }).join('; ');
           const lv = Number.isFinite(Number(r.level)) && Number(r.level) > 0 ? `Lv${r.level}` : 'Lv?';
-          return `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (${lv}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]${reqs ? ' | Requirements: '+reqs : ''}`;
+          const measured=evidence.measured && evidence.measured!==evidence.display?' (measured: '+evidence.measured+')':'';
+          return [`#${r.socketGroupIndex} ${evidence.display}${measured} (${lv}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${evidence.supports.map(gem=>gem.name).join(', ')}]${reqs ? ' | Requirements: '+reqs : ''}`];
         });
         return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${joinWithin(rows, '\n    * ', 'skill groups') || 'None'}`;
       }
