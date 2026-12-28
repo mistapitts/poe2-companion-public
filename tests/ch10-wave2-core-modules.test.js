@@ -574,3 +574,20 @@ test('RC6-05 both punctuated arrow spellings use the exact gem requirement',()=>
     assert.deepEqual([result.warnings[0].available,result.warnings[0].required],[65,70]);
   }
 });
+
+test('RC7-05 a masked filename is a boundary, not a way to join the tokens of a saved name',()=>{
+  for (const extension of ['XML','json','build','txt','pob']) {
+    assert.deepEqual(findMentionedSavedBuilds('Could I import "'+fixtureSaved+'.'+extension+'"?',[fixtureSaved]),[]);
+  }
+  assert.deepEqual(findMentionedSavedBuilds('Compare fixture other.pob lightning spear.',[fixtureSaved]),[]);
+  assert.deepEqual(findMentionedSavedBuilds('Compare with fixture lightning spear, not an unrelated.xml.',[fixtureSaved]),[fixtureSaved]);
+});
+
+test('RC7-06 both arrow shorthands check level rather than quality',()=>{
+  const build=buildFixture(); build.stats.int=65;
+  for (const answer of ['Upgrade Elemental Weakness → 18.','Upgrade Elemental Weakness -> 18.',
+    'Upgrade Elemental Weakness: 9/20 → 18/20.','Elemental Weakness (lv 9/20 -> lv 18/20).']) {
+    const warnings=verifyCoachRecommendations({build,answer}).warnings;
+    assert.deepEqual(warnings.map(row=>[row.code,row.targetLevel,row.available,row.required]),[['gem_attribute_shortfall',18,65,70]],answer);
+  }
+});

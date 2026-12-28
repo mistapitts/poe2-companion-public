@@ -4073,7 +4073,8 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
     } else if (m.role === 'user') {
       blocks.push(`<div class="coach-msg user" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
     } else {
-      const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims) || '';
+      const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims,
+        m.verificationWarnings?.length ? m.verificationWarnings : m.coachBugBundle?.checks) || '';
       const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
         ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-groups="${escapeHtml(JSON.stringify(m.recommendedMainSkills.socketGroupIndices || []))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
         : '';
@@ -4687,6 +4688,10 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
         // A question for the player's own agent is only filed so far. Its answer replaces this message.
         const filedId = res.pendingQuestionId || /Local Agent Inbox \((q_\w+)\)/.exec(displayCoachReply)?.[1];
+        const bridge=window.POE2_BUILD_COACH_BRIDGE;
+        const verification=bridge?.verificationEvidence?.(res);
+        const verificationWarnings=verification?.verificationWarnings ||
+          (res.verificationWarnings?.length ? [{code:'unstructured_advice'}] : []);
         if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId }, { wasNearBottom: coachWasNearBottom });
         appendAskChatMessage({
           role: 'assistant',
@@ -4695,6 +4700,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           text: displayCoachReply,
           clarifyingQuestions: res.clarifyingQuestions || [],
           verifiedSims: res.verifiedSims || [],
+          ...(verificationWarnings.length ? {verificationWarnings} : {}),
           recommendedMainSkills: res.recommendedMainSkills || null,
           forChar: res.forChar || '',
           forImportedAt: res.forImportedAt || '',
@@ -4710,7 +4716,9 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           notifyAiResponseReady({
             badge: '⚔️ Build Coach Replied',
             meta: res.modelLabel || 'Build Coach',
-            preview: res.reply || '',
+            preview: verificationWarnings.length
+              ? bridge?.verificationPreview?.(verification?.verificationPreview,verificationWarnings) || 'Check Build Coach before making these changes.'
+              : res.reply || '',
             targetTab: 'ask',
           });
         }
@@ -5743,7 +5751,9 @@ const coachAgentAnswers = new Map();
 
 // A Build Coach question that was asked in the Ask AI chat waits there for its answer, too.
 function showCoachAnswerInAsk(rec, { questionId, versionKey }) {
-  const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey };
+  const check=window.POE2_BUILD_COACH_BRIDGE?.verificationEvidence?.(rec);
+  const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey,
+    verificationWarnings:check?.verificationWarnings || [] };
   coachAgentAnswers.set(questionId, answer);
   updateAskChatMessage((m) => m.role === 'assistant' && m.sourceQuestionId === questionId, answer);
 }

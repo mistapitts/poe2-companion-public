@@ -257,3 +257,21 @@ test('RC6-08 the active XML spec retains weapon-set allocation changes with the 
   assert.ok(!Object.hasOwn(partial,'weaponSetNodes'));
   assert.match(read('overlay/pob-bridge.js'),/passives:\{allocatedCount:[\s\S]{0,320}\{weaponSetNodes\}/);
 });
+
+test('RC7-08 inactive weapon-set passives are not active sources or actionable conditions',()=>{
+  const base={...fixture(),measuredWeaponSet:1,activeWeaponSet:1,passiveNodes:[12822,20000,30000],
+    notableNames:['Adaptable Assault','Stalk and Leap','Fixture Shared Passive'],
+    allocatedPassives:[
+      {id:12822,name:'Adaptable Assault'},
+      {id:20000,name:'Stalk and Leap',stats:['Gain 10% damage if you have dealt a Melee Hit in the past 8 seconds']},
+      {id:30000,name:'Fixture Shared Passive'},
+    ],weaponSetNodes:{1:[30000],2:[12822,20000,30000],3:[]}};
+  const active=activeSourcesForBuild(base);
+  assert.ok(active.includes('Fixture Shared Passive'));
+  for(const name of ['Adaptable Assault','Stalk and Leap']) assert.ok(!active.includes(name),name);
+  assert.ok(!buildConditionSatisfactionSummary(base).some(row=>row.passive==='Stalk and Leap'));
+  const alternate={...base,measuredWeaponSet:2};
+  assert.ok(activeSourcesForBuild(alternate).includes('Adaptable Assault'));
+  assert.equal(buildConditionSatisfactionSummary(alternate).find(row=>row.passive==='Stalk and Leap').status,'met_by_build_source');
+  assert.ok(activeSourcesForBuild({...base,weaponSetNodes:undefined,measuredWeaponSet:undefined,activeWeaponSet:undefined}).includes('Adaptable Assault'));
+});

@@ -23,8 +23,11 @@ function normalizeSavedBuildKey(name) {
 }
 
 function findMentionedSavedBuilds(question, savedBuildNames) {
-  const q = clean(question, 16000).replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi, ' ');
-  const tokens = words(q);
+  const q = clean(question,16000).normalize('NFKC')
+    .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,'\u0000')
+    .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
+  // A masked filename/path is a boundary, not a space that can join two parts of a saved name.
+  const tokens = q.split('\u0000').flatMap((chunk,index)=>[...(index?[null]:[]),...words(chunk)]);
   const names = new Map();
   for (const raw of array(savedBuildNames).slice(0, 500)) {
     const item = typeof raw === 'string' ? raw : raw?.characterName;
@@ -88,7 +91,7 @@ function itemShape(item) {
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
-    mirrored:item?.mirrored===true,
+    mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,
      openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
      traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
     // Two of the same rune are not one.
@@ -125,6 +128,10 @@ function diffGear(active, saved) {
     if (previous && current && previous.mirrored!==current.mirrored) {
       const mirror=(row,source)=>row.mirrored?'mirrored':source?.mirrored===false?'not mirrored':'mirror status not reported';
       details.push(mirror(previous,b.item)+' → '+mirror(current,a.item));
+    }
+    if (previous && current && previous.sanctified!==current.sanctified) {
+      const status=(row,source)=>row.sanctified?'sanctified':source?.sanctified===false?'not sanctified':'sanctification not reported';
+      details.push(status(previous,b.item)+' → '+status(current,a.item));
     }
     if (previous && current && previous.openSlots!==current.openSlots)
       details.push('open crafting slots: '+(previous.openSlots ?? 'not reported')+' → '+(current.openSlots ?? 'not reported'));

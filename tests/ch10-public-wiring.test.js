@@ -1012,3 +1012,131 @@ test('RC6-10 ward, deflection and net Mana losses survive the matched Hub receip
   assert.deepEqual(codesOf(result),['net_swap_worse']);
   for(const label of ['Ward','Deflection','Net Mana regeneration']) assert.ok(result.answer.includes(label),label);
 });
+
+test('RC7-01 both routes decline search for meta-questions and obey contractions regardless of the checkbox',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for(const endpoint of ['/api/build/chat','/api/build/ask']) {
+    const check=async(question,webSearch,expected)=>{
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      await response.json();
+      assert.deepEqual(hub.calls.at(-1).tools,expected,endpoint+': '+question);
+    };
+    for(const q of ['Do you search the web by default?','Are you searching the web?','Does it search the web automatically?',
+      'Can you search the web automatically?']) await check(q,false,undefined);
+    for(const refusal of ["Web search isn't allowed.","Web searches aren’t allowed.","Web search won’t be enabled.",
+      "Web search can't be used.","Web search shouldn't be allowed.","Web search wouldn’t be used.",
+      "Don't search the web.","Never browse online.","Web search: off.","Search the web? I said no.",
+      "Search the web? I'd rather you didn't.","Search the web? Rather not."]) {
+      for(const enabled of [true,false]) await check(refusal+' What changed in the latest patch?',enabled,undefined);
+    }
+    await check('Can you search the web for the official patch notes?',false,[{google_search:{}}]);
+    await check('Do you search the web by default? Please check the official patch notes for me now.',false,[{google_search:{}}]);
+  }
+});
+
+test('RC7-02 the same ring proof never verifies a rejected item or an extra ring slot',async t=>{
+  const receipt=positiveRingProof();
+  for (const answer of ['Use Iron Band in Ring 1 instead of Better Band.',
+    'Equip Better Band in the second ring slot.','Swap both rings for Better Band.',
+    'Use Iron Band in the first ring over Better Band.','Equip Iron Band in Ring 1, not Better Band.',
+    'Use Iron Band instead of Better Band.',
+    'Replace Better Band in Ring 1 with Iron Band.']) {
+    const {result}=await askWithSims(t,{...ringPlan,answer,simulationResults:[receipt]});
+    assert.ok(result.verificationWarnings.some(w=>['gear_unverified','unstructured_advice'].includes(w.code)),answer);
+  }
+  const valid=await askWithSims(t,{...ringPlan,answer:'Use Better Band in the first ring slot instead of Iron Band.',simulationResults:[receipt]});
+  assert.deepEqual(valid.result.verificationWarnings,[]);
+});
+
+test('RC7-03 a measured passive removal cannot vouch for a separate refund, deallocation or unspec',async t=>{
+  const receipt=planProof({after:{...proofBuild.stats,life:proofBuild.stats.life+50}});
+  for(const verb of ['Refund','Deallocate','Unspec']) {
+    const answer='Unallocate Fixture Shield Node. '+verb+' Chaos Inoculation. This is a straight upgrade.';
+    const {result}=await askWithSims(t,{...planAnswer,answer,simulationResults:[receipt]});
+    assert.deepEqual(codesOf(result),['passives_unverified'],verb);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+});
+
+test('RC7-04 Ask reads the same verified facts and uses only safe warning copy in its notification',()=>{
+  const ui=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
+  const app=fs.readFileSync(path.join(__dirname,'../overlay/renderer/app.js'),'utf8');
+  const get=name=>{
+    const start=ui.indexOf('    function '+name+'(');
+    const stop=ui.indexOf('\n    }',start);
+    assert.ok(start>=0&&stop>start);
+    return ui.slice(start,stop+6);
+  };
+  const shared=require('node:vm').runInNewContext(get('coachWarningPreview')+'\n'+get('renderCoachVerifiedSimsHtml')+
+    '\n({preview:coachWarningPreview,render:renderCoachVerifiedSimsHtml})',{esc:String});
+  const warnings=[{code:'gem_attribute_shortfall',attribute:'int',available:18,required:90}];
+  const sims=[{kind:'query',ok:true,label:'Fixture attributes'},{kind:'query',ok:true,label:'Fixture gems'}];
+  assert.match(shared.render(sims,warnings),/⚠ Local PoB2 found issues \(2\/2 calculations\)/);
+  assert.doesNotMatch(shared.render(sims,warnings),/✓ Verified in local PoB2/);
+  assert.equal(shared.preview('Raise Spark to level 18 right now. '+privateFixture,warnings),'Check Build Coach before making these changes.');
+  assert.match(app,/renderSimReceiptHtml\?\.\(m\.verifiedSims,\s*m\.verificationWarnings/);
+  assert.match(app,/preview: verificationWarnings\.length\s*\?\s*bridge\?\.verificationPreview/);
+});
+
+test('RC7-05 filenames and paths do not trigger an automatic saved snapshot read',async t=>{
+  const hub=await makeHub(t);
+  for(const name of [savedName+'.xml',savedName+'.json',savedName+'.build',savedName+'.txt',savedName+'.pob',
+    '../'+savedName+'.xml','"C:\\Fixture\\'+savedName+'.XML"']) {
+    const result=await hub.ask({question:'Why can’t I import '+name+'?',savedBuildNames:[savedName]});
+    assert.equal(result.ok,true);
+    assert.deepEqual(hub.lookedUp,[],name);
+    assert.doesNotMatch(promptOf(hub.calls.at(-1)),/\[Saved Build Comparison\]/);
+  }
+  await hub.ask({question:'Compare with fixture lightning spear.'});
+  assert.deepEqual(hub.lookedUp,[savedName]);
+});
+
+test('RC7-06 direct and level-quality arrows reach the Ask safety warning',async t=>{
+  for(const answer of ['Upgrade Elemental Weakness → 18.','Upgrade Elemental Weakness -> 18.',
+    'Upgrade Elemental Weakness: 9/20 → 18/20.']) {
+    const hub=await makeHub(t,{response:{answer}});
+    const response=await hub.post('/api/build/ask',{build,question:'Should I raise this curse?'});
+    assert.equal(response.status,200);
+    const result=await response.json();
+    assert.deepEqual(codesOf(result),['gem_attribute_shortfall'],answer);
+    assert.match(result.tldr,/warnings before making changes/);
+    assert.match(result.verificationPreview,/90 Intelligence needed; 75 available/);
+  }
+});
+
+test('RC7-07 a follow-up with no writing and then a failed calculation retains the prior warning and redacted report',async t=>{
+  const warning={code:'gem_attribute_shortfall',attribute:'int',available:18,required:90,targetLevel:18,message:privateFixture};
+  const first={...reply('Do not upgrade Spark without the required Intelligence.'),verificationWarnings:[warning],
+    verificationPreview:'Check before changing this gem: 90 Intelligence needed; 18 available.',
+    coachBugBundle:{...recordedBundle,checks:[{...warning}],character:{int:18,name:privateFixture}},
+    simFollowupToken:'fixture-round-one',simRequests:[{kind:'query',queryType:'stats',query:'First sample',label:'First sample'}]};
+  const middle={...reply(''),simFollowupToken:'fixture-round-two',
+    simRequests:[{kind:'query',queryType:'stats',query:'Second sample',label:'Second sample'}]};
+  let hubCalls=0, calculations=0;
+  const page=await openHero(t,{subTab:'coach',settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},
+    answers:{'POST /api/build/chat':()=>++hubCalls===1?first:middle,
+      'pob:engine-query':()=>++calculations===1?{ok:true,queryType:'stats',stats:{int:18}}:{ok:false,error:'Fixture second calculation failed'}}});
+  await ask(page,'Check Spark for this fixture.');
+  assert.equal(hubCalls,2,'A failed local round does not induce another model request.');
+  const stored=coachReply(page);
+  assert.deepEqual(stored.coachBugBundle.checks,[{code:'gem_attribute_shortfall',attribute:'int',targetLevel:18,required:90,available:18}]);
+  assert.doesNotMatch(JSON.stringify(stored.coachBugBundle),/DO_NOT_SEND_TEST_TEXT/);
+  assert.match(page.text('build-coach-thread'),/⚠ Local PoB2 found issues/);
+  assert.doesNotMatch(page.text('build-coach-thread'),/✓ Verified in local PoB2/);
+});
+
+test('RC7-09 saved snapshots preserve confirmed sanctification changes and leave unknown legacy state unknown',async t=>{
+  const armor={name:'Fixture Crown',baseType:'Iron Crown',mods:['+20 to maximum Life'],sanctified:false};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{
+    build:{parserVersion:1,rawXml:'<private-test-xml/>',equipped:{Helmet:armor}},
+  })]});
+  const old=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.equal(old.equipped.Helmet.sanctified,false);
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const current={...old,equipped:{Helmet:{...armor,sanctified:true}}};
+  assert.match(diffBuildsForCoach(current,old,savedName).text,/not sanctified → sanctified/);
+  assert.match(diffBuildsForCoach(old,current,savedName).text,/sanctified → not sanctified/);
+  const legacy={...old,equipped:{Helmet:{...armor,sanctified:undefined}}};
+  assert.deepEqual(diffBuildsForCoach(old,legacy,savedName).gear.changed,[]);
+});

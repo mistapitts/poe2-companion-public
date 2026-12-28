@@ -184,6 +184,33 @@
         ...(['solo','council','direct_simple','moderate_build','nuanced_council'].includes(raw.actualExecutionMode)?{actualExecutionMode:raw.actualExecutionMode}:{})};
     }
 
+    // Carry only the allowlisted warning codes and numeric facts, never raw warning or model text.
+    function coachVerificationEvidence(...responses) {
+      const bundle=responses.map(row=>clippedCoachBugBundle(row?.coachBugBundle)).find(Boolean);
+      const seen=new Map();
+      for (const row of responses) {
+        const checks=clippedCoachBugBundle({schemaVersion:1,kind:'build_coach_bug_report',
+          checks:Array.isArray(row?.verificationWarnings)?row.verificationWarnings:[]})?.checks || [];
+        if (row?.verificationWarnings?.length && !checks.length) checks.push({code:'unstructured_advice'});
+        for (const check of [...checks,...(clippedCoachBugBundle(row?.coachBugBundle)?.checks || [])]) seen.set(JSON.stringify(check),check);
+      }
+      const rank=code=>({gem_attribute_shortfall:0,net_swap_worse:1,net_swap_not_better:2,gem_requirements_unknown:3,gem_attributes_unknown:4})[code] ?? 5;
+      const checks=[...seen.values()].sort((a,b)=>rank(a.code)-rank(b.code)).slice(0,16);
+      const coachBugBundle=bundle || checks.length
+        ? {...(bundle || {schemaVersion:1,kind:'build_coach_bug_report',character:{},lookups:[],changes:[]}),checks}
+        : null;
+      const verificationPreview=checks.length
+        ? coachWarningPreview(responses.find(row=>typeof row?.verificationPreview==='string' && row.verificationPreview)?.verificationPreview,checks)
+        : '';
+      return {verificationWarnings:checks,coachBugBundle,verificationPreview};
+    }
+
+    function fallbackCoachResponse(previous,next) {
+      return {...next,answer:previous.answer,
+        recommendationSummary:previous.recommendationSummary,
+        ...coachVerificationEvidence(previous,next)};
+    }
+
     function showCoachMechanicNotesIn(list) {
       list.textContent='';
       try {
@@ -4307,14 +4334,15 @@
       const planNeedsReview = Array.isArray(verificationChecks) && verificationChecks.length > 0;
       const checks = verifiedSims.filter((v) => !['note', 'history'].includes(v.kind));
       const okCount = checks.filter((v) => v.ok).length;
+      const incomplete = okCount < checks.length;
       const rows = verifiedSims.map((v) => `
         <div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}">
-          <strong>${v.ok && !v.hasProblems && !planNeedsReview ? '✓' : '⚠'} ${esc(v.label || v.kind || 'Check')}</strong>
+          <strong>${v.ok && !v.hasProblems && !planNeedsReview && !incomplete ? '✓' : '⚠'} ${esc(v.label || v.kind || 'Check')}</strong>
           <span class="muted">${esc(v.summary || (v.ok ? 'Verified' : v.error || 'Failed'))}</span>
         </div>
       `).join('');
       if (!checks.length) return `<details class="coach-sim-receipt"><summary>Chat history and notes</summary>${rows}</details>`;
-      const cautionCount = checks.filter(v => v.ok && (v.hasProblems || planNeedsReview)).length;
+      const cautionCount = checks.filter(v => v.ok && (v.hasProblems || planNeedsReview)).length + (okCount && incomplete ? 1 : 0);
       const headline = cautionCount ? '⚠ Local PoB2 found issues' : okCount ? '✓ Verified in local PoB2' : '⚠ Local PoB2 checks failed';
       return `
         <details class="coach-sim-receipt${okCount ? '' : ' failed'}">
@@ -4481,7 +4509,7 @@
               </div>
             `;
           }
-          const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims,m.coachBugBundle?.checks);
+          const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims,coachVerificationEvidence(m).verificationWarnings);
           const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
           const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
           const canRerun=m.actualExecutionMode==='solo_auto_council_off'&&m.nuanceDetected===true&&typeof m.coachQuestion==='string'&&m.coachQuestion.trim();
@@ -6248,9 +6276,9 @@
           }
           simRound += 1;
           setStatus('🧠 Synthesizing answer with your verified local PoB2 numbers...');
-          const written = res.answer;
+          const previous = res;
           try {
-            res = await fetchForLoadedBuild('/api/build/chat', {
+            const next = await fetchForLoadedBuild('/api/build/chat', {
               method: 'POST',
               body: JSON.stringify({
                 ...basePayload,
@@ -6258,16 +6286,25 @@
                 simulationResults: allSimResults,
                 simRound,
                 isSimFollowup: true,
-                simFollowupToken: res.simFollowupToken || '',
+                simFollowupToken: previous.simFollowupToken || '',
               }),
             });
+            const nextHasAnswer=typeof next?.answer==='string' && Boolean(next.answer.trim());
+            const clarification=Array.isArray(next?.clarifyingQuestions) && next.clarifyingQuestions.length>0;
+            if (next?.ok===false || !next || !nextHasAnswer && !clarification &&
+                !next.simRequests?.length && !next.notRunSims?.length) {
+              // Do not treat an empty or failed reply as a newer verification.
+              const failure=Object.assign(new Error('the AI did not finish the follow-up'),{code:next?.code});
+              throw failure;
+            }
+            res=!nextHasAnswer && (next.simRequests?.length || next.notRunSims?.length) && String(previous.answer || '').trim()
+              ? fallbackCoachResponse(previous,next) : next;
           } catch (err) {
             const isCancelled = err?.name === 'AbortError' || err?.status === 409 || err?.code === 'PROVIDER_CHANGED';
-            if (isCancelled || !String(res.answer || '').trim()) throw err;
-            followupError = err.message || 'the AI did not answer';
+            if (isCancelled || !String(previous.answer || '').trim()) throw err;
+            res=fallbackCoachResponse(previous,previous);
+            followupError = 'the AI did not finish the follow-up';
           }
-          // Only more calculations and no text yet: what the AI wrote before them stays, in case the next step fails.
-          if (res.simRequests?.length && !String(res.answer || '').trim()) res.answer = written;
           if (isTurnStale()) return endStaleTurn();
           if (followupError) break;
         }
@@ -6327,7 +6364,7 @@
         const pendingQid = res.pendingQuestionId ? String(res.pendingQuestionId).trim() : '';
         pendingStaleGoal = res.staleCharacterGoal ? {...res.staleCharacterGoal,forChar:turnChar,forImportedAt:turnImportedAt} : null;
         renderStaleCoachGoal();
-        const coachBugBundle=clippedCoachBugBundle(res.coachBugBundle);
+        const {coachBugBundle,verificationWarnings,verificationPreview}=coachVerificationEvidence(res);
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,
@@ -6336,6 +6373,7 @@
           ...(!pendingQid && res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true
             ? {actualExecutionMode:'solo_auto_council_off',nuanceDetected:true,coachQuestion:q} : {}),
           ...(coachBugBundle ? {coachBugBundle} : {}),
+          ...(verificationWarnings.length ? {verificationWarnings} : {}),
           ...(pendingQid ? { questionId: pendingQid, pendingLocalAgent: true } : {}),
           ...(res.truncated ? { truncated: true, stopReason: res.stopReason || 'max_tokens' } : {}),
           arbiterFallbackNotice: res.arbiterFallbackNotice || '',
@@ -6473,7 +6511,8 @@
           searchEntryPoint: assistantEntry.searchEntryPoint,
           sources: assistantEntry.sources,
           recommendationSummary: res.recommendationSummary || '',
-          verificationPreview: coachWarningPreview(res.verificationPreview, res.verificationWarnings || coachBugBundle?.checks),
+          verificationWarnings,
+          verificationPreview,
           shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
@@ -7649,6 +7688,8 @@
         };
       },
       renderSimReceiptHtml: renderCoachVerifiedSimsHtml,
+      verificationEvidence: coachVerificationEvidence,
+      verificationPreview: coachWarningPreview,
       confirmFreshNow: () => {
         bState.freshnessConfirmedAt = Date.now();
         renderCoachFreshnessBanner();

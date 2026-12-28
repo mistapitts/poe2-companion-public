@@ -88,6 +88,52 @@ const groupIndex = value => {
   return Number.isSafeInteger(group) && group>=1 && group<=100 ? group : null;
 };
 const rawPct = value => finite(value) && Math.abs(value)<100000;
+function activePassiveFilter(build) {
+  const set=Number(build?.measuredWeaponSet ?? build?.activeWeaponSet);
+  if (![1,2,3].includes(set)) return () => true;
+  const tree=build?.weaponSetNodes ?? build?.passives?.weaponSetNodes;
+  const nodeKey=value=>{
+    const id=plain(value)?value.nodeId ?? value.id:value;
+    return /^\d{1,16}$/.test(String(id ?? ''))?String(id).replace(/^0+(?=\d)/,''):'';
+  };
+  const assignments=new Map();
+  if (plain(tree)) for (const n of [1,2,3]) for (const row of array(tree[n]).slice(0,1500)) {
+    const id=nodeKey(row);
+    if (!id) continue;
+    if (!assignments.has(id)) assignments.set(id,new Set());
+    assignments.get(id).add(n);
+  }
+  const isActive=row=>{
+    if (row?.allocated===false || row?.weaponSetActive===false || row?.active===false) return false;
+    const bound=assignments.get(nodeKey(row));
+    if (bound?.size) return bound.has(set);
+    if (Array.isArray(row?.weaponSets)) {
+      const sets=row.weaponSets.map(Number).filter(n=>[1,2,3].includes(n));
+      if (sets.length) return sets.includes(set);
+    }
+    const only=Number(row?.weaponSet);
+    return ![1,2,3].includes(only) || only===set;
+  };
+  const labels=new Map();
+  const noteLabel=row=>nameKey(plain(row)?row.name || row.label || row.nodeName:row);
+  const recordLabel=row=>{
+    const label=noteLabel(row);
+    if (label && row.allocated!==false) labels.set(label,Boolean(labels.get(label) || isActive(row)));
+  };
+  for (const row of [...array(build?.allocatedPassives),...array(build?.passiveNodes)].slice(0,3000)) {
+    if (plain(row) && (nodeKey(row) || row.weaponSet || row.weaponSets?.length || row.weaponSetActive===false)) recordLabel(row);
+  }
+  if (assignments.size) {
+    const allocatedIds=new Set(array(build?.passiveNodes).map(nodeKey));
+    for (const mechanic of array(pack.states.mechanics)) {
+      for (const row of [...array(mechanic.appliers),...array(mechanic.rewards),...array(mechanic.consumers)]) {
+        if (allocatedIds.has(nodeKey(row))) recordLabel(row);
+      }
+    }
+  }
+  return row=>Boolean(isActive(row) && (nodeKey(row) || labels.get(noteLabel(row))!==false));
+}
+
 function activeSourcesForBuild(build) {
   const names = [];
   const append = value => {
@@ -114,15 +160,18 @@ function activeSourcesForBuild(build) {
       if (gem?.enabled!==false && gem?.active!==false) append(gem);
     }
   }
-  for (const row of array(build?.allocatedPassives)) if (row?.allocated !== false) append(row);
-  const allocated = new Set(array(build?.passiveNodes).filter(id=>Number.isSafeInteger(Number(id)) && Number(id)>0).map(Number));
+  const passiveIsActive=activePassiveFilter(build);
+  for (const row of array(build?.allocatedPassives)) if (passiveIsActive(row)) append(row);
+  const allocated = new Set(array(build?.passiveNodes).filter(id=>passiveIsActive(id) && Number.isSafeInteger(Number(id)) && Number(id)>0).map(Number));
   for (const mechanic of array(pack.states.mechanics)) {
     for (const node of [...array(mechanic.appliers),...array(mechanic.rewards),...array(mechanic.consumers)]) {
       if (allocated.has(Number(node?.nodeId))) append(node);
     }
   }
   for (const field of ['allocatedPassives','passiveNodes','notableNames','anointments','flasks','charms','jewels']) {
-    for (const row of array(build?.[field])) if (row?.allocated!==false && row?.active!==false && row?.equipped!==false) append(row);
+    const passiveField=['allocatedPassives','passiveNodes','notableNames'].includes(field);
+    for (const row of array(build?.[field])) if (row?.allocated!==false && row?.active!==false && row?.equipped!==false &&
+      (!passiveField || passiveIsActive(row))) append(row);
   }
   return distinct(names).slice(0,1024);
 }
@@ -415,8 +464,9 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const flasks = [...flaskMap.values()];
   const kept = normalizeHabitNotes(build.habitNotes).filter(row => row.status==='active');
   const rows = [];
+  const passiveIsActive=activePassiveFilter(build);
   for (const passive of array(build.allocatedPassives)) {
-    if (passive?.allocated === false || !clean(passive?.name)) continue;
+    if (!passiveIsActive(passive) || !clean(passive?.name)) continue;
     for (const value of array(passive.stats)) {
       const text=clean(value,280);
       let status, detail, kind;

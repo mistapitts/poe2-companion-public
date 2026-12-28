@@ -253,6 +253,7 @@ function projectCoachSavedSnapshot(saved,label) {
     if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;
     if (typeof row.corrupted==='boolean') result.corrupted=row.corrupted;
     if (typeof row.mirrored==='boolean') result.mirrored=row.mirrored;
+    if (typeof row.sanctified==='boolean') result.sanctified=row.sanctified;
     if (Number.isSafeInteger(row.openSlots) && row.openSlots>=0 && row.openSlots<=12) result.openSlots=row.openSlots;
     for (const key of ['quality','itemLevel','sockets']) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);

@@ -850,7 +850,7 @@ function councilNeedsNuance(question) {
 // "The web version of Path of Building" and "play online" name a program and a way to play, not a place to look something up.
 const WEB_PRODUCT = "(?!\\s*-?\\s*(?:version|app|client|based|build|planner|tool|editor|page|interface|ui|of)\\b)";
 const PLAY_ONLINE_RE = /\b(?:play(?:s|ed|ing)?|trad(?:e|es|ed|ing)|sell(?:s|ing)?|buy(?:s|ing)?|level(?:s|ed|ing)?|farm(?:s|ed|ing)?)\b(?:(?!\b(?:search|look|check|verify|brows|googl|find)\w*\b)[^.!?,;\r\n]){0,40}?\bonline\b/gi;
-const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would|need)(?: not|n't)|(?:rather|prefer)(?: that)? you (?:not|didn't|don't)|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
+const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would|need|will|does|did|could|can)(?: not|n't)|(?:rather|prefer)(?: that)? you (?:not|did not|do not|would not|didn't|don't)|rather not|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
   // "I don't know, search the web" asks for a search.
   "\\b(?!\\s+(?:know|understand|remember)\\b)[^.!?\\r\\n]{0,80}\\b";
 const LOOK_UP = "look(?:ing)?\\s+(?:up|(?!at\\b|like\\b|for\\b)(?:[^\\s.!?]+\\s+){1,5}up)\\b";
@@ -858,11 +858,16 @@ const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|
   "|(?:check|verify)(?:ing)?\\s+(?:anything|elsewhere))\\b", 'i');
 const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:check(?:ing)?|verify(?:ing)?|us(?:e|ing))\\b", 'i');
 const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?|look(?:ing)?[\s-]?(?:it |this |that |things |anything )?ups?)\b(?!\s+(?:version|app|client|build|planner|tool)\b)|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b|\b(?:stay|keep)\s+off\s+(?:of\s+)?(?:the\s+)?(?:web|internet|google)\b/i;
-const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|stays?|should\s+stay|must\s+stay)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:allowed|permitted|enabled)|disallowed|forbidden|prohibited)\b/i;
+const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|are|was|were|stays?|should\s+stay|must\s+stay|will|would|should|must|can)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:be\s+)?(?:allowed|permitted|enabled|turned\s+on|used)|cannot\s+(?:be\s+)?(?:used|enabled)|disallowed|forbidden|prohibited)\b/i;
 const WEB_PROHIBITED_RE = /\b(?:(?:web|internet|search(?:es|ing)?|browsing|online)(?:\s+(?:search(?:es|ing)?|access|lookups?))?\s+(?:is|are|remains?)\s+(?:not\s+(?:allowed|permitted|enabled)|disallowed|forbidden|prohibited)|(?:prohibit(?:ed)?|forbid(?:den)?|disallow(?:ed)?)\s+(?:the\s+)?(?:web|internet|online|search(?:es|ing)?|browsing))\b/i;
 const SELF_SEARCH_RE = /\b(?:i|we)(?:'ll|'d|\s+(?:can|could|will|would|shall|may|prefer to|want to|plan to|am going to|are going to))?\s+(?:search|look(?:\s+(?:it|this|that))?\s+up|browse|check|verify|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
 const REFUSED_VERIFY_RE = /\b(?:do\s+not|don['’]?t|never|without)\s+verif(?:y|ying)(?:\s+(?:it|this|that|anything))?\s*(?:[.!?;]|$)/i;
+const SEARCH_META_RE = /^(?:\s*(?:why|when|how|what)\s+)?(?:do|does|is|are|can|could|will|would)\s+(?:you|it|the\s+(?:app|assistant|coach|model)|web\s+search)\b[^.!?;]{0,120}\b(?:by\s+default|automatically|normally|always|usually|as\s+a\s+feature|without\s+(?:asking|permission|approval)|when\s+(?:do|does|is)|turned\s+on)\b|^\s*(?:do|does|are|is)\s+(?:you|it|the\s+(?:app|assistant|coach|model))\s+(?:(?:normally|always|already|usually|ever)\s+)?(?:search(?:es|ing)?|browse(?:s|ing)?|check(?:s|ing)?|look(?:s|ing)?\s+up)\b/i;
+const WEB_CONVERSATIONAL_NO_RE = /(?:^|[.!?;]\s*)(?:please\s+)?(?:i\s+(?:said|say|meant)\s+no|(?:(?:i'd|i\s+would)\s+)?rather\s+(?:not|you\s+(?:did\s+not|do\s+not|would\s+not))|no\s+thanks)\b/i;
+const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
+  "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
+  "wasn't":'was not',"weren't":'were not'});
 const WEB_HISTORY_RE = /\b(?:last\s+(?:time|answer|reply|response|message|turn|search)|earlier\s+(?:answer|reply|response|message|turn|search)|yesterday)\b|(?:^|[,:]\s*)(?:(?:why|when|what|where|how)\s+)?(?:did|didn't|have|haven't|had|hadn't)\s+(?:you|we|i|the\s+(?:coach|model))\b/i;
 const BUILD_ONLINE_RE = /\b(?:com(?:e|es|ing)|came|go(?:es|ing)?|went|get(?:s|ting)?)\s+(?:(?:fully|back|only|really|finally)\s+)*online\b/gi;
 // A report about what the player did is not a request for the model to do it.
@@ -878,8 +883,12 @@ const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:k
 function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   if (typeof question==='string' && question.length>16000) return true; // A refusal may be in the tail.
   const q=(typeof question==='string'?question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'"):'')
+    .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|wasn't|weren't)\b/gi,
+      word=>WEB_NEGATIONS[word.toLowerCase()])
     .replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ');
-  return WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
+  const refusedReply=WEB_CONVERSATIONAL_NO_RE.test(q) &&
+    /\b(?:web|internet|online|search(?:ing)?|browsing|look\s+up|patch\s+notes)\b/i.test(q);
+  return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
     SELF_SEARCH_RE.test(q) || SKIP_THIS_SEARCH_RE.test(q) || REFUSED_VERIFY_RE.test(q) ||
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
@@ -906,7 +915,7 @@ function requestsCoachWebSearch(question) {
   const q=question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'");
   const asked=q.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
   return asked.split(/[.!?;\r\n]+/).some(sentence=>!WEB_HISTORY_RE.test(sentence.trim()) &&
-    ASKS_FOR_WEB_RE.some(pattern=>pattern.test(sentence.replace(PAST_COACH_WEB_RE,' '))));
+    !SEARCH_META_RE.test(sentence.trim()) && ASKS_FOR_WEB_RE.some(pattern=>pattern.test(sentence.replace(PAST_COACH_WEB_RE,' '))));
 }
 
 async function runPublicModelCouncil({

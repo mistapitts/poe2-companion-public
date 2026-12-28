@@ -2704,6 +2704,7 @@ function createLocalHubServer({
       const answer = [written,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
       res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
         tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
+        ...(verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
       if (!signal.aborted) sendError(res, err, 'Build question failed');
