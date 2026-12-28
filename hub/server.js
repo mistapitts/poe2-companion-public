@@ -3687,7 +3687,8 @@ function createLocalHubServer({
         }
         const selectedModel = slot.model || config.aiModels?.[slot.provider] || info.defaultModel || feature.model;
         const rawEffort = slot.effort || feature.reasoningEffort;
-        const normalizedEffort = selectedModel === 'gpt-6.2-sol' && String(rawEffort || '').toLowerCase() === 'max' ? 'xhigh' : rawEffort;
+        const isSolModel = /(?:^|\/)gpt-6\.2-sol$/i.test(String(selectedModel || '').trim());
+        const normalizedEffort = (isSolModel || slot.provider === 'openrouter') && String(rawEffort || '').toLowerCase() === 'max' ? 'xhigh' : rawEffort;
         const feat = { ...feature, provider: slot.provider, apiKey,
           model: selectedModel,
           baseUrl, reasoningEffort: normalizedEffort };

@@ -540,7 +540,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const y = Math.round(point?.y);
     if (![x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647) || !Number.isInteger(overlayPid) || overlayPid <= 0) return false;
     const answer = await this._askWindowOrder('POE_UNDER_POINT', x + ' ' + y + ' ' + overlayPid);
-    return answer?.underPoint === 'poe2';
+    if (answer?.underPoint === 'poe2') return true;
+    if (answer?.underPoint === 'poe2-elevated') return 'elevated';
+    return false;
   }
 
   /** Puts our own window right behind the app in front (or under a clicked backdrop point), still visible and clickable. False when the helper cannot place it behind another app. */

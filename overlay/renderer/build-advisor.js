@@ -4154,6 +4154,12 @@
       }
     }
 
+    function shouldAutoScrollCoachThread() {
+      const hasMsgs = Boolean((bState.memory?.chatMessages?.length || 0) > 0 || unansweredQuestion);
+      const intakeVisible = $('build-coach-intake-card') && !$('build-coach-intake-card').classList.contains('hidden');
+      return hasMsgs && !intakeVisible;
+    }
+
     function renderCoachThread({ force = false } = {}) {
       const thread = $('build-coach-thread');
       if (!thread) return;
@@ -4231,8 +4237,10 @@
         .join('');
 
       addMessageCopyButtons?.(thread, msgs);
-      if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread, { force, wasNearBottom });
-      else if (force || wasNearBottom) thread.scrollTop = thread.scrollHeight;
+      if (shouldAutoScrollCoachThread()) {
+        if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread, { force, wasNearBottom });
+        else if (force || wasNearBottom) thread.scrollTop = thread.scrollHeight;
+      }
 
       thread.querySelectorAll('.coach-fix-skills-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -7163,7 +7171,7 @@
         refreshStatus();
         renderCoachFreshnessBanner();
         if (!bState.build) loadSavedBuildIfAny();
-        if (bState.activeSubTab === 'coach') window.POE2_SCROLL_CHAT_BOTTOM?.($('build-coach-thread'), { force: true });
+        if (bState.activeSubTab === 'coach' && shouldAutoScrollCoachThread()) window.POE2_SCROLL_CHAT_BOTTOM?.($('build-coach-thread'), { force: true });
       },
       onZoneChanged() {
         syncPlaystyleControlsFromState();

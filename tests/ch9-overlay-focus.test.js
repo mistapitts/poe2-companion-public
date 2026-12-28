@@ -42,13 +42,15 @@ function mockBackdrop({ under = true, bridge = true, focused = true, background 
       focusPoe2: async (request) => { focusRequests.push(publicEdition ? request : { ...request }); onFocus(sandbox); return true; },
       getForegroundPoe2Identity: identity, getPoe2ForegroundIdentity: identity,
       getForegroundOwner: async () => front,
-      getActiveWindowTitle: async (answer) => { answer.pid = front === 'shell' ? 0 : 999; return front === 'shell' ? '' : front; },
+      getActiveWindowTitle: async (answer = {}) => { answer.pid = front === 'shell' ? 0 : 999; return front === 'shell' ? '' : front; },
+      isSnipToolActive: async () => false,
     } : {},
+    snipInProgress: false,
     sendToRenderer: (event, data) => events.push({ event, data }),
-    keepModalForOtherApp: () => { sandbox.externalAppBackgrounded = true; events.push('step back'); },
+    keepModalForOtherApp: (snipper = false, point = null, opts = {}) => { sandbox.externalAppBackgrounded = true; events.push(snipper ? 'snip keep-top' : 'step back'); sandbox.lastStepBackOpts = opts; },
     setOverlayInteractive: (...args) => { sandbox.modalOrEditInteractive = false; events.push({ close: args }); },
   });
-  vm.runInContext(declaration('dismissOverlayBackdrop') + (publicEdition ? '' : '\n' + declaration('isTransientWindowsShellTitle')), sandbox);
+  vm.runInContext(['dismissOverlayBackdrop', 'isExternalSnipToolTitle', 'isTransientWindowsShellTitle', 'isExternalSnipToolFocused'].map(declaration).join('\n'), sandbox);
   return { run: (clickPoint) => sandbox.dismissOverlayBackdrop(clickPoint), events, queries, focusRequests, waits, sandbox };
 }
 
@@ -352,7 +354,8 @@ function openPanel({ lower = async () => true, functions = [], ...state } = {}) 
   const calls = [];
   const box = vm.createContext({
     focused: false, visible: true, modalOrEditInteractive: true, backdropPending: false, snipInProgress: false,
-    externalAppBackgrounded: false, overlayInputYielded: false, overlayLowered: false, lowerOverlayGen: 0, externalSnipActive: false,
+    externalAppBackgrounded: false, externalLaunchAt: 0, overlayInputYielded: false, overlayLowered: false, lowerOverlayGen: 0, externalSnipActive: false,
+    process: { pid: process.pid }, Date,
     externalTradeHandoff: false, externalTradeSawOtherApp: false, tradeReturnedToGame: false,
     returnFocusToPoe2OnClose: true, gameReturnOnRefocus: true, observedOverlayFocus: true, hasOverlayBeenInFront: true,
     focusCheckGen: 1, overlayBlurGen: 0, escapeCheckGen: 0, modalEscapeForegroundAllowed: false, suppressBlurCloseUntil: 0, lastPoe2Focused: false,
@@ -369,7 +372,8 @@ function openPanel({ lower = async () => true, functions = [], ...state } = {}) 
     ...state,
   });
   vm.runInContext(['yieldOverlayInput', 'lowerOverlayForOtherApp', 'keepModalForOtherApp', 'raisePanelAboveGame', 'restoreFocusedModal',
-    'restorePassiveHudAfterSnip', 'isExternalSnipToolTitle', 'openExternalWithOverlayYield', 'closeWhenGameAlreadyFocused', ...functions].map(declaration).join('\n'), box);
+    'restorePassiveHudAfterSnip', 'isExternalSnipToolTitle', 'isTransientWindowsShellTitle', 'isOtherExternalAppForeground', 'isExternalSnipToolFocused',
+    'openExternalWithOverlayYield', 'closeWhenGameAlreadyFocused', ...functions].map(declaration).join('\n'), box);
   return { box, calls };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -587,4 +591,57 @@ test('a panel left behind for Discord is back above the game and re-arms Esc ret
   assert.deepEqual([box.modalOrEditInteractive, box.externalAppBackgrounded, box.gameReturnOnRefocus, box.returnFocusToPoe2OnClose], [true, false, true, true]);
   inFront('Path of Exile 2', { inPoe2: true, verifiedGame: true });
   assert.deepEqual(calls, [], 'it stays open, and a second look changes nothing');
+});
+
+test('RC6 fixes: localized snipping probes native picker, Program Manager stays clickable, untitled external app lowers, openExternal without focus transfer recovers, elevated PoE2 backdrop closes', async () => {
+  // 1. Localized snipping title ("Recorte de pantalla") still runs native picker probe and never lowers
+  const { box: snipBox } = openPanel({
+    winInput: { isSnipToolActive: async () => true, lowerOverlayBehindForeground: async () => true },
+  });
+  assert.equal(await snipBox.isExternalSnipToolFocused('Recorte de pantalla', { allowProcessProbe: true }), true);
+
+  // 2. Program Manager (Windows desktop) is NOT treated as an external app that turns panel click-through; untitled external PID IS
+  assert.equal(snipBox.isOtherExternalAppForeground('Program Manager', 'shell'), false);
+  assert.equal(snipBox.isOtherExternalAppForeground('', 'shell'), false);
+  assert.equal(snipBox.isOtherExternalAppForeground('', String(process.pid)), false);
+  assert.equal(snipBox.isOtherExternalAppForeground('', '99999'), true);
+
+  // 3. Successful external link where focus stays on overlay never leaves it click-through and recovers on foreground poll after grace
+  let fakeNow = 10000;
+  const { box: extBox, calls: extCalls } = openPanel({
+    focused: true,
+    lower: async () => false,
+    Date: { now: () => fakeNow },
+    shell: { openExternal: async () => true },
+  });
+  await extBox.openExternalWithOverlayYield('https://example.com');
+  await settle();
+  assert.equal(extBox.overlayInputYielded, false, 'focused panel must never become click-through');
+  assert.equal(extBox.timers.length, 1);
+  assert.equal(extBox.timers[0].ms, 180);
+  fakeNow += 1300;
+  extBox.restoreFocusedModal(false);
+  assert.equal(extBox.externalAppBackgrounded, false);
+  assert.equal(extBox.overlayLowered, false);
+  assert.ok(extCalls.includes('topmost'));
+
+  // 4. Desktop backdrop click keeps overlay lowered without popping back topmost or going click-through
+  const { box: deskBox, calls: deskCalls } = openPanel({ focused: true, lower: async () => false });
+  deskBox.keepModalForOtherApp(false, { x: 10, y: 10 }, { keepLoweredIfFocused: true });
+  deskBox.externalAppBackgrounded = false;
+  await settle();
+  assert.deepEqual(deskCalls, ['suspend Escape', 'not topmost', 'lower', 'clickable']);
+  assert.equal(deskBox.overlayLowered, true);
+  assert.equal(deskBox.overlayInputYielded, false);
+
+  // 5. Elevated PoE 2 directly under backdrop click closes cleanly
+  const elev = mockBackdrop({ under: 'elevated' });
+  assert.equal((await elev.run()).ok, true);
+  assert.equal(elev.sandbox.modalOrEditInteractive, false);
+
+  // 6. Snipping started while backdrop query is pending keeps topmost instead of lowering
+  const snipPending = mockBackdrop({ under: false });
+  snipPending.sandbox.winInput.isSnipToolActive = async () => true;
+  assert.equal((await snipPending.run()).ok, false);
+  assert.deepEqual(snipPending.events, ['snip keep-top']);
 });

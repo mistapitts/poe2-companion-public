@@ -1221,7 +1221,12 @@ namespace Poe2WinHelper
             try
             {
                 var hwnd = FindNonOverlayWindowUnderPoint(x, y, overlayPid);
-                if (hwnd != IntPtr.Zero && IsVerifiedPoe2Window(hwnd) && !IsOutOfReach((int)GetWindowProcessId(hwnd))) return "{\"ok\":true,\"underPoint\":\"poe2\"}";
+                if (hwnd != IntPtr.Zero && IsVerifiedPoe2Window(hwnd))
+                {
+                    return IsOutOfReach((int)GetWindowProcessId(hwnd))
+                        ? "{\"ok\":true,\"underPoint\":\"poe2-elevated\"}"
+                        : "{\"ok\":true,\"underPoint\":\"poe2\"}";
+                }
                 return "{\"ok\":true,\"underPoint\":\"other\"}";
             }
             finally

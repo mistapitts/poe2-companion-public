@@ -48,7 +48,7 @@ function readCraftClipboardOnce(readClipboard) {
     OLD_PRICE:'These prices are from an earlier hour. Check the hour before spending.',
     NO_PRICE:'There is no recent price for this. Enter one, or leave it out.',
     OFFLINE:'Offline. Use your saved or entered prices.',
-    BROWSER_ONLY:'Browser-only mode is on. No price request was sent. Enter a price to plan.',
+    BROWSER_ONLY:'“Use the trade website only on this PC” is on. No price request was sent. Enter a price to plan.',
     RATE_LIMITED:'The exchange asked us to wait. Use saved prices now or try again later.',
     BUSY:'That price check is already running.',
     PATCH:'New patch. These odds may be out of date.',

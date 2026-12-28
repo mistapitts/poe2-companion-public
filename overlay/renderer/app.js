@@ -3975,12 +3975,12 @@ function saveAskChatStore(store) {
 }
 
 // Returns whether the message is now in the saved chat or its archive.
-function appendAskChatMessage(msg) {
+function appendAskChatMessage(msg, { force = false } = {}) {
   const { active, archived } = loadAskChatStore();
   const message = { ...msg, ts: msg.ts || new Date().toISOString() };
   const store = trimAskChatStore({ active: [...active, message], archived });
   const isSaved = saveAskChatStore(store) && (store.active.includes(message) || store.archived.includes(message));
-  renderAskChatThread({ force: message.role === 'user' });
+  renderAskChatThread({ force: force || message.role === 'user' });
   return isSaved;
 }
 
@@ -4732,11 +4732,12 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         tsMs: Date.now(),
       };
 
+      const askWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
       $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
       $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
       $('ask-last-answer-box').classList.remove('hidden');
       if (asked !== question) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { text: `${asked}${userShotNote}` });
-      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
+      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources }, { force: askWasNearBottom });
       notifyAiResponseReady({
         badge: `✨ ${badge}`,
         meta: res.model || '',
@@ -5614,6 +5615,7 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
   // A full archive keeps only newer messages than this one. It counts as delivered, or every start would offer it.
   const oldestKeptMs = archived.length >= ASK_ARCHIVE_MAX_ARCHIVED ? Date.parse(archived.at(-1).ts || '') || 0 : 0;
   if (isReplay && answeredMs && answeredMs < oldestKeptMs) return true;
+  const askWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
   if (!isReplay || !state.lastAskQA || answeredMs >= Number(state.lastAskQA.tsMs || 0)) {
     state.lastAskQA = {
       title: rec.title,
@@ -5640,7 +5642,7 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
     ts: answeredMs ? rec.answeredAt : new Date().toISOString(),
     sourceQuestionId: questionId || undefined,
     answerVersionKey: versionKey,
-  });
+  }, { force: askWasNearBottom });
   if (!isReplay) {
     notifyAiResponseReady({
       badge: `${badge} Replied`,
@@ -6050,7 +6052,7 @@ function attachPriceItemPreview(row, listing, url, actions = row) {
 }
 
 
-const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open Trade Listing \u2197 to view listings in your browser.';
+const TRADE_BROWSER_ONLY_NOTE = '“Use the trade website only on this PC” is on. Click Open on Trade \u2197 to view listings in your browser.';
 
 function updatePriceBrowserModeControls() {
   const search = $('price-search-btn');
@@ -6492,7 +6494,7 @@ async function readPriceItem(rawText) {
     else recheckWaystone();
     state.priceAutoEligible = data.autoPriceEligible === true;
     if (state.hubSettings?.tradeBrowserOnlyMode === true) {
-      showAutoPriceStatus('red','Browser-only mode is on. Select Prepare Trade link to open this search on the official site.','No price');
+      showAutoPriceStatus('red','“Use the trade website only on this PC” is on. Click Prepare Trade link below, then Open Trade Listing ↗ to view this search on the official site.','No price');
     } else if (state.priceAutoEligible) await runAutomaticRarePrice(rawText, data.item, league, seq);
   } catch (err) {
     if (seq !== state.priceParseSeq) return;
@@ -7248,19 +7250,35 @@ function renderSettingsEditors(c) {
     <input type="text" class="wr-tpl" value="${escapeHtml(r.template || '')}" placeholder="@{sender} 1 min!" />`);
 }
 
-// Slim Mode stands for "Manual only" in the Build Lab. The player's own choice is kept and comes back afterwards.
+// Slim Mode stands for "Manual only" in the Build Lab and turns off Auto-Pause. The player's own choices are kept and come back afterwards.
 // Settings ("set") and the Starter Guide ("tut") each have both controls.
 function showLabMode(prefix) {
   const labMode = $(`${prefix}-pob-lab-mode`);
   const isSlim = $(`${prefix}-slim-mode`).checked;
   labMode.disabled = isSlim;
   labMode.value = isSlim ? 'manual' : labMode.dataset.own;
+  if (prefix === 'set') {
+    const autoPause = $('set-auto-pause');
+    if (autoPause) {
+      autoPause.disabled = isSlim;
+      autoPause.checked = isSlim ? false : (autoPause.dataset.own !== '0');
+      autoPause.title = isSlim ? 'Disabled while Slim Mode is on' : '';
+    }
+    const skipTown = $('set-skip-pause-town');
+    if (skipTown) skipTown.disabled = isSlim;
+    const pauseKey = $('set-pause-key');
+    if (pauseKey) pauseKey.disabled = isSlim;
+  }
 }
 
 function fillSlimMode(prefix) {
   const c = state.clientConfig || {};
   const labMode = $(`${prefix}-pob-lab-mode`);
   if (!isEdited(labMode.id)) labMode.dataset.own = (c.slimMode ? c.ownPobLabAutoMode : c.pobLabAutoMode) || 'town';
+  if (prefix === 'set') {
+    const autoPause = $('set-auto-pause');
+    if (autoPause && !isEdited('set-auto-pause')) autoPause.dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
+  }
   fillField(`${prefix}-slim-mode`, Boolean(c.slimMode));
   showLabMode(prefix);
 }
@@ -7312,8 +7330,10 @@ function fillSettingsForm() {
   fillTradeBrowsers(c.tradeBrowser);
   fillField('set-auto-check-updates-and-guides', c.autoCheckUpdatesAndGuides !== false);
   fillField('set-auto-pause', c.autoPauseOnOpen !== false);
+  if ($('set-auto-pause') && !isEdited('set-auto-pause')) $('set-auto-pause').dataset.own = c.autoPauseOnOpen !== false ? '1' : '0';
   fillField('set-skip-pause-town', c.skipPauseInTown !== false);
   fillField('set-pause-key', c.pauseKey === 'p' ? 'p' : 'esc');
+  showLabMode('set');
   fillHotkeyFields();
   fillField('set-zone-enabled', c.zoneGuideOptions?.enabled !== false);
   fillField('set-zone-automin', Boolean(c.zoneGuideOptions?.autoMinimizeInTown));
@@ -7869,6 +7889,9 @@ async function init() {
     $(`${prefix}-slim-mode`).addEventListener('change', () => showLabMode(prefix));
     $(`${prefix}-pob-lab-mode`).addEventListener('change', (e) => { e.target.dataset.own = e.target.value; });
   }
+  $('set-auto-pause')?.addEventListener('change', (e) => {
+    if (!$('set-slim-mode')?.checked) e.target.dataset.own = e.target.checked ? '1' : '0';
+  });
   for (const id of ['tut-slim-mode', 'tut-pob-lab-mode']) $(id).addEventListener('change', () => saveTutorialChoice(readSlimMode('tut')));
   $('tut-autostart-poe2').addEventListener('change', (e) => saveTutorialChoice({ autoStartWithPoe2: e.target.checked }));
   $('tut-ai-mode-agent')?.addEventListener('change', () => saveTutorialAiMode('agent-inbox'));
@@ -8605,7 +8628,7 @@ async function init() {
       ...readSlimMode('set'),
       autoClosePobAfterImport: $('set-autoclose-pob').checked,
       autoCheckUpdatesAndGuides: $('set-auto-check-updates-and-guides').checked,
-      autoPauseOnOpen: $('set-auto-pause').checked,
+      autoPauseOnOpen: $('set-slim-mode').checked ? ($('set-auto-pause').dataset.own !== '0') : $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
       ...(Object.keys(hotkeys).length ? { hotkeys } : {}),

@@ -2089,7 +2089,7 @@ class Poe2TradeClient {
         available: false,
         browserOnly: true,
         queryMeta: { probesUsed: 0, totalFound: 0, tradeUrl, fromCache: false },
-        widerDescription: 'Trade browser-only mode is enabled — open on Trade to inspect wider listings.',
+        widerDescription: '“Use the trade website only on this PC” is on — click Open on Trade to inspect wider listings.',
       };
     }
     const signature = autoPriceSignature(parsedItem, league);
@@ -2262,7 +2262,7 @@ class Poe2TradeClient {
         applied: false,
         browserOnly: true,
         notable: notable || '',
-        reason: 'Trade browser-only mode is enabled — open on Trade to inspect anointed listings.',
+        reason: '“Use the trade website only on this PC” is on — click Open on Trade to inspect anointed listings.',
         tradeUrl,
       };
     }
