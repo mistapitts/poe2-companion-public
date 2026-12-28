@@ -254,7 +254,7 @@ test('RC2-01 any refusal to go online outranks trigger words elsewhere in the qu
     assert.equal(requestsCoachWebSearch(question),false,question);
     assert.equal(refusesCoachWebSearch(question),true,question);
   }
-  for (const question of ['Check official patch notes for the current curse rules.','Search the web for this boss.',"I don't know if this is right, search the web."]) {
+  for (const question of ['Check online for the official patch notes on the current curse rules.','Search the web for this boss.',"I don't know if this is right, search the web."]) {
     assert.equal(requestsCoachWebSearch(question),true,question);
   }
   assert.equal(refusesCoachWebSearch("Don't check my old build.",{webOnly:true}),false,'It says nothing about the web');
@@ -400,11 +400,11 @@ test('RC3-02 a stats lookup of this character outranks the import, one of anothe
 
 test('RC3-03 only a request to look something up starts a web search',()=>{
   for (const question of ['Can I use this build online?','I use the web version of Path of Building. Why did my damage fall?','Can I play online with this?',
-    'Check if I can play this build online.','Verify that my online build is fine.','Why did my damage fall after the latest patch?','What changed in the latest patch?','Should I trade online for a ring?']) {
+    'Check if I can play this build online.','Verify that my online build is fine.','Why did my damage fall after the latest patch?','What changed in the latest patch?','Check patch notes','Should I trade online for a ring?']) {
     assert.equal(requestsCoachWebSearch(question),false,question);
     assert.equal(refusesCoachWebSearch(question,{webOnly:true}),false,question);
   }
-  for (const question of ['Search the web for this boss.','Look up online how curses work','Check patch notes','Verify this online.',
+  for (const question of ['Search the web for this boss.','Look up online how curses work','Check online for patch notes','Verify this online.',
     'I play online a lot. Search the web for this boss.','I use the web version of PoB. Look it up online please.','Do a web search for this unique.']) {
     assert.equal(requestsCoachWebSearch(question),true,question);
   }
@@ -727,4 +727,16 @@ test('R7 parity 05 saved comparison recognizes all equipped slot families withou
   assert.equal(normalizeCoachSavedSlot('Tree Jewel 000012'),'Tree Jewel 12');
   assert.equal(normalizeCoachSavedSlot('Ring 1 ../private.json'),'');
   assert.equal(normalizeCoachSavedSlot('Coin 3'),'');
+});
+
+
+test('RC11-05 legacy all-set labels do not erase a genuine third-set restriction',()=>{
+  const spark={activeSkill:{name:'Spark'},weaponSets:[1,2]};
+  const own={weaponSetCount:2,skills:[spark],passiveNodes:['9928']};
+  const old={skills:[{...spark,weaponSets:[1,2,3]}],passives:{nodeIds:['9928']}};
+  assert.deepEqual(diffBuildsForCoach(own,old,fixtureSaved).skills.changed,[]);
+  const restricted={...old,skills:[{...spark,weaponSets:[3]}]};
+  assert.equal(diffBuildsForCoach(own,restricted,fixtureSaved).skills.changed.length,1);
+  const unlocked={...old,passives:{nodeIds:['9928','50042']}};
+  assert.equal(diffBuildsForCoach(own,unlocked,fixtureSaved).skills.changed.length,1);
 });

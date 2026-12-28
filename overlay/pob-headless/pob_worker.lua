@@ -351,7 +351,7 @@ local function extractDefenseDimensions(out)
   local fireMax = math.floor(num(out.FireMaximumHitTaken, 0) + 0.5)
   local coldMax = math.floor(num(out.ColdMaximumHitTaken, 0) + 0.5)
   local lightMax = math.floor(num(out.LightningMaximumHitTaken, 0) + 0.5)
-  local chaosMax = chaosImmune and 0 or math.floor(num(out.ChaosMaximumHitTaken, 0) + 0.5)
+  local chaosMax = not chaosImmune and math.floor(num(out.ChaosMaximumHitTaken, 0) + 0.5) or nil
   local dmgCandidates = {
     { "Physical", physMax },
     { "Fire", fireMax },
@@ -456,6 +456,7 @@ local function extractOutput(out, averageMode)
   local netManaRegen = round1(num(out.NetManaRegen, manaRegen) + manaLeech - manaCostPerSec)
   local life = math.floor(num(out.Life, 0) + 0.5)
   local es = math.floor(num(out.EnergyShield, 0) + 0.5)
+  local chaosImmune = (out.ChaosMaximumHitTaken == math.huge) or (out.ChaosInoculation == true)
   -- PoB2 does not give the caps, only how much is missing up to them.
   local function resCap(element)
     local missing = tonumber(out["Missing" .. element .. "Resist"])
@@ -518,8 +519,8 @@ local function extractOutput(out, averageMode)
     fireMaxHit = math.floor(num(out.FireMaximumHitTaken, 0) + 0.5),
     coldMaxHit = math.floor(num(out.ColdMaximumHitTaken, 0) + 0.5),
     lightningMaxHit = math.floor(num(out.LightningMaximumHitTaken, 0) + 0.5),
-    chaosMaxHit = math.floor(num(out.ChaosMaximumHitTaken, 0) + 0.5),
-    chaosImmune = out.ChaosMaximumHitTaken == math.huge,
+    chaosMaxHit = not chaosImmune and math.floor(num(out.ChaosMaximumHitTaken, 0) + 0.5) or nil,
+    chaosImmune = chaosImmune,
     str = math.floor(num(out.Str, 0) + 0.5),
     dex = math.floor(num(out.Dex, 0) + 0.5),
     int = math.floor(num(out.Int, 0) + 0.5),

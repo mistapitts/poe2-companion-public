@@ -461,8 +461,18 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
         new RegExp('^(?:consuming|spending)'+charge+'\\s+(?:causes?|allows?|empowers?|to)\\b','i').test(clause);
     });
   };
+  const onEvaluatedSet=scan=>{
+    if (scan?.weaponSetUnverified===true) return false;
+    const tags=[scan?.measuredWeaponSet,scan?.weaponSet].filter(value=>value!==undefined);
+    const groupId=groupIndex(scan?.socketGroupIndex);
+    const group=groupId===null ? null : array(build.skills).find(row=>groupIndex(row?.socketGroupIndex ?? row?.index)===groupId);
+    if (group && (group.enabled===false || group.active===false || !onWeaponSet(group,weaponSet))) return false;
+    if (tags.length) return tags.every(set=>set===weaponSet);
+    // Older receipts can only prove a set if the same recorded group was restricted to it.
+    return Boolean(group && [1,2,3].filter(set=>onWeaponSet(group,set)).length===1);
+  };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
-    nameKey(characterLabel(scan.character))===owner).slice(0,8).flatMap(scan=>
+    nameKey(characterLabel(scan.character))===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
       array(compactCoachScan(scan).states).filter(row=>row.switchId==='conditionHitMeleeRecently' &&
         row.status==='build_attainable' && row.triggerCheck!==true && row.consumed!==true)
         .flatMap(row=>[row,...array(row.sources)].filter(source=>source.sourceKind==='skill').map(source=>source.sourceName))));

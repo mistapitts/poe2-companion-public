@@ -4470,6 +4470,60 @@
       return hasMsgs && !intakeVisible;
     }
 
+    function coachRerunQuestion(message) {
+      return message?.role==='assistant' && !message.pendingLocalAgent &&
+        message.actualExecutionMode==='solo_auto_council_off' && message.nuanceDetected===true &&
+        typeof message.coachQuestion==='string' && message.coachQuestion.length<=16000 ? message.coachQuestion.trim() : '';
+    }
+
+    async function rerunCoachWithCouncil(event, button, message) {
+      if (event.isTrusted!==true || isCoachBusy() || button.disabled) return;
+      const question=coachRerunQuestion(message);
+      if (!question) return;
+      const mismatch=findAnswerMismatch(message);
+      if (mismatch || state.hubSettings?.aiMode!=='api') {
+        showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
+      }
+      button.disabled=true;
+      try { await handleBuildCoachSend({question,answeringFor:message,useCouncilOverride:true}); }
+      finally {button.disabled=false;}
+    }
+
+    // Keep the archived question local and preserve the same deliberate click,
+    // current-character, configured-model and no-attachment rules as the active reply.
+    function renderArchivedCouncilReruns(thread) {
+      const answers=[];
+      const seen=new Set();
+      for (const message of [...(bState.memory?.chatArchive || [])].reverse()) {
+        const question=coachRerunQuestion(message);
+        if (!question || seen.has(question)) continue;
+        answers.push([message,question]);
+        seen.add(question);
+        if (answers.length===5) break;
+      }
+      if (!answers.length) return;
+      const menu=document.createElement('details');
+      menu.id='build-coach-archived-council';
+      const title=document.createElement('summary');
+      title.textContent='Model Council for archived replies';
+      menu.appendChild(title);
+      for (const [message,question] of answers) {
+        const row=document.createElement('p');
+        const label=document.createElement('span');
+        label.textContent=question.length>140?question.slice(0,139)+'…':question;
+        const button=document.createElement('button');
+        button.type='button';
+        button.className='btn btn-secondary btn-sm';
+        button.textContent='Run Model Council Now';
+        button.title='Send this question to your configured Council models; attachments will not be sent again. Provider charges may apply.';
+        button.addEventListener('click',event=>rerunCoachWithCouncil(event,button,message));
+        row.appendChild(label);
+        row.appendChild(button);
+        menu.appendChild(row);
+      }
+      thread.appendChild(menu);
+    }
+
     function renderCoachThread({ force = false } = {}) {
       const thread = $('build-coach-thread');
       if (!thread) return;
@@ -4497,6 +4551,7 @@
           </div>
         `;
         renderLocalCoachMechanics(thread);
+        renderArchivedCouncilReruns(thread);
         return;
       }
 
@@ -4516,7 +4571,7 @@
           const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims,coachVerificationEvidence(m).verificationWarnings);
           const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
           const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
-          const canRerun=m.actualExecutionMode==='solo_auto_council_off'&&m.nuanceDetected===true&&typeof m.coachQuestion==='string'&&m.coachQuestion.trim();
+          const canRerun=coachRerunQuestion(m);
           const reviewHtml=!m.pendingLocalAgent && m.role==='assistant' ? `
             <div class="coach-review-actions">
               ${canRerun ? `<div class="coach-solo-council-notice"><span>Tricky build question · Model Council was off · Answered by ${esc(m.modelLabel || 'one model')} alone.</span>
@@ -4574,19 +4629,9 @@
       thread.querySelectorAll?.('.coach-correct-btn').forEach(btn=>btn.addEventListener('click',event=>{
         if (event.isTrusted===true) showCoachCorrection(btn,msgs[Number(btn.dataset.msgIdx)]);
       }));
-      thread.querySelectorAll?.('.coach-run-council-btn').forEach(btn=>btn.addEventListener('click',async event=>{
-        if (event.isTrusted!==true || isCoachBusy()) return;
-        const message=msgs[Number(btn.dataset.msgIdx)];
-        if (!message || message.actualExecutionMode!=='solo_auto_council_off' || !message.nuanceDetected ||
-            typeof message.coachQuestion!=='string' || !message.coachQuestion.trim()) return;
-        const mismatch=findAnswerMismatch(message);
-        if (mismatch || state.hubSettings?.aiMode!=='api') {
-          showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
-        }
-        btn.disabled=true;
-        try { await handleBuildCoachSend({question:message.coachQuestion,answeringFor:message,useCouncilOverride:true}); }
-        finally {btn.disabled=false;}
-      }));
+      thread.querySelectorAll?.('.coach-run-council-btn').forEach(btn=>btn.addEventListener('click',event=>
+        rerunCoachWithCouncil(event,btn,msgs[Number(btn.dataset.msgIdx)])));
+      renderArchivedCouncilReruns(thread);
       if (scrollAnchor) {
         const bTop = scrollAnchor.box.getBoundingClientRect().top;
         const target = [...(thread.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
@@ -6176,7 +6221,8 @@
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
                 simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query',
-                  ...(qType==='stats' && [1,2,3].includes(sr.weaponSet) && qRes?.ok===true ? {characterName:qRes.characterName || turnChar} : {}) };
+                  // Only identify the turn's character. The worker's measured set must never be relabelled as the saved set.
+                  ...(qType==='stats' && qRes?.ok===true ? {characterName:qRes.characterName || turnChar} : {}) };
               } else if (kind === 'bundle' && api.pobEngineSimulateBundle) {
                 const bRes = await api.pobEngineSimulateBundle({
                   characterName: turnChar,
@@ -6379,7 +6425,7 @@
           ...(!pendingQid && ['solo','solo_auto_council_off','solo_council_fallback','council'].includes(res.actualExecutionMode)
             ? {actualExecutionMode:res.actualExecutionMode,nuanceDetected:res.nuanceDetected===true,
               councilRan:res.actualExecutionMode==='council' && (res.councilRan===true || res.councilUsed===true),
-              ...(res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true ? {coachQuestion:q} : {})} : {}),
+              ...(res.actualExecutionMode==='solo_auto_council_off' && res.nuanceDetected===true && q.length<=16000 ? {coachQuestion:q} : {})} : {}),
           ...(coachBugBundle ? {coachBugBundle} : {}),
           ...(verificationWarnings.length ? {verificationWarnings} : {}),
           ...(pendingQid ? { questionId: pendingQid, pendingLocalAgent: true } : {}),

@@ -3533,6 +3533,7 @@ function createLocalHubServer({
           'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
           'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
+        for (const field of ['chaosImmune','chaosInoculation']) if (typeof source[field]==='boolean') result[field]=source[field];
         if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(netMana)) result.netManaRegen=netMana;
         return result;
       };
@@ -3991,7 +3992,8 @@ function createLocalHubServer({
               spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
               isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
             })) },
-          coachVerification: captureCoachVerification({ build:{...build,stats:{...build.stats,...labAttributes}}, gemLookups, wholePlanProofs }),
+          coachVerification: captureCoachVerification({ build:{...build,stats:{...build.stats,...labAttributes}},
+            gemLookups, wholePlanProofs, coachingWeaponSet:activeCoachSet }),
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -4133,7 +4135,7 @@ Return STRICT JSON ONLY (no markdown fences):
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
       const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,summaries,
-        changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes});
+        changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const baseAnswer=proof.blocked ? [writtenAnswer,proof.caveat].filter(Boolean).join('\n\n') : verification.warnings.some(row=>
         ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row.code))

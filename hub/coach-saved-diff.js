@@ -1,5 +1,5 @@
 'use strict';
-const { UNCOUNTED_PASSIVE_NODES, inferFlaskType } = require('./pob-parser');
+const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet } = require('./pob-parser');
 const { coachItemModLines } = require('./coach-action-verifier');
 
 // Read-only projections. A current question may identify a saved label but
@@ -12,6 +12,7 @@ const safeLabel = v => typeof v === 'string' && !/[\u0000-\u001f\u007f-\u009f\\]
   v.length <= 100 && !/^[a-z]:|^(?:file:|[~/])|\/$|\S\/|\/\S|%2f|%5c|<\/?[a-z!?]/i.test(v.trim()) &&
   !/(?:^|\/)\s*\.{1,2}\s*(?:\/|$)/.test(v) ? v.trim() : '';
 const words = v => v.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+const literalLabel=value=>value.normalize('NFKC').toLowerCase().replace(/[^\S\u0000]+/g,' ').trim();
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const sorted = v => [...new Set(v)].sort(compare);
 const quote = v => clean(v, 150).replace(/[<>\u202a-\u202e\u2066-\u2069]/g, '').replace(/(?:\b[a-z]+:\/\/|\b[A-Z]:[\\/])\S+/gi, '[omitted]');
@@ -23,12 +24,20 @@ function normalizeSavedBuildKey(name) {
   return label && words(label).join(' ');
 }
 
+// Middle dots and semicolons can be part of an app-owned saved name, rather than
+// list metadata. Keep their position when disambiguating otherwise matching names.
+function normalizeCoachSavedIdentity(name) {
+  const label=safeLabel(name);
+  return label && (literalLabel(label).match(/[\p{L}\p{N}]+|[·;]/gu) || []).join(' ');
+}
+
 function findMentionedSavedBuilds(question, savedBuildNames) {
   const q = clean(question,16000).normalize('NFKC')
     .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,'\u0000')
     .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
   // A masked filename/path is a boundary, not a space that can join two parts of a saved name.
-  const tokens = q.split('\u0000').flatMap((chunk,index)=>[...(index?[null]:[]),...words(chunk)]);
+  const literal=literalLabel(q);
+  const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|\u0000/gu)];
   const names = new Map();
   for (const raw of array(savedBuildNames).slice(0, 500)) {
     const item = typeof raw === 'string' ? raw : raw?.characterName;
@@ -43,7 +52,16 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
   for (const [key, matches] of names) {
     const needle = key.split(' ');
     for (let i = 0; i + needle.length <= tokens.length; i += 1) {
-      if (needle.every((part, j) => part === tokens[i+j])) candidates.push({start:i,end:i+needle.length,matches});
+      if (!needle.every((part,j)=>part===tokens[i+j][0])) continue;
+      const literalMatches=[...matches].filter(name=>{
+        const label=literalLabel(name);
+        const lead=label.search(/[\p{L}\p{N}]/u);
+        const start=tokens[i].index-lead;
+        return lead>=0 && start>=0 && literal.slice(start,start+label.length)===label;
+      });
+      const identities=new Set(literalMatches.map(normalizeCoachSavedIdentity));
+      const narrowed=identities.size===1?[...matches].filter(name=>identities.has(normalizeCoachSavedIdentity(name))):[...matches];
+      candidates.push({start:i,end:i+needle.length,matches:new Set(narrowed)});
     }
   }
   candidates.sort((a,b)=>(b.end-b.start)-(a.end-a.start) || a.start-b.start);
@@ -178,7 +196,7 @@ function diffGear(active, saved) {
   return {gear, flasks};
 }
 
-function skillShape(build) {
+function skillShape(build, normalizeLegacySets) {
   const section = record(build?.skills) ? build.skills : build;
   const list = [section?.skills,section?.skillGroups,section?.headlessSkills].find(Array.isArray);
   const rows = new Map();
@@ -194,7 +212,10 @@ function skillShape(build) {
     const supports = merge([...array(group.gems).filter(g=>g?.isSupport===true),...array(group.supports)]);
     const otherGems = merge([...array(group.gems).filter(g=>g?.isSupport!==true && norm(nameOf(g))!==norm(label)),
       ...array(group.otherActiveGems)]);
-    const sets = sorted(array(group.weaponSets).filter(i=>[1,2,3].includes(i)));
+    let sets = sorted(array(group.weaponSets).filter(i=>[1,2,3].includes(i)));
+    // Old imports treated all three checkboxes as present by default, even without
+    // Manifold Master. A genuinely set-restricted skill must still compare as written.
+    if (normalizeLegacySets && sets.join() === '1,2,3') sets=[1,2];
     const row = {label,main:gem(main || label), supports, otherGems, slot:quote(group.slot),sets,enabled:group.enabled!==false};
     const key = norm(label);
     const groupRows = rows.get(key) || [];
@@ -205,8 +226,8 @@ function skillShape(build) {
   return {rows,complete};
 }
 
-function diffSkills(active,saved) {
-  const a=skillShape(active),b=skillShape(saved);
+function diffSkills(active,saved,normalizeLegacySets) {
+  const a=skillShape(active,normalizeLegacySets),b=skillShape(saved,normalizeLegacySets);
   const out={changed:[],unchanged:[],unknown:[]};
   const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
     (g.enabled?'':' (disabled)'));
@@ -284,8 +305,10 @@ function passiveShape(build) {
 
 function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const label=quote(safeLabel(savedName) || safeLabel(savedBuild?.characterName) || 'the saved build');
-  const {gear,flasks}=diffGear(activeBuild,savedBuild), skills=diffSkills(activeBuild,savedBuild);
+  const {gear,flasks}=diffGear(activeBuild,savedBuild);
   const active=passiveShape(activeBuild), saved=passiveShape(savedBuild);
+  const hasThird=(build,passives)=>hasThirdWeaponSet({...build,passiveNodes:passives.ids});
+  const skills=diffSkills(activeBuild,savedBuild,!hasThird(activeBuild,active) && !hasThird(savedBuild,saved));
   const ids=listDiff(active.ids,saved.ids), notables=listDiff(active.notables,saved.notables), anoints=listDiff(active.anoints,saved.anoints);
   const complete=active.complete&&saved.complete;
   const weaponSetsKnown=complete && Boolean(active.weaponSetNodes && saved.weaponSetNodes);
@@ -348,4 +371,4 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+module.exports = { normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

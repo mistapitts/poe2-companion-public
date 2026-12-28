@@ -72,7 +72,12 @@ function compactCoachScan(scan,maxBytes=13500) {
     ...(scan?.stateRestored===true ? {stateRestored:true} : {}),
     ...pick(scan,['budgetMsUsed']), ...pick(scan,['truncated','stateRestoreFailed'],bool),
     error:label(scan?.error,180) || 'The local synergy check did not finish with its original state restored.'};
+  const setTags=[scan.measuredWeaponSet,scan.weaponSet].filter(value=>value!==undefined);
+  const observed=setTags[0];
   const out={ok:true,stateRestored:true, ...pick(scan,['budgetMsUsed','socketGroupIndex']),
+    ...(setTags.length ? ([1,2,3].includes(observed) && setTags.every(value=>value===observed) ?
+      {measuredWeaponSet:observed} : {weaponSetUnverified:true}) : {}),
+    ...pick(scan,['weaponSetUnverified'],value=>value===true?true:undefined),
     ...pick(scan,['truncated','payloadCompacted'],bool), baseline:stats(scan.baseline)};
   if (typeof scan.character === 'string') out.character=label(scan.character);
   else if (object(scan.character)) out.character={ ...pick(scan.character,['name','characterName','class','ascendancy','league'],label), ...pick(scan.character,['level']) };

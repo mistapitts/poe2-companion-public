@@ -1,6 +1,6 @@
 const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromHabitPatch } = require('../hub/coach-habit-command');
-const { normalizeSavedBuildKey, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot } = require('../hub/coach-saved-diff');
+const { normalizeSavedBuildKey, normalizeCoachSavedIdentity, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot } = require('../hub/coach-saved-diff');
 
 const fs = require('fs');
 const path = require('path');
@@ -363,7 +363,9 @@ function projectCoachSavedSnapshot(saved,label) {
   }
   if (ids.size>1500) treeTruncated=true;
   const weaponSetNodes=!treeTruncated && normalizeCoachWeaponSetNodes(saved.weaponSetNodes ?? tree.weaponSetNodes,ids);
+  const weaponSetCount=ids.has('50042') || saved.weaponSetCount===3 ? 3 : saved.weaponSetCount===2 ? 2 : null;
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+    ...(weaponSetCount===null?{}:{weaponSetCount}),
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated,
       ...(weaponSetNodes ? {weaponSetNodes} : {})}};
@@ -443,8 +445,8 @@ function createCoachSavedBuildReader(buildsDir) {
       const name=coachLabel(canonicalLabel);
       if (!name) return null;
       try {
-        const key=normalizeSavedBuildKey(name);
-        const matches=scan().filter(row=>normalizeSavedBuildKey(row.label)===key);
+        const key=normalizeCoachSavedIdentity(name);
+        const matches=scan().filter(row=>normalizeCoachSavedIdentity(row.label)===key);
         if (matches.length!==1 || matches[0].label!==name) return null;
         const {filename,stat}=matches[0];
         const result=readFile(filename,stat,COACH_SAVE_LIMIT);
@@ -1993,7 +1995,7 @@ class Pob2Bridge {
     }
     // Deduplicate archive while preserving questionId, pendingLocalAgent flag, and msgId!
     // Never mark a pending waiting stub as delivered!
-    const seenArc = new Set();
+    const seenArc = new Map();
     const dedupedArchive = [];
     for (const m of nextArchive) {
       if (!m || !m.text) continue;
@@ -2005,8 +2007,17 @@ class Pob2Bridge {
         if (v && !deliveredVers[qid]) deliveredVers[qid] = v;
       }
       const k = JSON.stringify([m.at || '', m.role || '', qid, isPend ? 'P' : 'F', String(m.text).slice(0, 4000)]);
-      if (seenArc.has(k)) continue;
-      seenArc.add(k);
+      if (seenArc.has(k)) {
+        const prior=dedupedArchive[seenArc.get(k)];
+        // Copies of the same reply can come from a stale page or from disk. Keep
+        // its local question even when the copy already in the archive did not have it.
+        if (prior.role==='assistant' && !prior.coachQuestion && typeof m.coachQuestion==='string' &&
+            m.coachQuestion.length<=16000 && m.coachQuestion.trim() &&
+            chatMessageKey(prior)===chatMessageKey(m) && prior.forChar===m.forChar && prior.forImportedAt===m.forImportedAt &&
+            prior.actualExecutionMode===m.actualExecutionMode && prior.nuanceDetected===m.nuanceDetected) prior.coachQuestion=m.coachQuestion;
+        continue;
+      }
+      seenArc.set(k,dedupedArchive.length);
       const { questionId: _questionId, pendingLocalAgent: _pending, ...details } = m;
       dedupedArchive.push({
         ...details,

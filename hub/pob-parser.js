@@ -4370,7 +4370,9 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
       const type=normalizeQueryType(s?.queryType);
       if (s?.ok!==true || s.kind!=='query') return '';
       if (type==='stats') {
-        const st=s.stats || {}, finiteRows=(fields,separator)=>fields.flatMap(([key,label])=>
+        const st=s.stats || {};
+        const immune=st.chaosImmune===true || st.chaosInoculation===true || s.chaosImmune===true || s.chaosInoculation===true;
+        const finiteRows=(fields,separator)=>fields.flatMap(([key,label])=>
           Number.isFinite(st[key]) ? [label+separator+st[key]] : []);
         const attrs=finiteRows([['str','Str'],['dex','Dex'],['int','Int']],' ').join(' / ');
         const combat=finiteRows([
@@ -4385,7 +4387,7 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
           ['fireResMax','Fire resistance cap'],['coldResMax','Cold resistance cap'],
           ['lightningResMax','Lightning resistance cap'],['chaosResMax','Chaos resistance cap'],
           ['physMaxHit','Physical max hit'],['fireMaxHit','Fire max hit'],['coldMaxHit','Cold max hit'],
-          ['lightningMaxHit','Lightning max hit'],['chaosMaxHit','Chaos max hit'],
+          ['lightningMaxHit','Lightning max hit'],...(!immune?[['chaosMaxHit','Chaos max hit']]:[]),
           ['manaCost','Mana cost'],['manaCostPerSec','Mana cost per second'],['manaRegen','Mana recovery'],
           ['manaLeech','Mana leech'],['netManaRegen','Net mana regeneration'],['lifeRegen','Life regeneration'],
           ['lifeLeech','Life leech'],['esRegen','ES regeneration'],['esLeech','ES leech'],['esRecharge','ES recharge'],
@@ -4393,7 +4395,7 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
           ['evadeChance','Evade chance'],['projectileEvadeChance','Projectile evade chance'],
           ['stunThreshold','Stun threshold'],['ailmentThreshold','Ailment threshold'],
         ],'=');
-        if (st.chaosImmune===true || s.chaosImmune===true) combat.push('Immune to chaos damage');
+        if (immune) combat.push('Immune to chaos damage');
         if (st.chaosInoculation===true || s.chaosInoculation===true) combat.push('Chaos Inoculation active');
         const set=[1,2,3].includes(s.measuredWeaponSet)?' — Weapon Set '+s.measuredWeaponSet:'';
         return attrs || combat.length ? '- PoB2 Full Stats Snapshot (measured)'+set+': '+[attrs,combat.join(' / ')].filter(Boolean).join(' | '):'';
@@ -4452,9 +4454,11 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
       }
       if (queryType === 'stats') {
         const st = s.stats || {};
+        const chaos = st.chaosImmune===true || st.chaosInoculation===true || s.chaosImmune===true || s.chaosInoculation===true
+          ? ' | Immune to chaos damage' : Number.isFinite(st.chaosMaxHit) ? ' | Chaos max hit='+st.chaosMaxHit : '';
         const attrs = includeMeasuredRequirements ? [['str','Str'],['dex','Dex'],['int','Int']].flatMap(([field,label])=>
           Number.isFinite(st[field]) ? [label+' '+st[field]] : []).join(' / ') : '';
-        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${attrs ? ' | '+attrs : ''}`;
+        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${chaos}${attrs ? ' | '+attrs : ''}`;
       }
     }
     const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.join('; ')}]` : '';

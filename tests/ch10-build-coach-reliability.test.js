@@ -188,7 +188,7 @@ test('RC4-09 only a restored, matching, attainable worker skill is credited as a
   const owner={...fixture(),skills:[]};
   const row={switchId:'conditionHitMeleeRecently',status:'build_attainable',sourceName:'Cull The Weak',sourceKind:'skill',
     sources:[{name:'Fixture Skill',kind:'skill'},{name:'https://example.invalid/private',kind:'skill'}]};
-  const raw={kind:'synergy',label:'Local check',ok:true,stateRestored:true,character:owner.characterName,states:[row]};
+  const raw={kind:'synergy',label:'Local check',ok:true,stateRestored:true,character:owner.characterName,measuredWeaponSet:1,states:[row]};
   const scan=compactCoachScan(compactCoachScan(raw));
   assert.equal(scan.states[0].sourceName,'Cull The Weak');
   assert.equal(scan.states[0].sourceKind,'skill');
@@ -412,4 +412,54 @@ test('R7 parity 06 a Frenzy spender cannot activate Short Temper assigned only t
   }
   const conflicting={...base,activeWeaponSet:1,weaponSetNodes:{1:[10201]},passiveWeaponSets:{10201:[2]}};
   assert.ok(!buildConditionSatisfactionSummary(conflicting).some(row=>row.passive==='Short Temper'));
+});
+
+
+test('RC11-06 a restored melee scan proves only the weapon set it actually evaluated',()=>{
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const {compactCoachScan}=require('../hub/coach-scan-receipt');
+  const passive={id:9088,name:'Stalk and Leap',stats:['Increased damage if you have dealt a melee hit in the past 8 seconds.']};
+  const owner={...fixture(),passiveNodes:[9088],allocatedPassives:[passive],measuredWeaponSet:1,
+    passiveWeaponSets:{9088:[1]},skills:[{socketGroupIndex:2,weaponSets:[2],activeSkill:{name:'Mace Strike',tags:['Melee','Attack']}}]};
+  const row={switchId:'conditionHitMeleeRecently',status:'build_attainable',sourceKind:'skill',sourceName:'Mace Strike'};
+  const request={kind:'synergy',label:'Melee evidence',socketGroupIndex:2};
+  const scan={...request,ok:true,stateRestored:true,character:owner.characterName,measuredWeaponSet:2,states:[row]};
+  const render=(build,receipt)=>formatVerifiedCoachSimContext({question:'Can Stalk and Leap trigger?',build,
+    verifiedRequests:[request],simulationResults:[receipt]});
+  assert.equal(compactCoachScan(compactCoachScan(scan)).measuredWeaponSet,2);
+  for (const receipt of [scan,{...scan,measuredWeaponSet:undefined},{...scan,weaponSet:1},{...scan,measuredWeaponSet:1}]) {
+    assert.match(render(owner,receipt),/Stalk and Leap — no_source_found/);
+    assert.doesNotMatch(render(owner,receipt),/Stalk and Leap — met_by_build_source/);
+  }
+  const active={...owner,skills:[{socketGroupIndex:2,weaponSets:[1],activeSkill:{name:'Mace Strike'}}]};
+  assert.match(render(active,{...scan,measuredWeaponSet:1}),/Stalk and Leap — met_by_build_source: Mace Strike/);
+});
+
+test('RC11-09 projected immunity has no numeric chaos threshold, while non-immune measurements stay numeric',()=>{
+  const {formatSimulationResultsForCoach}=require('../hub/pob-parser');
+  const row={kind:'query',queryType:'stats',ok:true,stats:{chaosMaxHit:0,chaosInoculation:true}};
+  for (const requirementsOnly of [true,false]) {
+    const show=stats=>formatSimulationResultsForCoach([{...row,stats}],{requirementsOnly});
+    assert.match(show(row.stats),/Immune to chaos damage/);
+    assert.doesNotMatch(show(row.stats),/Chaos max hit=0/i);
+    assert.match(show({chaosMaxHit:2420}),/Chaos max hit=2420/);
+  }
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  assert.match(worker,/local chaosMax = not chaosImmune and math\.floor\([^\n]+\) or nil/);
+  assert.match(worker,/chaosMaxHit = not chaosImmune and math\.floor\([^\n]+\) or nil/);
+});
+
+
+test('R8 parity 06 a targeted node result keeps the imported assignment for the same passive ID',()=>{
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const passive={id:'10201',name:'Short Temper',allocated:true,stats:['Increased attack speed if you spent a Frenzy Charge Recently.']};
+  const owner={...fixture(),activeWeaponSet:1,measuredWeaponSet:1,passiveNodes:['10201'],allocatedPassives:[],
+    weaponSetNodes:{1:[],2:['10201'],3:[]},skills:[]};
+  const skill={index:1,socketGroupIndex:1,weaponSets:[1,2],activeSkill:{name:'Lightning Spear',description:'Consumes a Frenzy Charge.'}};
+  const requests=[{kind:'query',queryType:'skills',label:'Loadout'},{kind:'query',queryType:'nodes',label:'Short Temper',query:'Short Temper'}];
+  const results=[{...requests[0],ok:true,skills:[skill]},{...requests[1],ok:true,results:[passive]}];
+  const render=set=>formatVerifiedCoachSimContext({question:'What triggers Short Temper?',build:{...owner,measuredWeaponSet:set},
+    verifiedRequests:requests,simulationResults:results});
+  assert.doesNotMatch(render(1),/Short Temper — met_by_build_source/);
+  assert.match(render(2),/Short Temper — met_by_build_source: Lightning Spear/);
 });

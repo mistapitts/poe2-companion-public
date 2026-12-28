@@ -466,6 +466,7 @@ function M.scan(pack, build, opts)
       end
       limited(opts.select, selectedGroup, opts.exactSkillInstance)
     end
+    local measuredWeaponSet = tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)
     -- Stage 0: current-tree index. Census identities must still match the live node.
     local registryKeys = {}
     for key in pairs(pack.stateGraph) do registryKeys[#registryKeys + 1] = key end
@@ -518,9 +519,9 @@ function M.scan(pack, build, opts)
     table.sort(index, function(a,b) if a.score == b.score then return a.key < b.key end return a.score > b.score end)
     local wake, pairsOut, stacks, secondary = {}, {}, {}, {}
     local measuredGroup = tonumber(build.mainSocketGroup)
-    if expired(0.78) then return { ok=true, states=available, socketGroupIndex=measuredGroup } end
+    if expired(0.78) then return { ok=true, states=available, socketGroupIndex=measuredGroup, measuredWeaponSet=measuredWeaponSet } end
     local calculator, off = limited(opts.calculator)
-    if not calculator then return {ok=true, states=available, socketGroupIndex=measuredGroup} end
+    if not calculator then return {ok=true, states=available, socketGroupIndex=measuredGroup, measuredWeaponSet=measuredWeaponSet} end
     local baseline = profile(off)
     local maxStates, maxPairs = opts.slimMode and 6 or 12, opts.slimMode and 16 or 40
     local comparisonByState = {}
@@ -671,7 +672,7 @@ function M.scan(pack, build, opts)
     local unconditional = {}
     for _, row in pairs(comparisonByState) do unconditional[#unconditional + 1] = row end
     table.sort(unconditional, function(a,b) return a.state < b.state end)
-    return { ok=true, socketGroupIndex=measuredGroup, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
+    return { ok=true, socketGroupIndex=measuredGroup, measuredWeaponSet=measuredWeaponSet, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
       unconditionalAlternatives=unconditional,
       limitations={ "Scenario switches do not prove uptime.", "Per-slot attribution is shown only where measured.", "Missing values are not zero." } }
   end)

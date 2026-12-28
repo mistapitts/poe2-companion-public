@@ -5,6 +5,7 @@
 const { createHash } = require('node:crypto');
 const { verifyCoachRecommendations, formatVerificationWarnings, normalizeSlot } = require('./coach-action-verifier');
 const { buildRedactedCoachBugBundle } = require('./coach-memory');
+const { redactText } = require('./privacy-sanitizer');
 
 const array = value => Array.isArray(value) ? value : [];
 const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -19,7 +20,8 @@ const assignedSets = row => {
   const sets=[...new Set(array(row?.weaponSets).slice(0,3).filter(isSet))];
   return {...(sets.length ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
 };
-const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'anointments'];
+const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'anointments'];
+const SOCKET_MODS=['runes','runeMods','enchantMods'];
 
 const REQUIREMENTS = ['level', 'reqLevel', 'reqStr', 'reqDex', 'reqInt'];
 const safeGem = gem => typeof gem === 'string' ? nameOf(gem) : record(gem) && nameOf(gem) ? {
@@ -27,13 +29,22 @@ const safeGem = gem => typeof gem === 'string' ? nameOf(gem) : record(gem) && na
   ...(Array.isArray(gem.requirementsByLevel) ? { requirementsByLevel: gem.requirementsByLevel.slice(0, 42).map(row => pick(row, REQUIREMENTS, isNumber)) } : {}),
 } : null;
 const safeGems = rows => array(rows).slice(0, 30).map(safeGem).filter(Boolean);
+const safeItemText=(value,max)=>redactText(text(value,max));
 const safeItem = item => ({
-  name: nameOf(item), baseType: text(item.baseType, 100),
-  ...Object.fromEntries(MODS.flatMap(key => array(item[key]).length ? [[key, item[key].slice(0, 40).map(row => typeof row === 'string' ? text(row) : nameOf(row)).filter(Boolean)]] : [])),
+  name: safeItemText(item.name,100), baseType: safeItemText(item.baseType,100),
+  ...Object.fromEntries(MODS.flatMap(key => array(item[key]).length ? [[key, item[key].slice(0, 40).map(row => safeItemText(typeof row === 'string' ? row : row?.name,160)).filter(Boolean)]] : [])),
+  ...Object.fromEntries(SOCKET_MODS.flatMap(key=>{
+    const rows=array(item[key]).slice(0,24).flatMap(value=>{
+      if (value?.active===false || value?.enabled===false) return [];
+      return String(typeof value==='string'?value:value?.description ?? value?.text ?? '').split(/\r?\n/).slice(0,12)
+        .map(line=>safeItemText(line,160)).filter(Boolean);
+    }).slice(0,24);
+    return rows.length?[[key,rows]]:[];
+  })),
   ...Object.fromEntries(['anointment', 'anoint', 'anointedPassive'].flatMap(key => nameOf(item[key]) ? [[key, nameOf(item[key])]] : [])),
 });
 
-function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = [] } = {}) {
+function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = [], coachingWeaponSet } = {}) {
   if (!record(build)) return null;
   const gear = [build.equipped, build.gear?.gear, build.gear].find(record) || {};
   const groups = [build.skills, build.skills?.skills, build.skillGroups].find(Array.isArray) || [];
@@ -43,12 +54,19 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
     importedAt: Number.isFinite(Date.parse(build.importedAt)) ? String(build.importedAt).slice(0, 40) : null,
     ...pick(build, ['level'], isNumber),
     ...pick(build, ['activeWeaponSet','measuredWeaponSet'], isSet),
+    ...(isSet(coachingWeaponSet)?{coachingWeaponSet}:{}),
     ...pick(build, ['useSecondWeaponSet'], isFlag),
     ...([2,3].includes(build.weaponSetCount) ? {weaponSetCount:build.weaponSetCount} :
       Array.isArray(build.passiveNodes) ? {weaponSetCount:build.passiveNodes.some(id=>String(id)==='50042')?3:2} : {}),
     ...(typeof build.measurementKey === 'string' ? { measurementKey: build.measurementKey.slice(0, 200) } : {}),
     stats: record(stats) ? pick(stats, Object.keys(stats).slice(0, 200), isNumber) : {},
     equipped: Object.fromEntries(Object.entries(gear).filter(([, item]) => record(item)).slice(0, 80).map(([slot, item]) => [text(slot, 45), safeItem(item)])),
+    // Imported tree jewels may not be in build.equipped. Keep only checked socket labels and item fields.
+    jewels: array(build.jewels).slice(0,30).flatMap(item=>{
+      if (!record(item) || item.equipped===false || item.active===false) return [];
+      const slot=normalizeSlot(item.slot);
+      return slot?.startsWith('tree jewel ') ? [{slot,...safeItem(item)}] : [];
+    }),
     skills: groups.slice(0, 100).filter(record).map(group => ({
       ...pick(group, ['socketGroupIndex', 'index'], isNumber), ...pick(group, ['enabled', 'weaponSetActive'], isFlag),
       ...assignedSets(group), ...(text(group.slot,45) ? {slot:text(group.slot,45)} : {}),
@@ -125,7 +143,8 @@ function keepEarlierCheck(previous, { answer, guardedAnswer, changes, checked, m
 function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}) {
   const build = record(context) ? context : { characterName };
   const lookups = array(build.gemLookups), proofs = array(build.wholePlanProofs);
-  const verification = verifyCoachRecommendations({ build, lookups, answer: cleanAnswer(answer), changes, whatIfResults: proofs });
+  const verification = verifyCoachRecommendations({ build, lookups, answer: cleanAnswer(answer), changes,
+    whatIfResults: proofs, coachingWeaponSet:build.coachingWeaponSet });
   return {
     warningText: formatVerificationWarnings(verification),
     coachBugBundle: buildRedactedCoachBugBundle({ build, verification, lookups: [...lookups, ...proofs], changes }),
