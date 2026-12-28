@@ -6306,7 +6306,8 @@
               const isNameTaken = shareCodes.some((c) => c.label === label);
               shareCodes.push({ label: isNameTaken ? `${label} (${shareCodes.length + 1})` : label, code: simRes.pobShareCode });
             }
-            const safeSim = { ...(simRes || {}), label, kind };
+            const safeSim = { ...(simRes || {}), label, kind,
+              ...(kind==='query' && simRes?.ok===false ? {queryType:simSchema.normalizeQueryType(sr.queryType)} : {}) };
             if (safeSim.pobShareCode) {
               safeSim.hasShareCode = true;
               delete safeSim.pobShareCode;
@@ -6437,6 +6438,17 @@
           forChar:turnChar,forImportedAt:turnImportedAt} : null;
         renderStaleCoachGoal();
         const {coachBugBundle,verificationWarnings,verificationPreview}=coachVerificationEvidence(res);
+        // All failed checks deliberately do not trigger a paid follow-up. Still retain
+        // their allowlisted status in the local report, never their error text or labels.
+        if (coachBugBundle && failedRound) {
+          const unavailable=failedRound.flatMap(row=>{
+            const tool=row.kind==='query' && row.ok===false && row.notRun!==true
+              ? ({skills:'get_skills_and_spirit',stats:'get_character_stats',gems:'run_pob_query'})[row.queryType] : '';
+            return typeof tool==='string' && tool ? [{tool,status:'unavailable'}] : [];
+          });
+          coachBugBundle.lookups=[...new Map([...unavailable,...coachBugBundle.lookups].map(row=>
+            [row.tool+':'+row.status,row])).values()].slice(0,12);
+        }
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,

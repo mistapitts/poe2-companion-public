@@ -912,13 +912,20 @@ const WEB_POSTPONED_TAIL=/^\s*(?:for\s+me\s+)?(?:later(?:\s+(?:today|on))?|tomor
 const LOOKUP_COST_TOPIC=/\b(?:for\s+free(?=\s*(?:$|[?.!,;]|or\b|without\b))|(?:at|for)\s+no\s+(?:extra\s+)?(?:cost|charge)\b|without\s+(?:extra\s+)?(?:cost|charge|using\s+(?:credits?|quota))\b|(?:\b(?:or|and)|,)\s+(?:does|will|would|could|can|is)\s+(?:it|that|the\s+(?:search|lookup|tool))\b[^.!?;]{0,60}\b(?:cost|extra|price|charg\w*|bill\w*|credits?|quota|free)\b)/i;
 const LOOKUP_COST_QUESTION=/^\s*(?:(?:how\s+much|what)\s+(?:does|would|will|is)|(?:is|does|would|will|can|could))\s+(?:a\s+|the\s+)?(?:web\s+search|online\s+search|searching(?:\s+online|\s+the\s+(?:web|internet))?|browsing)\b[^.!?;]{0,100}\b(?:cost|extra|price|charg\w*|bill\w*|credits?|quota|free)\b/i;
 const LOOKUP_COST_FOLLOWUP=/^\s*(?:(?:and|or)\s+)?(?:is|does|would|will|could|can)\s+(?:it|that|this|the\s+(?:look(?:up)?|search|feature))\b[^.!?;]{0,65}\b(?:for\s+free|free|cost|extra|price|charg\w*|bill\w*|credits?|quota)\b/i;
-const FUTURE_LOOKUP=/\b(?:tomorrow|tonight|later(?:\s+(?:today|tonight|on|this\s+(?:week|month|session)))?|next\s+(?:week|month|time|session|year)|another\s+time|eventually|someday)(?:\s+(?:instead|please|(?:before|when|after|on|at)\s+[^.!?;]{1,50}))?\s*(?=$|[.!?;])/i;
+const FUTURE_LOOKUP=/\b(?:tomorrow(?:\s+(?:morning|afternoon|evening|night))?|tonight|later(?:\s+(?:today|tonight|on|this\s+(?:week|month|session)))?|next\s+(?:week|month|time|turn|session|year)|another\s+time|eventually|someday|afterwards)(?:\s+(?:instead|please|(?:before|when|after|on|at)\s+[^.!?;]{1,50}))?\s*(?=$|[.!?;])/i;
 // Scheduling or conditioning a search is not consent now, wherever the
 // restriction occurs. Match scheduling grammar; "next week's notes" is a topic.
 const LOOKUP_TIME_PREFIX=/(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*)(?:(?:please|maybe|sometime)\s+)*(?:tomorrow|tonight|later(?:\s+(?:today|tonight|this\s+(?:week|month|session)))?|next\s+(?:time|week|month|session)|eventually|someday)\b(?!['’])(?:\s*[,;:—–]|\s+(?:(?:please|then|we\s+can|can\s+you|could\s+you)\s+)*(?:search|browse|look\s+up|check|verify|use)\b)/i;
 const LOOKUP_TIMING_ONLY=/^\s*(?:(?:maybe|please|only|just)\s+)*(?:tomorrow|tonight|later|next\s+(?:time|week|month|session)|eventually|someday)\s*[.!?;]*\s*$/i;
 const LOOKUP_NO_COST=/\b(?:if\s+(?:(?:it(?:'s|\s+is|\s+would\s+be)|that(?:'s|\s+is))\s+)?(?:free|at\s+no\s+cost)|if\s+(?:it|that|the\s+(?:search|lookup))\s+(?:(?:would|will)\s+)?costs?\s+(?:nothing|zero)|(?:costs?|charging)\s+(?:nothing|zero)|for\s+free|no\s+(?:extra\s+)?cost)\b/i;
 const LOOKUP_CONDITIONAL=/\bonly\s+(?:if|after|when|once|with)\s+(?:i\b|we\b|my\b|our\b|(?:(?:explicitly|manually)\s+)?opting[\s-]+in\b|(?:explicit\s+)?(?:permission|approval|consent|confirmation|opt[\s-]+in)\b)|\b(?:after|when|once|unless|until|if)\s+(?:my|our|the)\s+(?:explicit\s+)?(?:opt[\s-]+in|permission|approval|consent|confirmation)\b/i;
+// A checked box is not permission to run a postponed or conditional lookup.
+const CURRENT_TURN_VETO=/\b(?:not\s+(?:this|the\s+current)\s+(?:turn|time|answer)|not\s+(?:right\s+)?now|not\s+(?:just\s+)?yet|next\s+turn|save\s+(?:it|that|the\s+(?:search|lookup))\s+for\s+later|hold\s+off)\b/i;
+const LOOKUP_PREREQUISITE=/\b(?:only\s+(?:after|if|when|once|unless)|unless|provided(?:\s+that|\s+(?=(?:it|i|we|you|the\s+cost)\b)))\s+(?!["'])[\p{L}\p{N}]|\b(?:after\s+(?:(?:first|explicitly)\s+)*(?:getting|asking\s+for|receiving|obtaining|securing)\s+(?:(?:my|our|the)\s+)?(?:permission|approval|confirmation|consent)|with\s+(?:my|our)\s+permission|ask\s+(?:me\s+)?(?:first|before)|check\s+with\s+me\s+first|free\s+only|if\s+(?:it|that)\s+(?:(?:does|will)\s+not|cannot)\s+cost)\b/iu;
+// Recognize relative scheduling rather than treating a time span as approval now.
+const RELATIVE_LOOKUP_DELAY=/\b(?:in|after|wait\s+(?:for\s+)?|hold\s+off\s+for)\s+(?:(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|a\s+few|a\s+couple\s+of|couple\s+of|half\s+an?)\s+(?:minutes?|hours?|days?|weeks?|months?)|an?\s+(?:minute|hour|day|week|month))(?:\s+(?:from\s+now|later))?\b/i;
+const NO_LOOKUP_CHARGE=/\b(?:if|unless|provided\s+that|as\s+long\s+as)\s+(?:(?:i|we)\s+(?:(?:will|would|do|can|could)\s+not|never)\s+(?:get|be)\s+(?:charged|billed|debited)|(?:there(?:'s|\s+(?:is|would\s+be|will\s+be))|it(?:'s|\s+is))\s+(?:no|zero)\s+(?:extra\s+)?(?:charge|fee|cost))\b/i;
+const LOCAL_NO_LOOKUP=/\b(?:do\s+not|never|avoid|without)\s+(?:look(?:ing)?\s+(?:up\b|(?:any(?:thing)?|something|everything|it|that|this|external\s+(?:info(?:rmation)?|sources?))\s+up\b)|search(?:ing)?\s+(?:for\s+)?(?:anything|externally|elsewhere)\b|(?:external|online|web)\s+lookups?\b)/i;
 const WEB_ACCEPTANCE_RE = /^\W*(?:yes|sure|okay|ok|please do|go ahead|why not)\s*[.!]*\s*$/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
@@ -947,9 +954,10 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
   if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
-      WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) ||
+      WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
       WEB_TOPIC_RE.test(raw) && (WEB_WAIT_RE.test(raw) || INDIRECT_WEB_RE.test(raw) || BEFORE_COACH_LOOKUP.test(raw) ||
         LOOKUP_CONDITIONAL.test(raw) || LOOKUP_TIME_PREFIX.test(raw) || LOOKUP_NO_COST.test(raw) ||
+        CURRENT_TURN_VETO.test(raw) || LOOKUP_PREREQUISITE.test(raw) || RELATIVE_LOOKUP_DELAY.test(raw) || NO_LOOKUP_CHARGE.test(raw) ||
         webUtterances(raw).some(part=>part.split(WEB_CLAUSE_BOUNDARY).some(clause=>
           LOOKUP_TIMING_ONLY.test(clause) || WEB_TOPIC_RE.test(clause) && FUTURE_LOOKUP.test(clause) ||
           CLAUSE_PERMISSION_OR_DELAY.test(clause.trim()) || CLAUSE_LOCAL_SOURCE.test(clause.trim()))))) return true;
@@ -1068,7 +1076,11 @@ function requestsCoachWebSearch(question) {
 }
 
 function coachWebConsent(question,requested) {
-  if (typeof question!=='string' || refusesCoachWebSearch(question,{webOnly:true})) return false;
+  if (typeof question!=='string' || question.length>16000) return false;
+  // "Wait, actually search ... now" starts a corrected, direct instruction.
+  // Remove only that conversational preface; any condition in the turn still wins.
+  question=question.replace(/^\s*wait\s*[,—–]\s*actually\s*,?\s+(?=(?:(?:please|now)\s+)*(?:search|browse|look\s+up|check|verify)\b)/i,'');
+  if (refusesCoachWebSearch(question,{webOnly:true})) return false;
   const {finalCoach,player,unacceptedOffer,capability,postponed}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
     ((finalCoach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer));

@@ -258,6 +258,33 @@ function M.gemMetadata(gd, level)
   return out
 end
 
+function M.projectWeaponSets(source)
+  if type(source) ~= "table" then return end
+  local reported = type(source.weaponSets) == "table" and source.weaponSets or nil
+  local only = type(source.weaponSet) == "number" and source.weaponSet or nil
+  if only ~= 1 and only ~= 2 and only ~= 3 then only = nil end
+  local selected, known = setmetatable({}, {__jsontype = "array"}), reported ~= nil or only ~= nil
+  for n = 1, 3 do
+    local assigned = source and source["set" .. n]
+    local weapon = source and source["weaponSet" .. n]
+    local no = assigned == false or assigned == "false" or weapon == false or weapon == "false"
+    known = known or type(assigned) == "boolean" or type(weapon) == "boolean" or
+      assigned == "true" or assigned == "false" or weapon == "true" or weapon == "false"
+    local inList = not reported
+    if reported then
+      if type(reported[n]) == "boolean" then
+        inList = reported[n]
+      else
+        for _, value in ipairs(reported) do
+          if value == n or value == tostring(n) then inList = true; break end
+        end
+      end
+    end
+    if inList and not no and (not only or only == n) then selected[#selected + 1] = n end
+  end
+  if known then return selected end
+end
+
 function M.groupGemRows(group)
   local rows = {}
   for _, gem in ipairs(group and group.gemList or {}) do
@@ -266,8 +293,9 @@ function M.groupGemRows(group)
     if type(name) == "string" and name ~= "" then
       local row = M.gemMetadata(gd, gem.level)
       row.name, row.level, row.quality = name, tonumber(gem.level) or 1, tonumber(gem.quality) or 0
-      row.enabled, row.isSupport = gem.enabled ~= false, gd and gd.grantedEffect and gd.grantedEffect.support == true or false
+      row.enabled, row.isSupport = gem.enabled ~= false and gem.enabled ~= "false", gd and gd.grantedEffect and gd.grantedEffect.support == true or false
       row.enableGlobal1, row.enableGlobal2 = gem.enableGlobal1, gem.enableGlobal2
+      row.weaponSets = M.projectWeaponSets(gem)
       rows[#rows + 1] = row
     end
   end

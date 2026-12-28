@@ -178,8 +178,18 @@ function activeSourcesForBuild(build) {
   for (const group of array(build?.skills)) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
         !onWeaponSet(group,activeSet)) continue;
-    for (const gem of [group?.activeSkill,...array(group?.gems),...array(group?.supports)]) {
-      if (gem?.enabled!==false && gem?.active!==false) append(gem);
+    const members=[group?.activeSkill,...array(group?.gems),...array(group?.supports),...array(group?.otherActiveGems)];
+    const rated=new Map();
+    for (const gem of members) {
+      if (!plain(gem)) continue;
+      const id=nameKey(gem.name || gem.label);
+      if (!id) continue;
+      const allowed=gem.enabled!==false && gem.active!==false && gem.weaponSetActive!==false && onWeaponSet(gem,activeSet);
+      rated.set(id,allowed && rated.get(id)!==false);
+    }
+    for (const gem of members) {
+      const id=nameKey(typeof gem==='string'?gem:gem?.name || gem?.label);
+      if (id && rated.get(id)!==false && onWeaponSet(gem,activeSet)) append(gem);
     }
   }
   const passiveIsActive=activePassiveFilter(build);
@@ -349,7 +359,7 @@ function collectSkillGroups(rows, source) {
       const previousActive=typeof previous.activeSkill==='string' ? {name:previous.activeSkill} : previous.activeSkill;
       const named=previousActive?.name ? previousActive : incomingActive;
       const gems=mergeCoachGems([...array(previous.gems),...array(entry.gems)]);
-      const activeSkill=named && { ...named, ...gems.find(gem=>nameKey(gem.name)===nameKey(named.name)) };
+      const activeSkill=named && mergeCoachGems([named,gems.find(gem=>nameKey(gem.name)===nameKey(named.name))])[0];
       const merged={...previous,...entry,socketGroupIndex:index,activeSkill,gems,
         // If the two views disagree about an all-sets disable, don't credit a trigger.
         ...(Array.isArray(previous.weaponSets) && !previous.weaponSets.length ? {weaponSets:[]} : {}),
@@ -364,7 +374,15 @@ function mergeCoachGems(gems) {
   for (const raw of gems) {
     const gem=typeof raw==='string' ? {name:raw} : raw;
     const name=nameKey(gem?.name);
-    if (name) rows.set(name,{...rows.get(name),...gem});
+    if (name) {
+      const prior=rows.get(name);
+      const setList=value=>Array.isArray(value?.weaponSets)?value.weaponSets:
+        [1,2,3].includes(value?.weaponSet)?[value.weaponSet]:null;
+      const before=setList(prior), after=setList(gem);
+      const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
+      rows.set(name,{...prior,...gem,...(sets===null?{}:{weaponSets:sets}),
+        ...(prior?.enabled===false || gem?.enabled===false?{enabled:false}:{})});
+    }
   }
   return [...rows.values()];
 }

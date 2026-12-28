@@ -573,6 +573,20 @@ function formatChatHistory(history) {
 const noSearchLabel = (reply) => (reply?.searchNotice ? ' · without web search' : '');
 
 /** The JSON object in an AI's reply, also with small mistakes in it, or null. */
+function coachRecommendationLine(written,proposed='') {
+  const lines=String(written || '').split(/\r?\n/);
+  const isRow=line=>line.includes('|') && /\S\s*\|\s*\S/.test(line.replace(/^\s*\||\|\s*$/g,''));
+  const isSeparator=line=>/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+  const headers=new Set();
+  for (let i=0;i+1<lines.length;i++) if (isRow(lines[i]) && isSeparator(lines[i+1])) headers.add(lines[i].trim());
+  const eligible=line=>line && !headers.has(line) && !isSeparator(line) &&
+    !/^(?:#{1,6}\s|[-*_]{3,}\s*$)/.test(line) && !/^[^.!?]{1,75}:$/.test(line);
+  const given=typeof proposed==='string'?proposed.trim().split(/\r?\n/).find(line=>eligible(line.trim())):'';
+  if (given) return given.trim().slice(0,220);
+  const first=lines.find(line=>eligible(line.trim()));
+  return first ? first.trim().replace(/[#*\x60]/g,'').slice(0,180) : '';
+}
+
 function readJsonReply(text) {
   const { parsed } = scanOuterJsonEnvelope(text);
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
@@ -2697,11 +2711,12 @@ function createLocalHubServer({
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
       const verification = verifyCoachRecommendations({build,answer:written,summaries,changes:parsed?.changes,labAttributes});
       const checkedText=verification.blockRecommendations ? written.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
-        'Check the trade-offs before treating this as an upgrade') : written;
+        'Check the trade-offs before treating this as an upgrade')
+          .replace(/\bis a straight upgrade\b/gi,'still needs a measured comparison') : written;
       const answer = [checkedText,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
       const coachBugBundle=buildRedactedCoachBugBundle({build,verification,changes:parsed?.changes,actualExecutionMode:'solo'});
       res.json({ ok: true, coachBugBundle, recommendationBlocked:verification.blockRecommendations, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
-        tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
+        tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : coachRecommendationLine(written).slice(0,160),
         ...(verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
@@ -3473,8 +3488,8 @@ function createLocalHubServer({
   }
 
   const safeCoachLevel = level=>Number.isSafeInteger(level) && level>=1 && level<=100;
-  function coachLabVerificationStats(build,lab) {
-    const attributes=coachLabAttributes(build,lab);
+  function coachLabVerificationStats(build,lab,weaponSet=coachActiveWeaponSet(build)) {
+    const attributes=coachLabAttributes(build,lab,{weaponSet,includeBySet:true});
     const owner=value=>typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';
     if (!owner(build?.characterName) || !lab || lab.ok===false || lab.baseline?.ok===false ||
         lab.stale===true || lab.outdated===true) return attributes;
@@ -3497,6 +3512,21 @@ function createLocalHubServer({
     const queued = new Set(skipped.map(({ label,error })=>JSON.stringify([label,error])));
     const used=results.filter(row=>!(row?.ok===false&&(row.notRun===true||queued.has(JSON.stringify([row.label,row.error])))));
     return used.length===requests.length ? used : [];
+  }
+
+  // Failures are useful to diagnose a turn, but can never serve as evidence.
+  // Keep only an allowlisted tool/status from each matching executed request.
+  function failedCoachLookupReports(results, requests, skipped, build) {
+    const used=executedCoachRows(results,requests,skipped,build);
+    return used.flatMap((row,index)=>{
+      const request=requests[index], type=normalizeQueryType(request?.queryType);
+      const tool=type==='skills'?'get_skills_and_spirit':type==='gems'?'run_pob_query':type==='stats'?'get_character_stats':null;
+      if (!tool || request?.kind!=='query' || row?.kind!=='query' || row.ok!==false || row.notRun===true ||
+          row.label!==String(request.label || request.queryType || 'query').slice(0,80) ||
+          row.queryType && normalizeQueryType(row.queryType)!==type ||
+          row.characterName && String(row.characterName).trim().toLowerCase()!==String(build.characterName).trim().toLowerCase()) return [];
+      return [{tool,ok:false}];
+    });
   }
 
   // Only a complete measurement of exactly what the Hub asked for in this turn can prove a gear or passive change.
@@ -3952,7 +3982,7 @@ function createLocalHubServer({
       let earlierNotes = [];
       let savedComparison='';
       let verifiedRequests = [], verifiedSkips = [];
-      let labAttributes = coachLabVerificationStats(build,pobLab);
+      let labAttributes = coachLabVerificationStats(build,pobLab,activeCoachSet);
       const buildDigest = coachBuildDigest(build);
       if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();
@@ -4183,6 +4213,7 @@ Return STRICT JSON ONLY (no markdown fences):
       const checkedAnswer=proof.blocked || verification.blockRecommendations
         ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
           'Check the trade-offs before treating this as an upgrade')
+          .replace(/\bis a straight upgrade\b/gi,'still needs a measured comparison')
         : writtenAnswer;
       const baseAnswer=proof.blocked ? [checkedAnswer,proof.caveat].filter(Boolean).join('\n\n') : checkedAnswer;
       const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n');
@@ -4190,7 +4221,7 @@ Return STRICT JSON ONLY (no markdown fences):
         councilMeta?.councilUsed===true ? 'council' : councilMeta ? 'solo_council_fallback' :
           nuanceDetected && useCouncil!==true ? 'solo_auto_council_off' : 'solo';
       const coachBugBundle=writtenAnswer ? buildRedactedCoachBugBundle({
-        build,verification,lookups:[...gemLookups,...wholePlanProofs],changes:parsed?.changes,
+        build,verification,lookups:[...failedCoachLookupReports(simulationResults,verifiedRequests,verifiedSkips,build),...gemLookups,...wholePlanProofs],changes:parsed?.changes,
         actualExecutionMode:actualExecutionMode.startsWith('solo')?'solo':actualExecutionMode,
       }) : null;
       const canRequestMoreSims = safeRound < 2;
@@ -4282,9 +4313,7 @@ Return STRICT JSON ONLY (no markdown fences):
         recommendationBlocked: proof.blocked===true || verification.blockRecommendations,
         recommendationSummary: writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
           : proof.blocked ? 'Check Build Coach before making these changes.'
-          : typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
-          ? parsed.recommendationSummary.trim().slice(0, 220)
-          : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
+          : coachRecommendationLine(answer,parsed?.recommendationSummary),
         appFeedback: normalizedFeedback,
         truncated: Boolean(raw?.truncated),
         stopReason: raw?.stopReason || null,

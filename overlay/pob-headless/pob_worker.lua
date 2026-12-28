@@ -5190,6 +5190,7 @@ local function queryPobData(req)
     for _, row in ipairs(rows) do
       row.matchRank = nil
       row.gems = _G.__coachSynergyState.module.groupGemRows(sgList[row.socketGroupIndex])
+      row.weaponSets = _G.__coachSynergyState.module.projectWeaponSets(sgList[row.socketGroupIndex])
     end
     return { ok = true, queryType = "skills", query = req.query or "", skills = rows, totalResults = total, truncated = #rows < total }
   elseif qType == "gems" then

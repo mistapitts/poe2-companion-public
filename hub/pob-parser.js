@@ -1179,6 +1179,11 @@ function countHybridLines(lines, hasRecords) {
   return extra;
 }
 
+const POB_MOD_STATUS_FIELDS=Object.freeze({
+  crafted:'craftedMods', fractured:'fracturedMods', desecrated:'desecratedMods',
+  sanctified:'sanctifiedMods', bloodmarked:'bloodmarkedMods',
+});
+
 function parsePobItemBlock(rawBody = '') {
   const lines = String(rawBody || '')
     .split(/\r?\n/)
@@ -1203,7 +1208,7 @@ function parsePobItemBlock(rawBody = '') {
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
-  const mods = [];
+  const mods = [], modStatuses = {};
   const isChosenVariant = pobVariantFilter(lines);
   let beforeImplicits = lines.some((line) => /^Implicits:\s*\d/i.test(line));
 
@@ -1297,6 +1302,11 @@ function parsePobItemBlock(rawBody = '') {
       runes.push(cleaned);
       continue;
     }
+    // Store each selected roll's status separately from its numerical text.
+    for (const tag of new Set([...line.matchAll(/\{(crafted|fractured|desecrated|sanctified|bloodmarked)\}/gi)].map(match=>match[1].toLowerCase()))) {
+      const field=POB_MOD_STATUS_FIELDS[tag];
+      (modStatuses[field] ||= []).push(cleaned);
+    }
     if (isImplicit) implicits.push(cleaned);
     if (!isImplicit && /\{custom\}/i.test(line)) {
       const text = cleaned.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '').replace(/\s+/g, ' ').trim();
@@ -1335,6 +1345,7 @@ function parsePobItemBlock(rawBody = '') {
     sanctified,
     unmodifiable,
     mods,
+    ...modStatuses,
     openSlots,
     hasAdvancedTags,
     prefixes,
@@ -1464,7 +1475,7 @@ function activeRuneItem(item, enabled, { weaponSetActive = true } = {}) {
   const permitted = new Set(names.filter(name => name !== 'fox idol').flatMap(name =>
     Object.hasOwn(IDOL_BONDED, name) ? IDOL_BONDED[name].map(bondKey) : []));
   const inactive = new Set(Array.isArray(item.inactiveRunes) ? item.inactiveRunes : []);
-  for (const field of ['runes', 'mods', 'implicits', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'runeMods', 'enchantMods']) {
+  for (const field of ['runes', 'mods', 'implicits', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'runeMods', 'enchantMods']) {
     if (!Array.isArray(item[field])) continue;
     clean[field] = item[field].flatMap(line => {
       if (typeof line !== 'string' || /\{disabled(?:[:}])/i.test(line)) return [];
@@ -2734,7 +2745,7 @@ function buildTradeSearchUrl({
 }
 
 /** Only current, bounded Lab attributes, never a what-if or an underlying profile. */
-function coachLabAttributes(build, lab) {
+function coachLabAttributes(build, lab, {weaponSet=coachActiveWeaponSet(build), includeBySet=false}={}) {
   if (!build?.characterName || !lab || typeof lab!=='object' || Array.isArray(lab) ||
       lab.ok===false || lab.baseline?.ok===false || lab.stale===true || lab.outdated===true) return {};
   const name=value=>typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';
@@ -2744,13 +2755,41 @@ function coachLabAttributes(build, lab) {
   for (const at of [lab.importedAt,lab.baseline?.importedAt]) {
     if (at!==undefined && at!==null && (!build.importedAt || build.importedAt!==at)) return {};
   }
-  const sources=[lab.baseline?.stats,lab.stats,lab.scenarios?.unbuffed,lab.unbuffed,lab.scenarios?.bossing,lab.bossing];
-  return Object.fromEntries(['str','dex','int'].flatMap((key,index)=>{
-    const long=['Strength','Dexterity','Intelligence'][index];
-    const value=sources.flatMap(row=>[row?.[key],row?.[long.toLowerCase()],row?.[long]])
-      .find(n=>typeof n==='number' && Number.isFinite(n) && n>=0 && n<=100000);
-    return value===undefined ? [] : [[key,value]];
-  }));
+  const rawSources=[
+    [lab.baseline?.stats,lab.baseline], [lab.stats,lab],
+    [lab.scenarios?.unbuffed,lab],[lab.unbuffed,lab],
+    [lab.scenarios?.bossing,lab],[lab.bossing,lab],
+  ].filter(([row])=>row && typeof row==='object' && !Array.isArray(row));
+  const sources=rawSources.flatMap(([row,parent])=>{
+    const attrs=row.stats && typeof row.stats==='object'?row.stats:row;
+    const owners=[row.characterName,attrs.characterName,row.calculatedFor?.characterName,parent?.calculatedFor?.characterName];
+    const snapshots=[row.importedAt,attrs.importedAt,row.calculatedFor?.importedAt,parent?.calculatedFor?.importedAt];
+    if (owners.some(owner=>owner!=null && name(owner)!==name(build.characterName)) ||
+        snapshots.some(at=>at!=null && at!==build.importedAt)) return [];
+    const tags=[row.weaponSet,row.measuredWeaponSet,attrs.weaponSet,attrs.measuredWeaponSet,
+      row.calculatedFor?.weaponSet,parent?.weaponSet,parent?.measuredWeaponSet,parent?.calculatedFor?.weaponSet]
+      .filter(value=>value!==null && value!==undefined);
+    const ids=[...new Set(tags.map(value=>typeof value==='string' && /^[123]$/.test(value)?Number(value):value))];
+    const set=ids.length===0?null:ids.length===1 && [1,2,3].includes(ids[0])?ids[0]:0;
+    return [{attrs,set}];
+  });
+  const hasTags=sources.some(row=>row.set!==null);
+  const savedSet=coachActiveWeaponSet(build);
+  const assigned=([1,2,3].includes(weaponSet)?weaponSet:savedSet);
+  const forSet=set=>{
+    const rows=sources.filter(row=>row.set===set || row.set===null && !hasTags && set===savedSet);
+    return Object.fromEntries(['str','dex','int'].flatMap((key,index)=>{
+      const long=['Strength','Dexterity','Intelligence'][index];
+      const value=rows.flatMap(({attrs})=>[attrs[key],attrs[long.toLowerCase()],attrs[long]])
+        .find(n=>typeof n==='number' && Number.isFinite(n) && n>=0 && n<=100000);
+      return value===undefined ? [] : [[key,value]];
+    }));
+  };
+  const attrs=forSet(assigned);
+  if (!includeBySet) return attrs;
+  const statsByWeaponSet=Object.fromEntries([1,2,3].map(set=>[set,forSet(set)]).filter(([,value])=>Object.keys(value).length));
+  return {...attrs,...(Object.keys(attrs).length?{weaponSet:assigned}:{}),
+    ...(Object.keys(statsByWeaponSet).length?{statsByWeaponSet}:{})};
 }
 
 function buildEffectiveBuildStats(build, pobLab = null) {

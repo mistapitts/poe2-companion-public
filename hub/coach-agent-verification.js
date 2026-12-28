@@ -52,7 +52,11 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
   // The Hub already matched this Lab snapshot to the current character and
   // import. Keep its bounded comparison inputs distinct from imported stats.
   const level=labAttributes?.characterLevel;
-  const lab={...pick(labAttributes,['str','dex','int'],value=>isNumber(value)&&value>=0&&value<=100000),
+  const safeAttributes=value=>pick(value,['str','dex','int'],n=>isNumber(n)&&n>=0&&n<=100000);
+  const statsByWeaponSet=Object.fromEntries([1,2,3].map(set=>[set,safeAttributes(labAttributes?.statsByWeaponSet?.[set])])
+    .filter(([,value])=>Object.keys(value).length));
+  const lab={...safeAttributes(labAttributes),...pick(labAttributes,['weaponSet'],isSet),
+    ...(Object.keys(statsByWeaponSet).length?{statsByWeaponSet}:{}),
     ...(Number.isSafeInteger(level)&&level>=1&&level<=100?{characterLevel:level}:{})};
   return {
     characterName: text(build.characterName, 100),

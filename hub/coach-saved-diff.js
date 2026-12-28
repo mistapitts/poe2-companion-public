@@ -134,12 +134,17 @@ function itemTraitText(field,value) {
   return String(value);
 }
 
+const MOD_STATUS_LABELS={craftedMods:'crafted',fracturedMods:'fractured',desecratedMods:'desecrated',
+  sanctifiedMods:'sanctified',bloodmarkedMods:'bloodmarked'};
+const modStatusShape=item=>Object.fromEntries(Object.keys(MOD_STATUS_LABELS).map(field=>
+  [field,array(item?.[field]).slice(0,30).map(quote).filter(Boolean).sort(compare)]));
+
 function itemShape(item) {
   const lines = coachItemModLines(item,quote,30).sort(compare);
   const active = item?.flaskActive ?? item?.active;
   const anoints = sorted([...lines.map(v=>/^allocates (.+)$/i.exec(v)?.[1]), ...array(item?.anointments),
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
-  return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
+  return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,modStatus:modStatusShape(item),
     active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
     mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,unmodifiable:item?.unmodifiable===true,
@@ -194,6 +199,11 @@ function diffGear(active, saved) {
       for (const [field,label] of Object.entries(ITEM_TRAITS)) {
         if (previous.traits[field]!==current.traits[field]) details.push(label+': '+
           itemTraitText(field,previous.traits[field])+' → '+itemTraitText(field,current.traits[field]));
+      }
+      for (const [field,label] of Object.entries(MOD_STATUS_LABELS)) {
+        const before=previous.modStatus[field], after=current.modStatus[field];
+        if (JSON.stringify(before)!==JSON.stringify(after))
+          details.push(label+' modifiers: '+(display(before,2) || 'none')+' → '+(display(after,2) || 'none'));
       }
       if (previous.flaskType!==current.flaskType) details.push('flask type: '+(previous.flaskType || 'not reported')+' → '+(current.flaskType || 'not reported'));
     }
