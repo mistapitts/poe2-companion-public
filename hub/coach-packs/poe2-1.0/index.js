@@ -11,7 +11,7 @@ function cardStateSignals(id, label) {
     .replace(/^(?:(?:condition|multiplier|override|use)\s+)+/,'').replace(/\s+stack count$/,'').trim();
   return [phrase, phrase.replace(/^(?:enemy|minions?)\s+/,''), label].filter(Boolean);
 }
-const key=s=>String(s||'').trim().toLowerCase();
+const key=s=>String(s||'').trim().toLowerCase().replace(/\u2019/g,"'");
 const registry = new Map(switches.switches.map(row => [row.var,row]));
 const badKey = /^(?:__proto__|constructor|prototype)$/i;
 function permitsSwitch(name, value) {
@@ -44,16 +44,25 @@ function validateConfigOverrides(input) {
 }
 const wordingRules={
   flaskScope(line) {
-    if(/\ba mana flask\b/i.test(line))return 'mana_flask';
-    if(/\ba life flask\b/i.test(line))return 'life_flask';
-    return /\ba flask\b/i.test(line)?'any_flask':null;
+    if(/\b(?:a |any )?mana flasks?\b/i.test(line))return 'mana_flask';
+    if(/\b(?:a |any )?life flasks?\b/i.test(line))return 'life_flask';
+    return /\b(?:a |any )?flasks?\b/i.test(line)?'any_flask':null;
   },
   flaskEvidence(flask={},scope) {
-    const kind=key(flask.type), constant=key(flask.name)==="lavianga's spirits";
-    const relevant=scope==='any_flask'||scope===(kind+'_flask')||constant&&scope==='mana_flask';
-    return { appliesInCalculator:relevant&&flask.active===true&&(flask.used===true||constant),
-      requiresLiveCheck:constant&&relevant, untickedActive:relevant&&flask.active!==true,
+    const constant=key(flask.name)==="lavianga's spirits";
+    const kind=constant?'mana':key(flask.type);
+    const relevant=scope==='any_flask'||['mana','life','utility'].includes(kind)&&scope===(kind+'_flask');
+    return { relevant, appliesInCalculator:relevant&&flask.active===true&&(flask.used===true||constant),
+      requiresLiveCheck:constant&&relevant, untickedActive:relevant&&flask.active===false,
+      activeUnknown:relevant&&flask.active!==true&&flask.active!==false,
       selfUsed:relevant&&flask.used===true&&!constant };
+  },
+  matchingChecks(entities) {
+    const words = value => ' ' + key(value).replace(/[^a-z0-9]+/g,' ').trim() + ' ';
+    const known = Array.isArray(entities) ? entities.map(words) : [];
+    return Object.entries(rules.checks).filter(([,rule]) =>
+      [...(rule.itemNames || []), ...(rule.keywords || [])].some(label => known.some(value => value.includes(words(label)))))
+      .map(([id,rule]) => ({ id,...rule }));
   },
   isSelfUsed(skill={}) { return skill.triggered!==true && skill.mirage!==true && skill.selfUsed!==false; },
   sourceEligible(source,build={}) {

@@ -10,7 +10,7 @@ const { compactCoachScan } = require('./coach-scan-receipt');
 const COACH_1_0_1_RULES = [
   'Ask why the player keeps a choice before calling it weak when the calculation finds no effect. Never nag them to remove a kept choice.',
   'When creator approaches disagree, describe their trade-offs side by side and ask which fits the player. Do not treat them as rules.',
-  'PoE 2 1.0.1: Exposure is normally -30%, each Withered stack raises all damage over time taken by 5% (up to ten), and the maximum is six Charm Slots. A level 17 Curse stops at enemy level 78; use level 18+ above it.',
+  'PoE 2 1.0.1: Exposure is normally -30%, each Withered stack raises all damage over time taken by 5% (up to ten), and the maximum is six Charm Slots. A level 17 Curse stops at enemy level 78; only recommend leveling a Curse to 18+ if the character can afford its Intelligence requirement after all suggested gear changes — otherwise compare keeping it, solving attributes cleanly, or using a lower-requirement debuff/damage option.',
   'Treat open in-game checks as unverified. Never propose weapon set 3 in a .build v1 export.',
 ].join(' ');
 const clean = (value, limit = 100) => typeof value === 'string'
@@ -102,6 +102,9 @@ function activeSourcesForBuild(build) {
       if (Number(set)!==activeSet) continue;
     }
     append(item); append(item.baseType); append(item.anointment || item.anoint || item.anointedPassive);
+    if (/^amulet$/i.test(slot)) for (const line of [...array(item.mods),...array(item.implicitMods),...array(item.explicits),...array(item.explicitMods)]) {
+      append(/^Allocates ([^\r\n]+)$/i.exec(String(line).trim())?.[1]);
+    }
   }
   for (const group of array(build?.skills)) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
@@ -110,6 +113,7 @@ function activeSourcesForBuild(build) {
       if (gem?.enabled!==false && gem?.active!==false) append(gem);
     }
   }
+  for (const row of array(build?.allocatedPassives)) if (row?.allocated !== false) append(row);
   const allocated = new Set(array(build?.passiveNodes).filter(id=>Number.isSafeInteger(Number(id)) && Number(id)>0).map(Number));
   for (const mechanic of array(pack.states.mechanics)) {
     for (const node of [...array(mechanic.appliers),...array(mechanic.rewards),...array(mechanic.consumers)]) {
@@ -119,7 +123,7 @@ function activeSourcesForBuild(build) {
   for (const field of ['allocatedPassives','passiveNodes','notableNames','anointments','flasks','charms','jewels']) {
     for (const row of array(build?.[field])) if (row?.allocated!==false && row?.active!==false && row?.equipped!==false) append(row);
   }
-  return distinct(names).slice(0,150);
+  return distinct(names).slice(0,1024);
 }
 
 function formatClipCheck(prompt, clipContext='') {
@@ -232,6 +236,83 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
   return out;
 }
 
+// Decode both readable and compact receipts. A missing name is not an
+// unallocated node: keep its ID without inventing a stat or label.
+function collectAllocated(build, source, allocatedCollection = true) {
+  if (!plain(source)) return;
+  const idOf = value => {
+    if (plain(value)) value = value.id ?? value.nodeId;
+    if (typeof value === 'string' && /^\d{1,16}$/.test(value)) value = Number(value);
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  };
+  for (const id of [...array(source.nodeIds),...array(source.unmatchedNodeIds),...array(source.passiveNodes)]) {
+    const parsed=idOf(id);
+    if (parsed) build.passiveNodes.push(parsed);
+  }
+  function add(row, declared) {
+    if (!plain(row) || row.allocated === false || (!declared && row.allocated !== true)) return;
+    const id=idOf(row);
+    if (id) build.passiveNodes.push(id);
+    if (clean(row.name)) build.allocatedPassives.push({ ...row, ...(id?{id}:{}), allocated:true });
+  }
+  for (const row of [...array(source.nodes),...array(source.results),...array(source.allocatedPassives),
+    ...array(source.notables),...array(source.passiveNodes)]) add(row,allocatedCollection);
+  for (const row of array(source.nodeRows)) {
+    if (!Array.isArray(row) || !Array.isArray(row[0]) || row[4] === false ||
+        (!allocatedCollection && source.nodeRowsAllocated !== true && row[4] !== true)) continue;
+    for (const id of row[0]) add({id,name:row[1],type:row[2],stats:array(row[3])},true);
+  }
+}
+
+function collectSkillGroups(rows, source) {
+  if (!plain(source)) return;
+  for (const field of ['skills','skillGroups','headlessSkills']) {
+    for (const entry of array(source[field])) {
+      if (!plain(entry)) continue;
+      const index=groupIndex(entry.socketGroupIndex ?? entry.index);
+      if (!index) { if (entry.activeSkill || entry.gems) rows.push(entry); continue; }
+      const prior=rows.findIndex(row=>groupIndex(row.socketGroupIndex ?? row.index)===index);
+      const previous=prior>=0 ? rows[prior] : {};
+      const incomingActive=typeof entry.activeSkill==='string' ? {name:entry.activeSkill} : entry.activeSkill;
+      const previousActive=typeof previous.activeSkill==='string' ? {name:previous.activeSkill} : previous.activeSkill;
+      const named=previousActive?.name ? previousActive : incomingActive;
+      const gems=mergeCoachGems([...array(previous.gems),...array(entry.gems)]);
+      const activeSkill=named && { ...named, ...gems.find(gem=>nameKey(gem.name)===nameKey(named.name)) };
+      const merged={...previous,...entry,socketGroupIndex:index,activeSkill,gems,
+        supports:mergeCoachGems([...array(previous.supports),...array(entry.supports)]),
+        otherActiveGems:mergeCoachGems([...array(previous.otherActiveGems),...array(entry.otherActiveGems)])};
+      if (prior<0) rows.push(merged); else rows[prior]=merged;
+    }
+  }
+}
+function mergeCoachGems(gems) {
+  const rows=new Map();
+  for (const raw of gems) {
+    const gem=typeof raw==='string' ? {name:raw} : raw;
+    const name=nameKey(gem?.name);
+    if (name) rows.set(name,{...rows.get(name),...gem});
+  }
+  return [...rows.values()];
+}
+
+function finishCoachBuild(build) {
+  build.passiveNodes=distinct(build.passiveNodes);
+  build.allocatedPassives=[...new Map(build.allocatedPassives.map(row=>[row.id || 'name:'+nameKey(row.name),row])).values()];
+  return build;
+}
+
+function normalizeBuildEvidence(input) {
+  if (!plain(input)) return input;
+  const stats=plain(input.stats?.stats) ? input.stats.stats : input.stats;
+  const next={...input,stats,passiveNodes:[],allocatedPassives:[],skills:[]};
+  collectAllocated(next,input);
+  if (plain(input.passives)) collectAllocated(next,input.passives);
+  collectSkillGroups(next.skills,input);
+  if (plain(input.skills)) collectSkillGroups(next.skills,input.skills);
+  if (next.skills.length===0 && Array.isArray(input.skills)) next.skills=input.skills;
+  return finishCoachBuild(next);
+}
+
 function formatVerifiedCoachSimContext({verifiedRequests, simulationResults, ...context}={}) {
   const submitted=array(simulationResults).filter(row=>row?.notRun!==true);
   const verified=array(verifiedRequests).flatMap((request,i)=>{
@@ -249,8 +330,105 @@ function formatVerifiedCoachSimContext({verifiedRequests, simulationResults, ...
     verified.some(row=>row.ok!==true) ? 'A requested local synergy check did not finish. Do not infer results from the missing check.' : '']
     .filter(Boolean).join('\n\n');
 }
+// A skill that can perform an action is not evidence that the player did
+// it in the last few seconds. Keep measured, possible, and reported separate.
+function buildConditionSatisfactionSummary(build, gamePack = pack) {
+  if (!plain(build)) return [];
+  const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
+  const melee = [];
+  for (const group of array(build.skills)) {
+    if (!group || group.enabled === false || group.active === false || group.weaponSetActive === false ||
+        group.isMetaGroup === true || group.triggered === true ||
+        (Array.isArray(group.weaponSets) && group.weaponSets.length && !group.weaponSets.map(Number).includes(weaponSet))) continue;
+    const primary = group.activeSkill;
+    const gems = [primary, ...array(group.gems), ...array(group.otherActiveGems)].filter(plain);
+    const triggered = new Set(array(group.triggeredSkills).map(nameKey));
+    for (const gem of gems) {
+      if (gem.isSupport || gem.enabled === false || !gamePack.wordingRules.isSelfUsed(gem) ||
+          triggered.has(nameKey(gem.name)) || (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
+      const tags = new Set(array(gem.tags).map(nameKey));
+      if (!tags.has('melee') || !tags.has('attack') || tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
+      const name = clean(gem.name);
+      if (!name) continue;
+      const supports = [...array(group.supports), ...array(group.gems).filter(candidate => candidate?.isSupport === true)]
+        .filter(item => item?.enabled !== false).map(item => clean(typeof item === 'string' ? item : item?.name));
+      melee.push({name, supports:distinct(supports).filter(label => /^rage(?:\b|$)/i.test(label))});
+    }
+  }
+  const equipped = plain(build.equipped) ? build.equipped : (build.gear || {});
+  const gearBarsFlaskUse=Object.entries(equipped).some(([slot,item]) => !/flask/i.test(slot) &&
+    item?.enabled !== false && item?.weaponSetActive !== false && item?.active !== false &&
+    [...array(item?.mods),...array(item?.explicitMods),...array(item?.implicitMods)].some(line=>/^you cannot use flasks[.!]?$/i.test(clean(line))));
+  const flaskMap = new Map();
+  for (const [slot,item] of Object.entries(equipped)) if (item && (/\bflask/i.test(slot) ||
+    ['life','mana','utility'].includes(nameKey(item.type)))) flaskMap.set(clean(slot),item);
+  for (const flask of array(build.flasks)) if (plain(flask)) {
+    const key = clean(flask.slot) || clean(flask.name);
+    const known = flaskMap.get(key);
+    if (!known || nameKey(known.name) === nameKey(flask.name)) flaskMap.set(key,{...known,...flask});
+  }
+  const flasks = [...flaskMap.values()];
+  const kept = normalizeHabitNotes(build.habitNotes).filter(row => row.status==='active');
+  const rows = [];
+  for (const passive of array(build.allocatedPassives)) {
+    if (passive?.allocated === false || !clean(passive?.name)) continue;
+    for (const value of array(passive.stats)) {
+      const text=clean(value,280);
+      let status, detail, kind;
+      if (/\bmelee hit\b[^.]{0,90}\b(?:past|last|recently)|\b(?:hit|struck)\b[^.]{0,45}\bmelee\b[^.]{0,45}\b(?:past|last|recently)/i.test(text)) {
+        kind='melee_hit';
+        const names=distinct(melee.map(row=>row.name+(row.supports.length?' + '+row.supports.join(', '):'')));
+        status=names.length?'met_by_build_source':'no_source_found';
+        detail=names.length?names.slice(0,3).join('; ')+': enabled melee attack source. Actual hits and uptime are not measured.':
+          'No enabled, self-used melee attack was identified in the provided skill details.';
+      } else if (/\b(?:use|used|using|use of|active)\b[^.]{0,70}\bflask\b|\bflask\b[^.]{0,55}\b(?:use|used|active)\b/i.test(text)) {
+        kind='flask';
+        const scope=gamePack.wordingRules.flaskScope(text);
+        if (!scope) continue;
+        const options=flasks.map(flask => ({flask, fact:gamePack.wordingRules.flaskEvidence(flask,scope)})).filter(row=>row.fact.relevant);
+        const ordinary=options.find(row=>row.fact.selfUsed && !row.fact.requiresLiveCheck && !gearBarsFlaskUse);
+        const modeled=options.find(row=>row.fact.appliesInCalculator && row.fact.requiresLiveCheck);
+        const uncertain=options.find(row=>row.fact.activeUnknown || (row.fact.requiresLiveCheck && !row.fact.untickedActive));
+        const unticked=options.find(row=>row.fact.requiresLiveCheck && row.fact.untickedActive);
+        status=ordinary?'met_by_build_source':modeled || uncertain || unticked || options.length?'disputed_check_needed':'no_source_found';
+        detail=ordinary?clean(ordinary.flask.name)+': the supplied build marks this as self-used; timing is not measured.':
+          modeled?clean(modeled.flask.name)+' counts for this wording in PoB2 while Active is ticked. Live behavior still needs verification.':
+          uncertain?clean(uncertain.flask.name)+': the Active state or live behavior is not verified.':
+          unticked?clean(unticked.flask.name)+' is unticked in PoB2 for this scenario. Live behavior still needs verification.':
+          gearBarsFlaskUse?'An equipped item says you cannot use flasks. Do not infer a live trigger from the calculator.':
+          options.length?'A matching flask is equipped, but use during the required interval is not verified.':
+          'No matching flask use is shown for this wording. Do not treat a different flask type as a match.';
+      } else if (/\bno enem(?:y|ies) within \d+(?:\.\d+)?\s*(?:m|metres?|meters?)\b/i.test(text)) {
+        kind='distance';
+        status='disputed_check_needed';
+        detail='Distance depends on the encounter. An equipped skill or movement tag does not prove that no enemy is nearby.';
+      } else continue;
+      const localHabit=kept.some(note=>nameKey(note.entityName)===nameKey(passive.name));
+      const record={passive:clean(passive.name),kind,status,text,detail:detail+(localHabit?
+        ' The player has a saved habit for this choice; it is not a simulation of live uptime.':'')};
+      if (!rows.some(row=>row.passive===record.passive&&row.kind===record.kind&&row.text===record.text)) rows.push(record);
+    }
+  }
+  return rows.slice(0,24);
+}
+
+const mechanicWords = value => ' ' + clean(value,800).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim() + ' ';
+function possibleUnusedCapacity(build, question) {
+  if (!plain(build) || !/\b(?:build|boss(?:ing)?|surviv\w*|damage|maps?|dps|upgrad\w*|weapons?|spirit|defen[cs]e)\b/i.test(question)) return [];
+  const out=[];
+  const equipment={...build.equipped,...build.gear,...build.alternateWeaponGear};
+  const hasSetTwo = Object.keys(equipment).some(slot => /^(?:weapon [12] (?:swap|set 2)|weapon swap [12])$/i.test(slot) &&
+    plain(equipment[slot]));
+  if (build.equipmentComplete===true && !hasSetTwo) out.push('Weapon Set II has no equipped weapons in the reviewed sheet. Check whether a second set helps before switching in the plan.');
+  const spirit=build.spirit?.spiritUnreserved ?? build.stats?.spiritUnreserved ?? build.spiritUnreserved;
+  if (finite(spirit) && spirit >= 30) out.push('The sheet shows '+Math.floor(spirit)+' unreserved Spirit. Compare useful options before spending it.');
+  return out;
+}
+
 function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[], build}={}){
   const q=clean(question,800);
+  build=normalizeBuildEvidence(build);
+  habitNotes = array(habitNotes).length ? habitNotes : array(build?.habitNotes);
   activeSources=distinct([...array(activeSources),...activeSourcesForBuild(build)]);
   const scans=(Array.isArray(synergyScan) ? synergyScan : [synergyScan]).filter(s=>s?.ok===true && s.stateRestored===true).slice(0,8);
   const card=selectCoachCardsForPrompt({question:q,pobLab,synergyScan:scans,mode,habitNotes});
@@ -271,22 +449,38 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
     return [title+kept.join('\n')+(kept.length<notes.length ? '\nMore local results omitted.' : '')];
   });
   const index=getSharedPoe2LocalIndex();
-  const mechanic = q.replace(/^.*\b(?:for|about|use|of)\s+/i,'').replace(/[?.!]+$/,'').trim();
-  if (mechanic && mechanic.length <= 60) {
-    const family=Object.entries(pack.sources.families).find(([key, row])=>[key,clean(row.label).toLowerCase()].includes(mechanic.toLowerCase()));
-    if(family){
-      const sources=index.query(2,{mechanic:family[0],families:[family[0]],build:{activeSources:array(activeSources).slice(0,150)}}).unused;
-      for(const [slot,costs] of Object.entries(sources).slice(0,3)){
-        const [cost,items]=Object.entries(costs)[0] || [];
-        const name=clean(items?.[0]?.name);
-        if(name)rows.push('Possible source to check: '+name+' ('+clean(slot)+', '+clean(cost).replace(/_/g,' ')+'). Not a recommendation without a build check.');
-      }
+  const qWords=mechanicWords(q);
+  const matchingFamilies=Object.entries(pack.sources.families).filter(([id,row]) =>
+    [id,row.label].some(value=>clean(value) && qWords.includes(mechanicWords(value)))).slice(0,3);
+  const candidates=[];
+  for (const [family] of matchingFamilies) {
+    const sources=index.query(2,{mechanic:family,families:[family],build:{activeSources:array(activeSources).slice(0,256)}}).unused;
+    for (const [slot,costs] of Object.entries(sources || {}).slice(0,2)) {
+      const [cost,items]=Object.entries(costs)[0] || [];
+      const name=clean(items?.[0]?.name);
+      if (name) candidates.push('Possible source to check: '+name+' ('+clean(slot)+', '+clean(cost).replace(/_/g,' ')+'). Not a recommendation without a build check.');
     }
   }
-  const patches=matchPatchDiffs(pack, array(activeSources).slice(0,150),q);
-  for(const row of patches) if(clean(row.name)) rows.push('Patch change: '+clean(row.name)+'. Verify the current wording before comparing it.');
+  const equipped=plain(build?.equipped)?build.equipped:build?.gear || {};
+  const names=[...activeSources,...Object.entries(equipped).filter(([slot])=>/flask/i.test(slot)).map(([,row])=>row?.name),
+    ...array(build?.flasks).map(row=>row?.name)];
+  const mechanicRows=pack.wordingRules.matchingChecks(names.filter(Boolean)).map(rule=>
+    rule.id+' · '+clean(rule.question,180)+' PoB2: '+clean(rule.pob2Behavior,310)+' '+clean(rule.coachRule,280));
+  const conditions=buildConditionSatisfactionSummary(build ? {...build,habitNotes} : build).map(row =>
+    row.passive+' — '+row.status+': '+row.detail);
+  const patches=matchPatchDiffs(pack, array(activeSources).slice(0,1024),q).filter(row=>clean(row.name))
+    .map(row=>'Patch change: '+clean(row.name)+'. Verify the current wording before comparing it.');
+  const all=[...mechanicRows,...conditions,...possibleUnusedCapacity(build,q),...patches,...rows,...candidates];
+  const summary=[];
+  let remaining=2800;
+  for (const line of all) {
+    if (line.length+1 > remaining-52) continue;
+    summary.push(line);
+    remaining-=line.length+1;
+  }
+  if (summary.length<all.length) summary.push('Additional local evidence was omitted for length.');
   const evidence=exactLocalPoE2Evidence(q);
-  return [card.prompt, evidence, rows.length?'Local conditional checks and context:\n'+rows.join('\n').slice(0,2300):''].filter(Boolean).join('\n\n');
+  return [card.prompt, evidence, summary.length?'Local conditional checks and context:\n'+summary.join('\n'):''].filter(Boolean).join('\n\n');
 }
 
-module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, formatVerifiedCoachSimContext, findCoachSynergy, findCoachSynergies, activeSourcesForBuild, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };
+module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, formatVerifiedCoachSimContext, findCoachSynergy, findCoachSynergies, activeSourcesForBuild, buildConditionSatisfactionSummary, normalizeBuildEvidence, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };

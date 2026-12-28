@@ -33,28 +33,80 @@
   "checks": {
     "Q01": {
       "answer": false,
-      "scope": "Current drops only; legacy copies may differ."
+      "scope": "Current drops only; legacy copies may differ.",
+      "itemNames": [],
+      "keywords": [],
+      "question": "What does Q01 say about current drops?",
+      "pob2Behavior": "The archived answer is no for current drops. This record does not establish which item or PoB2 calculation was measured.",
+      "liveStatus": "source_identity_required",
+      "coachRule": "Do not attach this answer to an item without the original check. Legacy copies may differ."
     },
     "Q02": {
       "answer": true,
       "spiritReservationEfficiencyPct": -20,
       "costDivisor": 0.8,
-      "rounding": "needs_in_game_test"
+      "rounding": "needs_in_game_test",
+      "itemNames": [],
+      "keywords": [
+        "reduced spirit reservation efficiency",
+        "20% reduced spirit reservation efficiency"
+      ],
+      "question": "How does a 20% reduction in Spirit reservation efficiency affect an applicable reservation?",
+      "pob2Behavior": "The recorded base-cost divisor is 0.8. Exact per-skill rounding has not been established in this record.",
+      "liveStatus": "rounding_needs_in_game_test",
+      "coachRule": "Compare the actual Spirit reserved in PoB2; do not assume exact in-game rounding or apply the penalty to an unrelated skill."
     },
     "Q03": {
-      "status": "needs_in_game_test"
+      "status": "needs_in_game_test",
+      "itemNames": [],
+      "keywords": [],
+      "question": "Which build interaction does Q03 identify?",
+      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "liveStatus": "needs_in_game_test",
+      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
     },
     "Q04": {
-      "status": "needs_in_game_test"
+      "status": "needs_in_game_test",
+      "itemNames": [],
+      "keywords": [],
+      "question": "Which build interaction does Q04 identify?",
+      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "liveStatus": "needs_in_game_test",
+      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
     },
     "Q05": {
-      "status": "needs_in_game_test"
+      "status": "needs_in_game_test",
+      "itemNames": [],
+      "keywords": [],
+      "question": "Which build interaction does Q05 identify?",
+      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "liveStatus": "needs_in_game_test",
+      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
     },
     "Q06": {
-      "status": "needs_in_game_test"
+      "status": "needs_in_game_test",
+      "itemNames": [],
+      "keywords": [],
+      "question": "Which build interaction does Q06 identify?",
+      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "liveStatus": "needs_in_game_test",
+      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
     },
     "Q07": {
-      "status": "needs_in_game_test"
+      "status": "needs_in_game_test",
+      "itemNames": [
+        "Lavianga's Spirits"
+      ],
+      "keywords": [
+        "Crystal Elixir",
+        "Stimulants",
+        "Fortified Flask",
+        "Strong Brew"
+      ],
+      "question": "Which Flask wording can Lavianga's Spirits satisfy?",
+      "pob2Behavior": "When Active is ticked, PoB2 counts Lavianga's Spirits for “a Flask” and “a Mana Flask”, not “a Life Flask”. When unticked, it does not count it as active.",
+      "liveStatus": "needs_in_game_test",
+      "coachRule": "Keep the calculator result separate from live play. There is no verified live ruling in this record; “cannot be Used” is not proof that the passive fails."
     }
   },
   "changes": [

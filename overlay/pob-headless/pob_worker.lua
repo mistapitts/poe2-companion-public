@@ -4725,7 +4725,8 @@ local function queryPobData(req)
   if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
   local qType = tostring(req.queryType or "stats"):lower()
   local qStr = trimmed(req.query):lower()
-  local limit = math.max(1, math.min(25, tonumber(req.limit) or 15))
+  local maxLimit = (qType == "nodes" and req.allocatedOnly == true) and 1024 or (qType == "skills" and 30 or 25)
+  local limit = math.max(1, math.min(maxLimit, tonumber(req.limit) or 15))
 
   local exact = type(req.exactSkill) == "string" and trimmed(req.exactSkill)
   local selection = parseSkillGroupSelection(req.selectedSkillGroups)
@@ -4733,7 +4734,9 @@ local function queryPobData(req)
     if exact and exact ~= "" then
       local _, skill = exactQuerySkill(exact, selection)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
-      return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
+      skill.gems = _G.__coachSynergyState.module.groupGemRows(build.skillsTab.socketGroupList[skill.socketGroupIndex])
+      return { ok = true, queryType = "skills", query = req.query or "", skills = { skill },
+        totalResults = 1, truncated = false, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
     local qTarget, qTag, qGroupIdx = requestedSkillName(req.query or "")
     if qGroupIdx then
@@ -5018,9 +5021,13 @@ local function queryPobData(req)
       if a.dps ~= b.dps then return a.dps > b.dps end
       return a.averageDamage > b.averageDamage
     end)
-    for _, row in ipairs(rows) do row.matchRank = nil end
+    local total = #rows
     while #rows > limit do table.remove(rows) end
-    return { ok = true, queryType = "skills", query = req.query or "", skills = rows }
+    for _, row in ipairs(rows) do
+      row.matchRank = nil
+      row.gems = _G.__coachSynergyState.module.groupGemRows(sgList[row.socketGroupIndex])
+    end
+    return { ok = true, queryType = "skills", query = req.query or "", skills = rows, totalResults = total, truncated = #rows < total }
   elseif qType == "gems" then
     local results = {}
     for _, gd in pairs(build.data.gems) do
@@ -5034,16 +5041,10 @@ local function queryPobData(req)
         local description = tostring(gd.grantedEffect.description or "")
         local rank = matchRank(qStr, gd.name, table.concat(tagList, " ") .. " " .. description)
         if rank then
-          table.insert(results, {
-            rank = rank,
-            name = gd.name,
-            isSupport = isSupp,
-            tier = num(gd.Tier, 0),
-            lineage = isSupp and isLineageSupport(gd) or false,
-            reqLevel = gemLevelRequirement({ gemData = gd, level = 1 }),
-            tags = tagList,
-            description = description:sub(1, 180),
-          })
+          local row = _G.__coachSynergyState.module.gemMetadata(gd, 1)
+          row.rank, row.name, row.isSupport = rank, gd.name, isSupp
+          row.tier, row.lineage = num(gd.Tier, 0), isSupp and isLineageSupport(gd) or false
+          table.insert(results, row)
         end
       end
     end
@@ -5058,7 +5059,7 @@ local function queryPobData(req)
     local typeOrder = { Keystone = 1, Notable = 2 }
     for id, node in pairs(spec.nodes) do
       local isAlloc = active[id] == true
-      if node.dn and (qStr ~= "" or node.type == "Notable" or node.type == "Keystone" or node.ascendancyName)
+      if node.dn and (req.allocatedOnly == true or qStr ~= "" or node.type == "Notable" or node.type == "Keystone" or node.ascendancyName)
         and (req.allocatedOnly ~= true or isAlloc) and (req.unallocatedOnly ~= true or not isAlloc) then
         local stats = {}
         for i, line in ipairs(node.sd or {}) do stats[i] = tostring(line) end
@@ -5070,7 +5071,7 @@ local function queryPobData(req)
             -- A notable that has the text is worth more than a small passive with a part of it in its name.
             rank = rank == 3 and 3 or 0,
             order = string.format("%d%04d", typeOrder[nodeType] or 3, pathDist),
-            name = name,
+            id = tostring(node.id or id), name = name,
             type = nodeType,
             allocated = isAlloc,
             pathDist = pathDist < 1000 and pathDist or nil,
@@ -5079,7 +5080,10 @@ local function queryPobData(req)
         end
       end
     end
-    return { ok = true, queryType = "nodes", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
+    local total = #results
+    local selected = takeBestMatches(results, limit)
+    return { ok = true, queryType = "nodes", query = req.query or "", matchCount = total,
+      totalResults = total, truncated = #selected < total, results = selected }
   elseif qType == "uniques" then
     local results = {}
     for category, list in pairs(build.data.uniques) do
@@ -5191,7 +5195,7 @@ local function queryPobData(req)
     return {
       ok = true,
       queryType = "stats",
-      stats = stats,
+      stats = stats, flasks = _G.__coachSynergyState.module.flaskRows(build),
       defense = stats and stats.defense or extractDefenseDimensions(build.calcsTab.mainOutput),
       coachFixes = copyCoachFixes(),
       measuredSkill = measuredSkill,

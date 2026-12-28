@@ -163,6 +163,190 @@ local function removal(node)
   return dropped, points
 end
 
+-- These are projections of installed PoB2 data, not guessed requirements.
+function M.gemMetadata(gd, level)
+  local out = {}
+  if type(gd) ~= "table" then return out end
+  local effect = gd.grantedEffect or {}
+  local tags = {}
+  for key, value in pairs(type(gd.tags) == "table" and gd.tags or {}) do
+    local tag = type(key) == "string" and value and key or type(value) == "string" and value
+    if tag then tags[#tags + 1] = tag:sub(1, 24) end
+  end
+  table.sort(tags)
+  local curse = false
+  for _, tag in ipairs(tags) do if tag:lower() == "curse" then curse = true end end
+  for n = #tags, 25, -1 do tags[n] = nil end
+  if #tags > 0 then out.tags = tags end
+  local description = effect.description or gd.description
+  if type(description) == "string" and description ~= "" then out.description = description:sub(1, 180) end
+  level = math.max(1, math.min(40, math.floor(tonumber(level) or 1)))
+  local function reqAt(n)
+    local row = type(effect.levels) == "table" and effect.levels[n] or nil
+    local extra = type(gd.levels) == "table" and gd.levels[n] or nil
+    local req = {level=n}
+    local fields = {
+      reqLevel={"reqLevel","levelRequirement"}, reqStr={"reqStr","strengthRequirement","strRequirement"},
+      reqDex={"reqDex","dexterityRequirement","dexRequirement"}, reqInt={"reqInt","intelligenceRequirement","intRequirement"},
+    }
+    local known = false
+    for field, aliases in pairs(fields) do
+      for _, key in ipairs(aliases) do
+        local raw = (row and row[key]) or (extra and extra[key])
+        if field == "reqLevel" and raw == nil and n == 1 then raw = gd.reqLevel end
+        if type(raw) == "number" and raw == math.floor(raw) and raw >= (field == "reqLevel" and 1 or 0) and raw <= 10000 then
+          req[field], known = raw, true
+          break
+        end
+      end
+    end
+    return known and req or nil
+  end
+  local current = reqAt(level)
+  if current then
+    for _, key in ipairs({"reqLevel","reqStr","reqDex","reqInt"}) do out[key]=current[key] end
+  end
+  local levels = {}
+  local function remember(n)
+    local req = reqAt(n)
+    if req then levels[#levels + 1] = req end
+  end
+  remember(level)
+  if level < 40 then remember(level + 1) end
+  if curse and level ~= 18 and level + 1 ~= 18 then remember(18) end
+  if #levels > 0 then out.requirementsByLevel = levels end
+  return out
+end
+
+function M.groupGemRows(group)
+  local rows = {}
+  for _, gem in ipairs(group and group.gemList or {}) do
+    local gd = gem.gemData
+    local name = gd and gd.name or gem.nameSpec
+    if type(name) == "string" and name ~= "" then
+      local row = M.gemMetadata(gd, gem.level)
+      row.name, row.level, row.quality = name, tonumber(gem.level) or 1, tonumber(gem.quality) or 0
+      row.enabled, row.isSupport = gem.enabled ~= false, gd and gd.grantedEffect and gd.grantedEffect.support == true or false
+      row.enableGlobal1, row.enableGlobal2 = gem.enableGlobal1, gem.enableGlobal2
+      rows[#rows + 1] = row
+    end
+  end
+  return rows
+end
+
+function M.flaskRows(build)
+  local tab = build.itemsTab or {}
+  local set = tab.activeItemSet or {}
+  local out = {}
+  for _, slot in ipairs(tab.orderedSlots or {}) do
+    local slotName = slot.slotName
+    if type(slotName) == "string" and slotName:match("^Flask %d+$") then
+      local item = tab.items and tab.items[slot.selItemId]
+      if item then
+        local name = tostring(item.title or item.name or item.baseName or "")
+        local base = tostring(item.baseName or (item.base and item.base.name) or "")
+        local class = tostring(item.base and item.base.subType or ""):lower()
+        local label = (base .. " " .. class):lower()
+        local kind = label:find("life",1,true) and "life" or label:find("mana",1,true) and "mana" or
+          label:find("utility",1,true) and "utility" or "unknown"
+        local active = set[slotName] and set[slotName].active
+        if type(active) ~= "boolean" then active = slot.active end
+        if type(active) ~= "boolean" then active = "unknown" end
+        out[#out + 1] = { slot=slotName, name=name, baseType=base, type=kind, active=active }
+      end
+    end
+  end
+  return out
+end
+
+-- Conservative source hints: an enabled, in-set attack or an explicit
+-- applier line can make a scenario attainable, not prove live uptime.
+local function equippedAppliers(build, expired)
+  local out = {}
+  local itemTab = build.itemsTab or {}
+  local activeSet = tonumber(itemTab.activeItemSet and itemTab.activeItemSet.weaponSet) or 1
+  local function add(key, kind, name)
+    if not out[key] and type(name) == "string" and name ~= "" then
+      out[key] = { kind=kind, name=name:sub(1,100) }
+    end
+  end
+  local effects = {
+    conditionEnemyShocked={"shock","shocks"}, conditionEnemyChilled={"chill","chills"},
+    conditionEnemyIgnited={"ignite","ignites"}, conditionEnemyBleeding={"bleeding","bleeding"},
+    conditionEnemyPoisoned={"poison","poisons"},
+  }
+  local function lineSources(line, kind, name)
+    local text = tostring(line or ""):lower()
+    if text:find("chance",1,true) or text:find("cannot",1,true) or text:find(" if ",1,true)
+      or text:find(" when ",1,true) or text:find(" would ",1,true) or text:find("prevent",1,true) then return end
+    for id, words in pairs(effects) do
+      if text:match("^hits? always " .. words[1] .. "%f[%A]") or text:match("^inflicts? " .. words[1] .. " on hit%f[%A]") or
+          text:match("^" .. words[2] .. " enemies on hit%f[%A]") then
+        add(id,kind,name)
+      end
+    end
+  end
+  for _, group in ipairs(build.skillsTab and build.skillsTab.socketGroupList or {}) do
+    if expired() then return out end
+    local hand = tostring(group.slot or "")
+    local slotSet = tonumber(hand:match("Set ([23])$")) or (hand:match(" Swap$") and 2) or (hand:match("^Weapon [12]$") and 1)
+    if group.enabled ~= false and (not slotSet or slotSet == activeSet) and
+      group["set" .. activeSet] ~= false and group["weaponSet" .. activeSet] ~= false then
+      local usable, attack = false, false
+      for _, gem in ipairs(group.gemList or {}) do
+        local gd = gem.gemData
+        local effect = gd and gd.grantedEffect
+        if gem.enabled ~= false and effect and not effect.support and not effect.triggered and not effect.minion then
+          local tags = gd.tags or {}
+          if not tags.meta and not tags.Meta and not tags.trigger and not tags.Trigger and
+              not tags.minion and not tags.Minion and not tags.totem and not tags.Totem then
+            usable = true
+            if (tags.melee or tags.Melee) and (tags.attack or tags.Attack) then
+              attack = true
+              add("conditionMeleeHitRecently","skill",gd.name)
+            end
+            lineSources(effect.description,"skill",gd.name)
+          end
+        end
+      end
+      if usable then
+        for _, gem in ipairs(group.gemList or {}) do
+          local gd = gem.gemData
+          local effect = gd and gd.grantedEffect
+          if gem.enabled ~= false and effect and effect.support then
+            -- Support evidence is just a candidate until PoB2 verifies that it affects the active skill.
+            if attack and tostring(gd.name or ""):match("^Rage") then add("conditionHaveRage","linked support",gd.name) end
+          end
+        end
+      end
+    end
+  end
+  for _, flask in ipairs(M.flaskRows(build)) do
+    if expired() then return out end
+    if flask.active == true then
+      local kind = flask.name:lower() == "lavianga's spirits" and "calculator flask only" or "calculator flask"
+      add("conditionUsingFlask",kind,flask.name)
+      if flask.type == "mana" then add("conditionUsingManaFlask",kind,flask.name) end
+      if flask.type == "life" and kind ~= "calculator flask only" then add("conditionUsingLifeFlask",kind,flask.name) end
+    end
+  end
+  for _, slot in ipairs(itemTab.orderedSlots or {}) do
+    if expired() then return out end
+    local name = tostring(slot.slotName or "")
+    local set = tonumber(name:match("Set ([23])$")) or (name:match(" Swap$") and 2) or (name:match("^Weapon [12]$") and 1)
+    local item = itemTab.items and itemTab.items[slot.selItemId]
+    if item and not name:match("^Flask ") and not name:match("^Charm ") and (not set or set == activeSet) then
+      for _, mods in ipairs({item.explicitModLines or {}, item.implicitModLines or {}}) do
+        for _, mod in ipairs(mods) do
+          if expired() then return out end
+          if not mod.extra then lineSources(mod.line,"gear",item.title or item.name or item.baseName) end
+        end
+      end
+    end
+  end
+  return out
+end
+
 function M.scan(pack, build, opts)
   if not pack or not build.configTab or not build.configTab.input or not build.spec then
     return { ok=false, error="This Path of Building setup does not offer synergy checks." }
@@ -261,6 +445,7 @@ function M.scan(pack, build, opts)
         end
       end
     end
+    local equipped = equippedAppliers(build, function() return expired(0.78) end)
     for _, key in ipairs(registryKeys) do
       if expired(0.78) then break end
       local ctl, desc = controls[key], pack.switches[key]
@@ -271,16 +456,20 @@ function M.scan(pack, build, opts)
           collect(row[3], a, sa); collect(row[4], b, sb); collect(row[5], b, sb)
           consumes, manuals = consumes or row[7], manuals or #row[6] > 0
         end
+        local source = equipped[key]
+        local definiteSource = source and (source.kind == "skill" or source.kind == "gear")
         local score, provenApplier = 0, false
         for _, row in ipairs(b) do score = score + (row.active and 3 or 1) end
         if not manuals and not consumes then
+          provenApplier = not not definiteSource
           for _, row in ipairs(a) do
             if row.active and not row.unread then provenApplier = true; break end
           end
         end
         local status = on(input[key]) and "already_on"
           or (provenApplier and "build_attainable" or (score > 0 and "one_step_bridgeable" or "scenario_only"))
-        available[#available + 1] = { switchId=key, status=status, consumed=consumes, triggerCheck=manuals }
+        available[#available + 1] = { switchId=key, status=status, consumed=consumes, triggerCheck=manuals,
+          sourceName=source and source.name, sourceKind=source and source.kind }
         if score > 0 and #desc[5] > 0 then
           index[#index + 1] = { key=key, desc=desc, a=a, b=b, score=score, status=status, consumed=consumes }
         end

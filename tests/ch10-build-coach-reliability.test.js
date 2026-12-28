@@ -1,0 +1,134 @@
+'use strict';
+require('./helpers/isolated-env');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  activeSourcesForBuild, buildConditionSatisfactionSummary, formatCoachContext, normalizeBuildEvidence,
+} = require('../hub/coach-context');
+const {pack} = require('../hub/coach-packs/poe2-1.0');
+const read = name => fs.readFileSync(path.join(__dirname,'..',name),'utf8');
+
+const activeName='Fixture Ritualist';
+const ringName='Fixture attribute ring';
+const cull={name:'Cull The Weak',level:16,enabled:true, tags:['Melee','Attack','Travel','Strike'],
+  description:'A fictional fixture uses a melee hit after moving toward the target.'};
+const rage={name:'Rage III',enabled:true,isSupport:true};
+const curse={name:'Elemental Weakness',level:9,enabled:true,tags:['Curse','Spell'],reqLevel:27,reqInt:52,
+  requirementsByLevel:[{level:9,reqLevel:27,reqStr:0,reqDex:0,reqInt:52},{level:18,reqLevel:68,reqStr:0,reqDex:0,reqInt:109}]};
+const notableRows=[
+  {name:'Stalk and Leap',stats:['Gain 10% damage if you have dealt a Melee Hit in the past 8 seconds']},
+  {name:'Crystal Elixir',stats:['20% damage if you have used a Flask in the past 8 seconds']},
+  {name:'Strong Brew',stats:['5% damage if you have used a Life Flask in the past 8 seconds']},
+  {name:'Focused Thrust',stats:['10% damage if there are no enemies within 3m']},
+];
+const nodes=(count, long=false) => Array.from({length:count},(_,i)=>({
+  id:12000+i, type:i<notableRows.length?'Notable':'Normal',allocated:true,
+  ...(notableRows[i] || {name:'Fixture small passive',stats:[long?'A long repeated fixture stat line. '.repeat(15):'10% increased Fire Damage']}),
+}));
+const groups=(count=12) => Array.from({length:count},(_,i)=>({index:i+1,enabled:true,
+  activeSkill:i===10?cull:i===8?curse:{name:'Fixture cast '+(i+1),enabled:true,tags:['Spell']},
+  supports:i===10?[rage]:[]}));
+function fixture(active = true) {
+  const allocatedPassives=nodes(129);
+  return {characterName:activeName,level:82,ascendClassName:'Ritualist',
+    rawXml:'<PathOfBuilding2><Build /></PathOfBuilding2>',
+    passiveNodeCount:129,passiveNodes:allocatedPassives, allocatedPassives, skills:groups(),
+    equipmentComplete:true,activeWeaponSet:1,
+    stats:{int:75,spirit:90,spiritReserved:50,spiritUnreserved:40},
+    equipped:{
+      'Weapon 1':{name:'Fixture weapon',baseType:'Spear',mods:['108% increased Physical Damage']},
+      Amulet:{name:'Strugglescream',baseType:'Amulet',explicitMods:['Allocates Fixture One','Allocates Fixture Two','Allocates Fixture Three']},
+      'Ring 1':{name:ringName,mods:['+10 to all Attributes']},
+      'Flask 2':{name:"Lavianga's Spirits",baseType:'Mana Flask',type:'mana',active},
+    },
+  };
+}
+
+test('a level 82 fixture keeps three explicit anoints, named conditions, and useful unused capacity', () => {
+  const build=fixture();
+  const sources=activeSourcesForBuild(build);
+  for (const name of ['Fixture One','Fixture Two','Fixture Three','Stalk and Leap','Cull The Weak','Rage III']) assert.ok(sources.includes(name),name);
+  const rows=buildConditionSatisfactionSummary(build,pack);
+  const melee=rows.find(row=>row.passive==='Stalk and Leap');
+  assert.equal(melee.status,'met_by_build_source');
+  assert.match(melee.detail,/Cull The Weak \+ Rage III.*not measured/i);
+  assert.equal(rows.find(row=>row.passive==='Focused Thrust').status,'disputed_check_needed');
+  const flask=rows.find(row=>row.passive==='Crystal Elixir');
+  assert.equal(flask.status,'disputed_check_needed');
+  assert.match(flask.detail,/counts.*PoB2.*live behavior still needs verification/i);
+  assert.equal(rows.find(row=>row.passive==='Strong Brew').status,'no_source_found');
+  const text=formatCoachContext({question:'Why does this build feel worse on bosses?',build});
+  assert.match(text,/Weapon Set II has no equipped weapons/);
+  assert.match(text,/40 unreserved Spirit/);
+  assert.match(text,/Q07[\s\S]*“a Mana Flask”[\s\S]*not “a Life Flask”/);
+  assert.doesNotMatch(text,/probably (?:does not|doesn’t) count/i);
+});
+
+test('active, unticked, unknown, absent and Life-only flask cases never collapse into one value', () => {
+  for (const active of [true,false,'unknown']) {
+    const build=fixture(active);
+    const facts=pack.wordingRules.flaskEvidence(build.equipped['Flask 2'],'mana_flask');
+    assert.equal(facts.appliesInCalculator,active===true);
+    assert.equal(facts.untickedActive,active===false);
+    assert.equal(facts.activeUnknown,active==='unknown');
+    assert.equal(pack.wordingRules.flaskEvidence(build.equipped['Flask 2'],'life_flask').relevant,false);
+    assert.equal(buildConditionSatisfactionSummary(build,pack).find(row=>row.passive==='Crystal Elixir').status,'disputed_check_needed');
+  }
+  const noFlask=fixture();
+  delete noFlask.equipped['Flask 2'];
+  assert.equal(buildConditionSatisfactionSummary(noFlask,pack).find(row=>row.passive==='Crystal Elixir').status,'no_source_found');
+  noFlask.equipped['Flask 1']={name:'Fixture Life Flask',type:'life',active:true,used:true};
+  assert.equal(buildConditionSatisfactionSummary(noFlask,pack).find(row=>row.passive==='Strong Brew').status,'met_by_build_source');
+});
+
+test('compacted tree rows keep repeated IDs, recover names, and never give a name to an unmatched ID', () => {
+  const all=nodes(141);
+  const rows=all.slice(0,4).map(row=>[[row.id],row.name,row.type,row.stats]);
+  rows.push([all.slice(4,140).map(row=>row.id),all[4].name,all[4].type,all[4].stats]);
+  const build=normalizeBuildEvidence({characterName:'Second fixture',
+    passives:{nodeRows:rows,nodeRowsAllocated:true,unmatchedNodeIds:[all[140].id]},
+    skills:{skills:[...groups()].reverse(),headlessSkills:[{socketGroupIndex:11,activeSkill:cull.name,gems:[cull,rage]}]},
+  });
+  assert.equal(build.passiveNodes.length,141);
+  assert.equal(build.allocatedPassives.length,140);
+  assert.equal(build.skills.length,12);
+  assert.equal(build.allocatedPassives.find(row=>row.id===all[140].id),undefined);
+  assert.equal(build.skills.find(row=>row.socketGroupIndex===11).activeSkill.tags.includes('Melee'),true);
+  const engineRow=normalizeBuildEvidence({skills:[{socketGroupIndex:9,activeSkill:curse.name,gems:[curse]}]});
+  assert.equal(engineRow.skills[0].activeSkill.requirementsByLevel[1].reqInt,109); // fictional, not a real gem requirement
+});
+
+test('wrong weapon set, triggered gems and a long question do not manufacture live trigger proof', () => {
+  const build=fixture();
+  build.skills[10]={...build.skills[10],weaponSets:[2],triggeredSkills:[cull.name]};
+  const check=()=>buildConditionSatisfactionSummary(build,pack).find(row=>row.passive==='Stalk and Leap');
+  assert.equal(check().status,'no_source_found');
+  build.skills[10].weaponSets=[1];
+  assert.equal(check().status,'no_source_found');
+  const family=Object.values(pack.sources.families).find(row=>typeof row.label==='string'&&/frenzy/i.test(row.label));
+  assert.ok(family);
+  const question='I am reviewing my character before bossing. '.repeat(11)+'What sources can help with '+family.label+'?';
+  assert.ok(question.length>400);
+  const result=formatCoachContext({question,build});
+  assert.match(result,/Possible source to check:/);
+  assert.match(result,/not.*(?:measured|verification)|live behavior/i);
+});
+
+test('the spell-level rule requires post-change attributes; native code keeps bounded read-only projections', () => {
+  const {COACH_1_0_1_RULES}=require('../hub/coach-context');
+  assert.match(COACH_1_0_1_RULES,/only recommend leveling a Curse to 18\+ if.*Intelligence requirement after all suggested gear changes/i);
+  const lua=read('overlay/pob-headless/coach_synergy.lua');
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  assert.match(worker,/allocatedOnly == true\) and 1024/);
+  assert.match(worker,/\.module\.groupGemRows\(/);
+  assert.match(worker,/\.module\.gemMetadata\(/);
+  assert.match(worker,/\.module\.flaskRows\(build\)/);
+  assert.match(lua,/level ~= 18.*remember\(18\)/);
+  assert.match(lua,/reqStr=[\s\S]*?reqDex=[\s\S]*?reqInt=/);
+  assert.match(lua,/local equipped = equippedAppliers\(build, function\(\) return expired\(0\.78\) end\)/);
+  assert.match(lua,/opts\.slimMode and 3000 or 6000/);
+  assert.match(lua,/pcall\(restore\)/);
+  assert.match(lua,/result\.stateRestored, result\.truncated, result\.budgetMsUsed = true, truncated, used/);
+});
