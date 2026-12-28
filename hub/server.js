@@ -2639,7 +2639,7 @@ function createLocalHubServer({
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const pobLabForAsk = req.body?.pobLab || null;
-      const labAttributes = coachLabAttributes(build,pobLabForAsk);
+      const labAttributes = coachLabVerificationStats(build,pobLabForAsk);
       const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
@@ -3471,6 +3471,25 @@ function createLocalHubServer({
     return ordered.length ? '[Saved Build Comparison]\nThe matched save could not be read safely. Do not guess what changed.' : '';
   }
 
+  const safeCoachLevel = level=>Number.isSafeInteger(level) && level>=1 && level<=100;
+  function coachLabVerificationStats(build,lab) {
+    const attributes=coachLabAttributes(build,lab);
+    const owner=value=>typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';
+    if (!owner(build?.characterName) || !lab || lab.ok===false || lab.baseline?.ok===false ||
+        lab.stale===true || lab.outdated===true) return attributes;
+    for(const row of [lab.baseline,lab]) {
+      const measured=row?.calculatedFor;
+      if (!safeCoachLevel(measured?.level) || owner(measured.characterName || row?.characterName)!==owner(build.characterName)) continue;
+      const taggedOwners=[lab.characterName,lab.baseline?.characterName,row?.characterName,measured.characterName];
+      if(taggedOwners.some(value=>value!=null && owner(value)!==owner(build.characterName))) continue;
+      const timestamps=[lab.importedAt,lab.baseline?.importedAt,measured.importedAt];
+      if (timestamps.some(value=>value!=null && value!==build.importedAt) ||
+          build.importedAt && !timestamps.includes(build.importedAt)) continue;
+      return {...attributes,characterLevel:measured.level};
+    }
+    return attributes;
+  }
+
   /** The results of this turn's requests, one per request in the same order, or [] when they do not line up. */
   function executedCoachRows(results, requests, skipped, build) {
     if (!Array.isArray(results) || !Array.isArray(requests) || !requests.length || !build?.characterName) return [];
@@ -3525,16 +3544,23 @@ function createLocalHubServer({
         });
         return result.every(Boolean)?result:null;
       };
-      const readStats = (value, netMana) => {
+      const readStats = (value, phase) => {
         const source=isRecord(value?.stats?.stats)?value.stats.stats:isRecord(value?.stats)?value.stats:value;
         const result=Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
-          'life','energyShield','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
+          'life','energyShield','es','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
           'averageDamage','totalDps','totalDotDps','totalEhp','ehp','armour','evasion','blockChance','deflectChance','deflection','ward','mana','manaRegen',
           'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
-          'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
+          'esRecharge','esRechargeDelay','esLeech','lifeLeech','wardRegen','manaLeech','deflectEffect','armourToEle',
+          'evadeChance','projectileEvadeChance','fireResMax','coldResMax','lightningResMax','chaosResMax',
+          'speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
         for (const field of ['chaosImmune','chaosInoculation']) if (typeof source[field]==='boolean') result[field]=source[field];
-        if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(netMana)) result.netManaRegen=netMana;
+        // The worker may return the measured sustain numbers in its delta object.
+        // costBefore/After there is per use, not mana cost per second.
+        const sustain=row.manaSustainDelta || row.manaDelta;
+        const regen=sustain?.['regen'+phase], net=sustain?.['net'+phase];
+        if (result.manaRegen===undefined && Number.isFinite(regen)) result.manaRegen=regen;
+        if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(net)) result.netManaRegen=net;
         return result;
       };
       const snapshotSet=value=>{
@@ -3575,8 +3601,8 @@ function createLocalHubServer({
       const flaggedLoss = key=>Array.isArray(row[key]) && row[key].slice(0,24).some(value=>typeof value==='string' && value.trim());
       return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
         changes,anointments,skills,
-        before:{...readStats(row.before,row.manaSustainDelta?.netBefore),...(beforeSet===undefined?{}:{weaponSet:beforeSet})},
-        after:{...readStats(row.after,row.manaSustainDelta?.netAfter),...(afterSet===undefined?{}:{weaponSet:afterSet})},
+        before:{...readStats(row.before,'Before'),...(beforeSet===undefined?{}:{weaponSet:beforeSet})},
+        after:{...readStats(row.after,'After'),...(afterSet===undefined?{}:{weaponSet:afterSet})},
         source:'pob2',measurementType:row.measurementType,
         ...(beforeSet!==undefined ? {measuredWeaponSet:beforeSet} : {}),
         ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
@@ -3614,8 +3640,15 @@ function createLocalHubServer({
             requested===undefined && reported!==undefined && reported!==effectiveSet &&
               !(row.characterName && row.stats?.weaponSet===reported)) return [];
         const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
-          .filter(([,value])=>typeof value==='number' && Number.isFinite(value)).slice(0,200);
+          .filter(([key,value])=>key!=='characterLevel' && typeof value==='number' && Number.isFinite(value)).slice(0,200);
+        const level=row.calculatedFor?.level ?? row.characterLevel ?? row.stats?.characterLevel;
+        const levelOwner=row.calculatedFor?.characterName;
+        const levelImport=row.calculatedFor?.importedAt;
+        const currentLevel=Boolean(row.characterName) && safeCoachLevel(level) &&
+          (levelOwner===undefined || String(levelOwner).trim().toLowerCase()===String(build.characterName).trim().toLowerCase()) &&
+          (levelImport===undefined || levelImport===build.importedAt);
         return measured.length ? [{tool:'get_character_stats',ok:true,data:{characterName:build.characterName,stats:Object.fromEntries(measured),
+          ...(currentLevel?{calculatedFor:{level}}:{}),
           ...(row.stats.primaryMetricLabel==='Avg Hit'?{primaryMetricLabel:'Avg Hit'}:{}),
           ...(row.stats.chaosImmune===true?{chaosImmune:true}:{}),
           ...(row.stats.chaosInoculation===true?{chaosInoculation:true}:{}),
@@ -3919,7 +3952,7 @@ function createLocalHubServer({
       let earlierNotes = [];
       let savedComparison='';
       let verifiedRequests = [], verifiedSkips = [];
-      let labAttributes = coachLabAttributes(build,pobLab);
+      let labAttributes = coachLabVerificationStats(build,pobLab);
       const buildDigest = coachBuildDigest(build);
       if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();

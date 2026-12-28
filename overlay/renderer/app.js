@@ -4098,7 +4098,8 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
             `;
           }).join('')
         : '';
-      blocks.push(`<div class="coach-msg assistant" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
+      const coachActions=m.coachReply===true ? window.POE2_BUILD_COACH_BRIDGE?.renderReplyActions?.(m,idx) || '' : '';
+      blocks.push(`<div class="coach-msg assistant" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}${coachActions}</div>`);
     }
   }
   if (unsavedAskChat) {
@@ -4106,6 +4107,8 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
   }
   el.innerHTML = blocks.join('');
   addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
+  window.POE2_BUILD_COACH_BRIDGE?.bindReplyActions?.(el,store.active,
+    (question,message)=>submitAsk({overrideQuestion:question,forceCoachMode:true,answeringFor:message,coachCouncilOverride:true}));
   if (scrollAnchor) {
     const elTop = el.getBoundingClientRect().top;
     const target = [...(el.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
@@ -4568,7 +4571,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   }
 }
 
-async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answeringFor = null } = {}) {
+async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answeringFor = null, coachCouncilOverride = false } = {}) {
   if (state.askInFlight) return;
   // Acquire submission lock BEFORE awaiting voice dictation finalization so double-Enter / double-click can NEVER duplicate requests!
   state.askInFlight = true;
@@ -4614,6 +4617,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     const askMath = state.clientConfig?.askAiUsePob === true && state.clientConfig?.slimMode !== true;
     const shouldUseCoach = hasBuild && !attachments.audioBase64
       && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question, askMath));
+    if (coachCouncilOverride===true && (!usingOverride || !shouldUseCoach || !answeringFor)) return;
     const taken = usingOverride ? null : takeAskComposer();
     const optimisticAskId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
@@ -4666,6 +4670,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
           message: question,
           answeringFor,
+          useCouncilOverride:coachCouncilOverride===true,
           extraChips,
           screenshots: shots,
           onStatus: (txt) => {
@@ -4701,6 +4706,14 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           clarifyingQuestions: res.clarifyingQuestions || [],
           verifiedSims: res.verifiedSims || [],
           ...(verificationWarnings.length ? {verificationWarnings} : {}),
+          ...(verification?.coachBugBundle ? {coachBugBundle:verification.coachBugBundle} : {}),
+          coachReply:!filedId,
+          pendingLocalAgent:Boolean(filedId),
+          modelLabel:res.modelLabel || 'Build Coach',
+          actualExecutionMode:res.actualExecutionMode,
+          nuanceDetected:res.nuanceDetected===true,
+          councilRan:res.councilRan===true,
+          coachQuestion:res.coachQuestion,
           recommendedMainSkills: res.recommendedMainSkills || null,
           forChar: res.forChar || '',
           forImportedAt: res.forImportedAt || '',
@@ -5753,7 +5766,8 @@ const coachAgentAnswers = new Map();
 function showCoachAnswerInAsk(rec, { questionId, versionKey }) {
   const check=window.POE2_BUILD_COACH_BRIDGE?.verificationEvidence?.(rec);
   const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey,
-    verificationWarnings:check?.verificationWarnings || [] };
+    verificationWarnings:check?.verificationWarnings || [], coachReply:true, pendingLocalAgent:false,
+    ...(check?.coachBugBundle ? {coachBugBundle:check.coachBugBundle} : {}) };
   coachAgentAnswers.set(questionId, answer);
   updateAskChatMessage((m) => m.role === 'assistant' && m.sourceQuestionId === questionId, answer);
 }

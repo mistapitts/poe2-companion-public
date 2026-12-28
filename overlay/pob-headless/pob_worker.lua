@@ -5368,6 +5368,9 @@ local function queryPobData(req)
     return {
       ok = true,
       queryType = "stats",
+      -- Use the same validated level input as the simulation. Missing live
+      -- input is not an observation of the player's current level.
+      calculatedFor = { level = tonumber(req.liveCharLevel or req.liveCharacterLevel or req.characterLevelOverride) },
       stats = stats, flasks = _G.__coachSynergyState.module.flaskRows(build),
       defense = stats and stats.defense or extractDefenseDimensions(build.calcsTab.mainOutput),
       coachFixes = copyCoachFixes(),

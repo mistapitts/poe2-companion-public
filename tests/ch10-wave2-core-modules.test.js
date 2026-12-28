@@ -294,7 +294,7 @@ test('RC2-04 gear and gem advice in one sentence is checked as one plan',()=>{
     assert.deepEqual([shortfall.available,shortfall.required],[65,70]);
   }
   assert.deepEqual(codes(verifyCoachRecommendations({build,answer:'Replace Ring 1 with a better one and raise Elemental Weakness to level 18'})),
-    ['unstructured_advice','gem_plan_unverified']);
+    ['unstructured_advice','gem_attribute_shortfall','gem_plan_unverified']);
   assert.equal(verifyCoachRecommendations({build,answer:"Don't drop Ring 1 and raise Elemental Weakness to level 18"}).ok,true);
   assert.equal(verifyCoachRecommendations({build,answer:"Don't drop Ring 1, but raise Elemental Weakness to level 18"}).checkedCount,1);
 });

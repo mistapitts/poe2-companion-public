@@ -1031,7 +1031,7 @@ test('RC7-01 both routes decline search for meta-questions and obey contractions
       for(const enabled of [true,false]) await check(refusal+' What changed in the latest patch?',enabled,undefined);
     }
     await check('Can you search the web for the official patch notes?',false,[{google_search:{}}]);
-    await check('Do you search the web by default? Please check online for the official patch notes for me now.',false,[{google_search:{}}]);
+    await check('Do you search the web by default? Please check online for the official patch notes for me now.',false,undefined);
   }
 });
 
@@ -1880,4 +1880,261 @@ test('R8 parity 06 mixed-set worker stats never replace the targeted set even wh
     assert.match(prompt,/Weapon Set 2: Str 112 \/ Dex 165 \/ Int 150/);
     assert.match(prompt,/Weapon Set 1: Str 112 \/ Dex 165 \/ Int 70/);
   }
+});
+
+
+test('RC12-01 consent is shared by Ask and Chat and capability questions or pending permission cannot start a search',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+    for(const question of [
+      'Can you search the web or do I need to enable it?','Can you search the web?',
+      'Should I enable web search?','Do you search the web normally?','Search the web for Spark. Hold on.',
+      'Search the web for Spark only after I give you the go-ahead.','Search the web for Spark. Stand by!',
+      'Check online for the new patch. Pause until I authorize it.','Search the web for Spark tomorrow.',
+      'Search the web for Spark. Ask me first.','Search the web for Spark. Wait!','Search the web for Spark. Forget it.',
+      'Search the web for Spark. Wait for my approval.','Search online for Spark. Should I turn it on?',
+    ]) for(const webSearch of [false,true]) {
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,endpoint+': '+question);
+    }
+    for(const [question,webSearch] of [['Please search the web for Spark now.',false],
+      ['Can you check online for the official Spark patch notes?',false],['Compare my builds.',true]]) {
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],question);
+    }
+  }
+});
+
+test('RC12-02 gem levels and quality are independent in both Coach routes',async t=>{
+  const gem={...build.skills[0].activeSkill,requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:90}]};
+  const own={...build,level:75,skills:[{...build.skills[0],activeSkill:gem}]};
+  for(const answer of ['Buy Elemental Weakness (level 18, 20% quality).','Socket Elemental Weakness (Lv18, 20% quality).',
+    'Buy a 20% quality level 18 Elemental Weakness.','Buy a level 18, 20% quality Elemental Weakness.',
+    'Buy a q20 level 18 Elemental Weakness.','Socket Elemental Weakness (Lv18, 20%q).',
+    '- Elemental Weakness (level 18, q20)']) {
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:own,question:'Can I fit this curse?'});
+      assert.equal(response.status,200);
+      const result=await response.json();
+      assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.targetLevel,w.available,w.required]).sort(),
+        [['gem_attribute_shortfall',18,75,90],['gem_level_shortfall',18,75,78]],answer);
+      assert.notEqual(result.tldr||result.recommendationSummary,answer);
+    }
+  }
+});
+
+test('RC12-03 an unmeasured replacement cannot spend the outgoing helmet’s Intelligence on a co-recommended gem',async t=>{
+  const own={...build,stats:{...build.stats,int:100},equipped:{...build.equipped,Helmet:{name:'Old Crown',explicitMods:['+40 to Intelligence']}}};
+  for(const gear of ['Change your helmet to Goldrim.','Get a new helmet with more Life.','Get a better helmet.']) {
+    const answer=gear+' Raise Elemental Weakness to level 18. This is a straight upgrade.';
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:own,question:'What should I replace first?'});
+      const result=await response.json();
+      assert.ok(result.verificationWarnings.some(w=>w.code==='unstructured_advice'||w.code==='gear_unverified'));
+      assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===60&&w.required===90),answer);
+      assert.doesNotMatch(result.answer+' '+(result.tldr||result.recommendationSummary),/This is a straight upgrade/i);
+    }
+  }
+  const hub=await makeHub(t,{response:{answer:'Keep your current helmet. Raise Elemental Weakness to level 18.'}});
+  const harmless=await hub.ask({build:own,question:'Could I keep my gear?'});
+  assert.deepEqual(harmless.verificationWarnings,[]);
+});
+
+test('RC12-05 verified gains never hide Energy Shield recovery, delayed recharge or other measured losses',async t=>{
+  const positive=positiveRingProof();
+  for(const [key,prior,next,label] of [
+    ['esRegen',80,0,'Energy Shield regeneration'],['esRecharge',62.5,0,'Energy Shield recharge'],
+    ['esRechargeDelay',2,4,'Energy Shield recharge delay'],['esLeech',80,0,'Energy Shield leech'],
+    ['wardRegen',80,0,'Ward regeneration'],['netManaRegen',10,-50,'Net Mana regeneration'],
+    ['manaNetRegen',10,-50,'Net Mana regeneration'],['life',1270,1220,'Life'],['energyShield',500,290,'Energy Shield'],
+    ['mana',620,450,'Mana'],['totalEhp',5400,2800,'Effective Health Pool'],['combinedDps',920,410,'measured damage'],
+    ['moveSpeedPct',27,-3,'Movement Speed'],['lifeRegen',80,0,'Life regeneration'],
+  ]) {
+    const receipt={...positive,before:{...positive.before,[key]:prior},after:{...positive.after,[key]:next}};
+    const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 1. This is a straight upgrade.',simulationResults:[receipt]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='net_swap_worse'&&w.message.includes(label)),key);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+});
+
+test('RC12-07 a Coach reply in Ask AI uses the same deliberate, attachment-free Council and correction controls',async t=>{
+  let calls=0;
+  const page=await openHero(t,{settings,answers:{'POST /api/build/chat':()=>++calls===1 ?
+    {...reply('Keep your current setup.'),actualExecutionMode:'solo_auto_council_off',nuanceDetected:true,
+      actualModelLabel:'Fixture Solo Model',councilRan:false} :
+    {...reply('Council checked your build.'),actualExecutionMode:'council',councilRan:true}}});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  const question='What should I upgrade next for bossing?';
+  await page.type('ask-input',question);
+  await page.click('ask-send-btn');
+  const thread=()=>page.el('ask-chat-thread');
+  assert.match(thread().textContent,/Model Council was off · Answered by Fixture Solo Model alone/);
+  const correct=thread().querySelector('.coach-correct-btn');
+  assert.ok(correct);
+  await trusted(page,correct);
+  assert.match(thread().textContent,/What should Build Coach remember or fix\?/);
+  assert.equal(page.sent('POST /api/build/chat').length,1);
+  await page.type('ask-input','My unsent next question.');
+  const rerun=thread().querySelector('.coach-run-council-btn');
+  rerun.dispatch('click',{isTrusted:false});
+  await page.idle();
+  assert.equal(page.sent('POST /api/build/chat').length,1);
+  await trusted(page,rerun);
+  const requests=page.sent('POST /api/build/chat');
+  assert.equal(requests.length,2);
+  assert.deepEqual([requests[1].question,requests[1].useCouncil,requests[1].attachments,requests[1].screenshots],[question,true,[],[]]);
+  assert.equal(page.el('ask-input').value,'My unsent next question.');
+  assert.match(thread().textContent,/Council checked your build/);
+});
+
+test('RC12-08 real saved snapshots state the before and after quality, sockets, item level and rarity',async t=>{
+  const equipment={name:'Old Crown',baseType:'Iron Crown',quality:0,sockets:0,itemLevel:70,rarity:'Rare'};
+  const active={equipped:{Helmet:{...equipment,quality:20,sockets:2,itemLevel:80,rarity:'Unique'}}};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{
+    build:{parserVersion:1,equipped:{Helmet:equipment}},
+  })]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const report=diffBuildsForCoach(active,saved,savedName);
+  for(const change of ['quality: 0% → 20%','sockets: 0 → 2','item level: 70 → 80','rarity: rare → unique']) {
+    assert.ok(report.gear.changed[0].includes(change),change);
+    assert.ok(report.text.includes(change),change);
+  }
+  assert.doesNotMatch(report.text,/equipped details changed/);
+});
+
+
+test('R9 parity 01 neither asking about search nor quoting it grants consent on either Coach endpoint',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+    for(const question of [
+      'Why would you search the web?', 'How could the assistant search online?',
+      'Would searching the web help?', 'Should you search the web for this?',
+      "My guide says: 'Search the web for Spark'. Is that good advice?",
+      'My guide says: "Search the web for Spark". Is that good advice?',
+      '“Search the web for Spark” is quoted from a guide.',
+      'The guide suggests ‘Search the web for Spark’. What do you think?',
+      'Search the web for Spark. Ask before searching.',
+      'Search the web for Spark. Actually, answer locally instead.',
+      'Check online for Spark. Please respond entirely offline.',
+    ]) for(const webSearch of [false,true]) {
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,endpoint+': '+question);
+    }
+    for(const question of ['Search the web for "Spark".','Can you check online for sources about "Spark"?']) {
+      const response=await hub.post(endpoint,{build,question,webSearch:false});
+      assert.equal(response.status,200);
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+    }
+  }
+});
+
+test('R9 parity 02 a matched whole-item receipt keeps mana regeneration, net sustain and per-second cost',async t=>{
+  const base=positiveRingProof();
+  const {manaRegen:oldRegen,netManaRegen:oldNet,manaNetRegen:oldAlias,...before}=base.before;
+  const {manaRegen:newRegen,netManaRegen:newNet,manaNetRegen:newAlias,...after}=base.after;
+  const check=async(receipt,expected)=>{
+    const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 1. This is a straight upgrade.',
+      simulationResults:[receipt]});
+    assert.ok(result.verificationWarnings.some(row=>row.code==='net_swap_worse'&&expected.every(text=>row.message.includes(text))));
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/);
+  };
+  await check({...base,before:{...before,manaRegen:80,manaNetRegen:10,manaCostPerSec:70},
+    after:{...after,manaRegen:50,netManaRegen:-20,manaCostPerSec:100}},['Mana regeneration','Net Mana regeneration','Mana cost per second']);
+  await check({...base,before,after,manaSustainDelta:{regenBefore:80,regenAfter:50,netBefore:10,netAfter:-20}},
+    ['Mana regeneration','Net Mana regeneration']);
+});
+
+test('R9 parity 03 weapon-set ordinals constrain the same structured gem upgrade to the intended measurement',async t=>{
+  const name='Elemental Weakness';
+  const own={...build,level:82,activeWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...build.skills[0],weaponSets:[1],activeSkill:{name,level:9,
+      requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:137}]}}]};
+  const queries=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Measured set '+weaponSet,weaponSet}));
+  const measured=queries.map(query=>({...query,ok:true,characterName:own.characterName,weaponSetApplied:true,
+    measuredWeaponSet:query.weaponSet,weaponSetCount:2,stats:{str:112,dex:165,int:query.weaponSet===1?150:75,weaponSet:query.weaponSet}}));
+  for(const label of ['first','1st','primary','second','2nd','secondary','alternate','third','3rd']) {
+    const {result}=await askWithSims(t,{own,simRequests:queries,simulationResults:measured,
+      changes:[{kind:'gem_level',gemName:name,targetLevel:18,socketGroupIndex:1}],
+      answer:'Buy a level 18 Elemental Weakness for your '+label+' weapon set.'});
+    if (['first','1st','primary'].includes(label)) assert.deepEqual(result.verificationWarnings,[],label);
+    else if (['third','3rd'].includes(label)) assert.deepEqual(codesOf(result),['gem_plan_unverified'],label);
+    else assert.deepEqual(result.verificationWarnings.map(row=>[row.code,row.available,row.required]),
+      [['gem_attribute_shortfall',75,137]],label);
+  }
+});
+
+test('R9 parity 04 both routes check gem purchase level shorthand without taking quality for level',async t=>{
+  const base={...build.skills[0].activeSkill,requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:90}]};
+  for(const answer of ['Buy an 18/20 Elemental Weakness gem.','Buy Elemental Weakness L18 Q20.','Socket a 18 / 17 Elemental Weakness.','Equip Elemental Weakness L18, Q15.']) {
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:{...build,level:77,skills:[{...build.skills[0],activeSkill:base}]},question:'Will this curse work?'});
+      const result=await response.json();
+      assert.deepEqual(result.verificationWarnings.map(row=>[row.code,row.targetLevel,row.available,row.required]).sort(),
+        [['gem_attribute_shortfall',18,75,90],['gem_level_shortfall',18,77,78]],answer);
+      assert.notEqual(result.tldr||result.recommendationSummary,answer);
+    }
+  }
+});
+
+test('R9 parity 05 named but unmeasured replacements cannot be described as proven upgrades',async t=>{
+  const own={...build,equipped:{...build.equipped,Helmet:{name:'Old Crown',explicitMods:['+40 to Intelligence']}}};
+  for (const answer of ['Switch to Goldrim. This is a straight upgrade.','I recommend Goldrim as your new helmet.',
+    'Change over to Goldrim. This is a straight upgrade.']) {
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:own,question:'What is the next upgrade?'});
+      const result=await response.json();
+      assert.ok(codesOf(result).some(code=>['gear_unverified','unstructured_advice'].includes(code)),answer);
+      assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+      assert.notEqual(result.tldr||result.recommendationSummary,answer);
+    }
+  }
+  const control=await makeHub(t,{response:{answer:'Switch to your second weapon set. Keep the helmet.'}});
+  assert.deepEqual((await control.ask({build:own,question:'How do I use this setup?'})).verificationWarnings,[]);
+});
+
+test('R9 parity 07 matched current level beats stale import but another character or set cannot donate it',async t=>{
+  const own={...build,level:77,activeWeaponSet:1,stats:{...build.stats,int:110},skills:[{...build.skills[0],
+    activeSkill:{...build.skills[0].activeSkill,requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:90}]}}]};
+  const req={kind:'query',queryType:'stats',label:'Measure current character',weaponSet:1};
+  const receipt={...req,ok:true,characterName:own.characterName,measuredWeaponSet:1,weaponSetApplied:true,
+    stats:{str:110,dex:111,int:110,weaponSet:1},calculatedFor:{level:78}};
+  const answer='Raise Elemental Weakness to level 18.';
+  for(const [row,passes] of [[receipt,true],[{...receipt,characterName:'Wrong Character'},false],
+    [{...receipt,measuredWeaponSet:2},false],[{...receipt,calculatedFor:{level:78,characterName:'Wrong Character'}},false]]) {
+    const {result}=await askWithSims(t,{own,answer,simRequests:[req],simulationResults:[row]});
+    if (passes) assert.deepEqual(result.verificationWarnings,[]);
+    else assert.ok(result.verificationWarnings.some(w=>w.code==='gem_level_shortfall'&&w.available===77&&w.required===78));
+  }
+  const hub=await makeHub(t,{response:{answer}});
+  const response=await hub.post('/api/build/ask',{build:{...own,importedAt:17},question:'Can I level it?',
+    pobLab:{characterName:own.characterName,importedAt:17,calculatedFor:{level:78},stats:{int:110}}});
+  assert.deepEqual((await response.json()).verificationWarnings,[]);
+});
+
+test('R9 parity 08 both separator-specific saved names coexist and produce both comparisons in one turn',async t=>{
+  const names=['Storm Witch · Bossing','Storm Witch; Bossing'];
+  const question='Compare my build with '+names.join(' and ');
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  assert.deepEqual(findMentionedSavedBuilds(question,['Storm Witch',...names].reverse()),names);
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),...names.map((name,i)=>savedBuild(name,{
+    build:{parserVersion:1,equipped:{'Ring 1':{name:'Archive Ring '+i}}},
+  }))]});
+  for (const [i,name] of names.entries()) {
+    const snapshot=page.app.pobBridge.readCoachSavedBuild(name);
+    assert.equal(snapshot.characterName,name);
+    assert.equal(snapshot.equipped['Ring 1'].name,'Archive Ring '+i);
+  }
+  const hub=await makeHub(t,{catalog:['Storm Witch',...names].reverse()});
+  await hub.ask({question});
+  assert.deepEqual(hub.lookedUp,names);
+  const prompt=promptOf(hub.calls.at(-1));
+  assert.ok(names.every(name=>prompt.includes('Compared with '+name)));
 });

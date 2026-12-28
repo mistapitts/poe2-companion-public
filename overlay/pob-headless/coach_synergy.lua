@@ -301,10 +301,11 @@ end
 
 -- Conservative source hints: an enabled, in-set attack or an explicit
 -- applier line can make a scenario attainable, not prove live uptime.
-local function equippedAppliers(build, expired)
+local function equippedAppliers(build, activeSet, expired)
   local out = {}
+  -- The saved selection can disagree with the set used for this calculation.
+  if activeSet ~= 1 and activeSet ~= 2 and activeSet ~= 3 then return out end
   local itemTab = build.itemsTab or {}
-  local activeSet = tonumber(itemTab.activeItemSet and itemTab.activeItemSet.weaponSet) or 1
   local function add(key, kind, name)
     if not out[key] and type(name) == "string" and name ~= "" then
       out[key] = { kind=kind, name=name:sub(1,100) }
@@ -486,7 +487,7 @@ function M.scan(pack, build, opts)
         end
       end
     end
-    local equipped = equippedAppliers(build, function() return expired(0.78) end)
+    local equipped = equippedAppliers(build, measuredWeaponSet, function() return expired(0.78) end)
     for _, key in ipairs(registryKeys) do
       if expired(0.78) then break end
       local ctl, desc = controls[key], pack.switches[key]

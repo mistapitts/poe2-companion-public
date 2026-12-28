@@ -127,7 +127,7 @@ test('the spell-level rule requires post-change attributes; native code keeps bo
   assert.match(worker,/\.module\.flaskRows\(build\)/);
   assert.match(lua,/level ~= 18.*remember\(18\)/);
   assert.match(lua,/reqStr=[\s\S]*?reqDex=[\s\S]*?reqInt=/);
-  assert.match(lua,/local equipped = equippedAppliers\(build, function\(\) return expired\(0\.78\) end\)/);
+  assert.match(lua,/local equipped = equippedAppliers\(build, measuredWeaponSet, function\(\) return expired\(0\.78\) end\)/);
   assert.match(lua,/opts\.slimMode and 3000 or 6000/);
   assert.match(lua,/pcall\(restore\)/);
   assert.match(lua,/result\.stateRestored, result\.truncated, result\.budgetMsUsed = true, truncated, used/);
@@ -338,12 +338,13 @@ test('RC9-08 a skill pinned to a weapon slot only counts on that slot’s weapon
 test('R6 parity 07 long gem descriptions and linked Ferocity keep explicit Frenzy spend evidence',()=>{
   const passive={name:'Short Temper',stats:['Gain Rage after you spend a Frenzy Charge Recently.']};
   const filler='Long synthetic wording about ordinary attack damage. '.repeat(8);
-  const check=group=>buildConditionSatisfactionSummary({...fixture(),allocatedPassives:[passive],skills:[group]})[0];
+  const extraMelee={activeSkill:{name:'Mace Strike',tags:['Melee','Attack']}};
+  const check=(group,extra=[])=>buildConditionSatisfactionSummary({...fixture(),allocatedPassives:[passive],skills:[group,...extra]})[0];
   for(const name of ['Lightning Spear','Explosive Spear','Storm Lance']) {
     const description=filler+'Consumes a Frenzy Charge to enhance the attack.';
     assert.ok(description.indexOf('Consumes')>180);
-    assert.equal(check({activeSkill:{name,description,tags:['Attack']}}).status,'met_by_build_source',name);
-    assert.equal(check({activeSkill:{name,description:description.slice(0,180),frenzyChargeSpender:true}}).status,'met_by_build_source',name);
+    assert.equal(check({activeSkill:{name,description,tags:['Attack']}},[extraMelee]).status,'met_by_build_source',name);
+    assert.equal(check({activeSkill:{name,description:description.slice(0,180),frenzyChargeSpender:true}},[extraMelee]).status,'met_by_build_source',name);
   }
   const activeSkill={name:'Mace Strike',tags:['Attack','Melee']};
   const support={name:'Ferocity',enabled:true,description:'Supported Skills will consume a Frenzy Charge.'};
@@ -393,7 +394,8 @@ test('RC10-08 an ordinary two-set import never requests attributes for a third w
 test('R7 parity 06 a Frenzy spender cannot activate Short Temper assigned only to a different set',()=>{
   const passive={id:10201,name:'Short Temper',stats:['Gain attack speed if you spent a Frenzy Charge Recently.']};
   const skill={socketGroupIndex:1,activeSkill:{name:'Lightning Spear',description:'Consumes a Frenzy Charge.'},weaponSets:[1,2]};
-  const base={...fixture(),passiveNodes:[10201],allocatedPassives:[passive],skills:[skill]};
+  const base={...fixture(),passiveNodes:[10201],allocatedPassives:[passive],skills:[skill,
+    {socketGroupIndex:2,weaponSets:[2],activeSkill:{name:'Mace Strike',tags:['Attack','Melee']}}]};
   for (const shape of [{passiveWeaponSets:{10201:[2]}},{passives:{passiveWeaponSets:{10201:[2]}}},
       {weaponSetNodes:{1:[],2:['10201'],3:[]}}]) {
     for (const measuredWeaponSet of [1,2]) {
@@ -457,9 +459,48 @@ test('R8 parity 06 a targeted node result keeps the imported assignment for the 
     weaponSetNodes:{1:[],2:['10201'],3:[]},skills:[]};
   const skill={index:1,socketGroupIndex:1,weaponSets:[1,2],activeSkill:{name:'Lightning Spear',description:'Consumes a Frenzy Charge.'}};
   const requests=[{kind:'query',queryType:'skills',label:'Loadout'},{kind:'query',queryType:'nodes',label:'Short Temper',query:'Short Temper'}];
-  const results=[{...requests[0],ok:true,skills:[skill]},{...requests[1],ok:true,results:[passive]}];
+  const melee={index:2,socketGroupIndex:2,weaponSets:[2],activeSkill:{name:'Mace Strike',tags:['Melee','Attack']}};
+  const results=[{...requests[0],ok:true,skills:[skill,melee]},{...requests[1],ok:true,results:[passive]}];
   const render=set=>formatVerifiedCoachSimContext({question:'What triggers Short Temper?',build:{...owner,measuredWeaponSet:set},
     verifiedRequests:requests,simulationResults:results});
   assert.doesNotMatch(render(1),/Short Temper — met_by_build_source/);
   assert.match(render(2),/Short Temper — met_by_build_source: Lightning Spear/);
+});
+
+
+test('RC12-04 and RC12-06 a restored melee source belongs to the measured set whether its condition is ticked or not',()=>{
+  const lua=read('overlay/pob-headless/coach_synergy.lua');
+  assert.match(lua,/local function equippedAppliers\(build, activeSet, expired\)[\s\S]{0,350}activeSet ~= 1 and activeSet ~= 2 and activeSet ~= 3/);
+  assert.match(lua,/local measuredWeaponSet = tonumber\(build\.calcsTab[\s\S]{0,2000}equippedAppliers\(build, measuredWeaponSet,/);
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const owner={...fixture(),activeWeaponSet:1,measuredWeaponSet:2,
+    allocatedPassives:[{id:9088,name:'Stalk and Leap',stats:['Increased damage if you dealt a melee hit in the past 8 seconds.']}],
+    skills:[{index:1,weaponSets:[1],activeSkill:{name:'Mace Strike'}},{index:2,weaponSets:[2],activeSkill:{name:'Spark'}}]};
+  const request={kind:'synergy',label:'Source scan',socketGroupIndex:2};
+  const state={switchId:'conditionHitMeleeRecently',sourceName:'Mace Strike',sourceKind:'skill'};
+  const scan={...request,ok:true,stateRestored:true,character:owner.characterName,measuredWeaponSet:2};
+  const render=(build,s)=>formatVerifiedCoachSimContext({question:'What enables Stalk and Leap?',build,
+    verifiedRequests:[request],simulationResults:[{...scan,states:[s]}]});
+  for(const status of ['already_on','build_attainable']) {
+    const row={...state,status};
+    assert.match(render(owner,row),/Stalk and Leap — no_source_found/);
+    const matching={...owner,skills:[owner.skills[0],{...owner.skills[1],activeSkill:{name:'Mace Strike'}}]};
+    assert.match(render(matching,row),/Stalk and Leap — met_by_build_source: Mace Strike/);
+    assert.match(render(matching,{...row,sourceName:undefined}),/Stalk and Leap — no_source_found/);
+  }
+});
+
+
+test('R9 parity 06 Short Temper needs a charge spender and an enabled melee hit on the evaluated set',()=>{
+  const passive={id:10201,name:'Short Temper',stats:['Gain Rage when you hit with Melee after spending a Frenzy Charge Recently.']};
+  const spear={socketGroupIndex:1,weaponSets:[1,2],activeSkill:{name:'Lightning Spear',tags:['Attack','Projectile'],
+    description:'Consumes a Frenzy Charge for improved damage.'}};
+  const strike={socketGroupIndex:2,weaponSets:[2],activeSkill:{name:'Mace Strike',tags:['Attack','Melee']}};
+  const verdict=(skills,set)=>buildConditionSatisfactionSummary({...fixture(),allocatedPassives:[passive],skills,measuredWeaponSet:set})[0];
+  assert.equal(verdict([spear],1).status,'no_source_found');
+  assert.match(verdict([spear,strike],1).detail,/no enabled melee hit source/);
+  assert.equal(verdict([spear,{...strike,enabled:false}],2).status,'no_source_found');
+  assert.equal(verdict([strike],2).status,'no_source_found');
+  assert.equal(verdict([spear,strike],2).status,'met_by_build_source');
+  assert.match(verdict([spear,strike],2).detail,/Lightning Spear.*Mace Strike/);
 });

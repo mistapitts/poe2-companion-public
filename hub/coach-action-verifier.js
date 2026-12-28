@@ -12,11 +12,19 @@ const OPTIONAL_DEFENSES = [
   ['Effective Health Pool','totalEhp','ehp'], ['Armour','armour'], ['Evasion','evasion'], ['Block Chance','blockChance'],
   ['Physical Max Hit','physMaxHit'], ['Fire Max Hit','fireMaxHit'], ['Cold Max Hit','coldMaxHit'],
   ['Lightning Max Hit','lightningMaxHit'], ['Chaos Max Hit','chaosMaxHit'],
-  ['Ward','ward'], ['Deflection','deflectChance','deflection'],
-  ['Mana','mana'], ['Life regeneration','lifeRegen'],
+  ['Ward','ward'], ['Deflection','deflectChance','deflection'], ['Energy Shield','es'],
+  ['Mana','mana'], ['Mana regeneration','manaRegen'], ['Mana leech','manaLeech'],
+  ['Life regeneration','lifeRegen'], ['Life leech','lifeLeech'],
+  ['Energy Shield regeneration','esRegen'], ['Energy Shield recharge','esRecharge'], ['Energy Shield leech','esLeech'],
+  ['Ward regeneration','wardRegen'], ['Unreserved Spirit','spiritUnreserved'], ['Spirit','spirit'],
   ['Net Mana regeneration','netManaRegen','manaNetRegen','manaDelta'], ['Movement Speed','moveSpeedPct'],
+  ['Evasion chance','evadeChance'], ['Projectile evasion chance','projectileEvadeChance'], ['Deflection strength','deflectEffect'],
+  ['Elemental armour coverage','armourToEle'], ['Stun threshold','stunThreshold'], ['Ailment threshold','ailmentThreshold'],
+  ['Fire resistance cap','fireResMax'], ['Cold resistance cap','coldResMax'],
+  ['Lightning resistance cap','lightningResMax'], ['Chaos resistance cap','chaosResMax'],
 ];
-const OFFENSE = ['combinedDps','fullDps','dps','averageHit'];
+const LOWER_IS_BETTER=[['a shorter Energy Shield recharge delay','esRechargeDelay'],['a lower Mana cost per second','manaCostPerSec']];
+const OFFENSE = ['combinedDps','fullDps','totalDps','totalDotDps','dps','averageHit','averageDamage','speed','hitChance','critChance','critMulti'];
 const isSpiritShortageWarning = value => typeof value==='string' &&
   /\b(?:(?:not enough|insufficient|too little|lack of)\s+(?:unreserved\s+)?Spirit\b|(?:unreserved\s+)?Spirit\s+(?:shortfall|shortage|deficit)\b|(?:breaks?|cannot meet)\s+(?:the\s+)?Spirit reservation\b|unreserved Spirit:[^;\r\n]{0,60},\s*-\d+(?:\.\d+)?\s+after\b)/i
   .test(value.slice(0,300));
@@ -26,7 +34,7 @@ const isEquipmentRequirementWarning = value => typeof value==='string' &&
 const isEquipmentLimitWarning = value => typeof value==='string' &&
   /\b(?:exceed(?:s|ed|ing)?\b[^.!?]{0,60}\b(?:jewel|item|equipment)\s+limits?|(?:jewels?|items?|equipment)\s+limits?\s+(?:is\s+|was\s+|has\s+been\s+)?(?:exceed(?:s|ed|ing)?|reached)|(?:too\s+many|duplicate\s+limited)\s+(?:jewels?|limited\s+items?)|limited\s+(?:jewels?|items?)\s+cannot\s+be\s+equipped)\b/i
     .test(value.slice(0,300));
-const RECENT_VERB = /\b(?:raise|level(?:\s+up)?|upgrade|bump(?: up)?|increase|push|get|swap|replace|switch|drop|remove|take|grab|pick up|equip|put on|respec|allocate|unallocate|deallocate|refund|unspec|add|spec|path|instead of|max(?: out)?|bring|use|run|socket|slot|buy)\b/i;
+const RECENT_VERB = /\b(?:raise|level(?:\s+up)?|upgrade|bump(?: up)?|increase|push|get|swap|replace|switch|change|drop|remove|take|grab|pick up|equip|put on|respec|allocate|unallocate|deallocate|refund|unspec|add|spec|path|instead of|max(?: out)?|bring|use|run|socket|slot|buy|recommend)\b/i;
 const NEGATED = /^\s*(?:[-*>]\s*)*(?:please\s+)?(?:do not|don['’]t|avoid|never|no need to)\b/i;
 // Covers a full 192 KiB Council answer, also when it is a single long paragraph.
 const MAX_ANSWER_INSPECTION=200_000;
@@ -52,7 +60,7 @@ const patternForName = name=>name.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
 // unlike "Equip A, then equip B".
 const NEXT_STEP = new RegExp('(?:\\s*[,;&]\\s*|\\s+[-\\u2013\\u2014]\\s+|\\s+)(?:(and|or)\\s+|(?:then|but|instead|rather|however|while|plus|before|after|once|when|if|to)[,\\s]+)?' +
   '(?:(?:and|then|also|just|simply|first|next|finally|you|can|could|should|to|please)\\s+){0,4}' +
-  '(?=(?:raise|level(?:\\s+up)?\\s+(?!\\d)|upgrade|bump|increase|push|get|max|bring|drop|remove|take|grab|pick up|replace|swap|switch|respec|allocate|unallocate|deallocate|refund|unspec|spec into|path (?:to|toward)|equip|put on|use|(?:socket|slot|buy)\\s+(?:(?:a|an|the|your)\\s+)?level\\s+\\d' +
+  '(?=(?:raise|level(?:\\s+up)?\\s+(?!\\d)|upgrade|bump|increase|push|get|max|bring|drop|remove|take|grab|pick up|replace|swap|switch|change|respec|allocate|unallocate|deallocate|refund|unspec|spec into|path (?:to|toward)|equip|put on|use|(?:socket|slot|buy)\\s+(?:(?:a|an|the|your)\\s+)?level\\s+\\d' +
   '|(?:use|run|equip)\\b[^,;]{0,140}\\blevel\\s+\\d)\\b)', 'gi');
 const one = (v,max=100) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f<>]/g,' ').trim().slice(0,max) : '';
 const key = v => one(v).normalize('NFKC').toLowerCase().replace(/[\s’']/g,'');
@@ -223,9 +231,18 @@ function instructionsOf(line) {
 const LEVEL_DIRECTION = /\bto\s+(?:level\s+)?\d{1,2}\b(?![.,]?\d|\s*%)/i;
 const GEM_LEVEL_ITEM = /\b(?:socket|slot|buy|use|run|equip|(?:swap|switch|change)(?:\s+over)?\s+to)\s+(?:(?:a|an|the|your|another)\s+)?(?:gem\s+)?level\s+(\d{1,2})\b(?=\s*,\s*\d{1,3}%\s+quality\b|(?![.,]?\d|\s*%))/i;
 const GEM_LEVEL_PAREN = /\(\s*level\s+(\d{1,2})\s*\)/i;
+// Quality is a different measurement. Remove only an explicit gem quality notation,
+// leaving the level and name in their original order, and leaving equipment prose alone.
+const GEM_QUALITY = /(?:,\s*)?(?:\b\d{1,3}(?:\.\d+)?\s*%\s*(?:quality|q)\b|\bq\s*\d{1,3}\b|\bquality\s*(?:[:=]\s*)?\d{1,3}(?:\.\d+)?\s*%)(?:\s*,(?!\s*\w+\s+\(level\b))?/gi;
+const withoutGemQuality=value=>value.replace(GEM_QUALITY,' ').replace(/\s{2,}/g,' ');
 const GEM_EQUIP_VERB = /\b(?:socket|slot|buy|use|run|equip|(?:swap|switch|change)(?:\s+over)?\s+to)\s+/i;
-const GEM_SET = /\b(?:on|in|for|with|using)\s+(?:the\s+)?weapon[\s-]*sets?\s*((?:III|II|I|[123])\b(?:\s*(?:,|\/|and|or)\s*(?:III|II|I|[123])\b){0,2})/gi;
-const GEM_SET_NUMBER={i:1,ii:2,iii:3,'1':1,'2':2,'3':3};
+const GEM_SET = /\b(?:on|in|for|with|using)\s+(?:(?:the|your|my|their)\s+)?(?:weapon[\s-]*sets?\s*((?:III|II|I|[123])\b(?:\s*(?:,|\/|and|or)\s*(?:III|II|I|[123])\b){0,2})|(first|second|third|1st|2nd|3rd|primary|secondary|alternate)\s+weapon[\s-]+set\b)/gi;
+const GEM_SET_NUMBER={i:1,ii:2,iii:3,'1':1,'2':2,'3':3,first:1,second:2,third:3,'1st':1,'2nd':2,'3rd':3,primary:1,secondary:2,alternate:2};
+// Only a gem-taking verb may turn N/Q into a prefix level. Do not confuse
+// fractions elsewhere (including numbered weapon sets) with gem levels.
+const GEM_PREFIX_PAIR=/(\b(?:socket|slot|buy|use|run|equip|(?:swap|switch|change)(?:\s+over)?\s+to)\s+(?:(?:a|an|the|your|another)\s+)?)(\d{1,2})\s*\/\s*(\d{1,3})(?=\s+[\p{L}("'“‘])/giu;
+const GEM_SUFFIX_LEVEL=/\bL(\d{1,2})\b(?=\s*(?:,?\s*Q\d{1,3}\b|\s*\d{1,3}%\s*(?:quality|q)\b|(?:\)|[.!?;,]|$)))/gi;
+const normalizeGemAdvice=value=>withoutGemQuality(value.replace(GEM_PREFIX_PAIR,'$1level $2').replace(GEM_SUFFIX_LEVEL,'level $1'));
 const GEM_LEVEL_COMMAND = /\b(?:raise|upgrade|bring|bump)\b|^\s*(?:(?:please|you should|i recommend)\s+)?level(?:\s+up)?\s+(?!\d|to\b|with\b|your character\b)/i;
 function* answerInstructions(lines) {
   let upgrading=false;
@@ -235,9 +252,10 @@ function* answerInstructions(lines) {
     const isHeading=/^[#\s]*(?:(?:recommended|suggested)\s+)?(?:gem\s+(?:level\s+)?upgrades?|(?:raise|upgrade|level(?:\s+up)?)\s+(?:(?:these|the|your|following)\s+)*(?:gems?|skills?))(?:\s+(?:to|as\s+follows))?\s*:?\s*$/i.test(compact);
     if (isHeading) {upgrading=true;continue;}
     const bullet=/^(?:[-+•]\s+|\d{1,2}[.)]\s+|\*\s+)/.test(line.trim());
+    const gemText=normalizeGemAdvice(compact);
     if (!bullet && !LEVEL_DIRECTION.test(compact) && !GEM_LEVEL_COMMAND.test(compact) && !compact.includes('→')) upgrading=false;
-    if (RECENT_VERB.test(compact) || GEM_LEVEL_ITEM.test(compact) || GEM_EQUIP_VERB.test(compact) && GEM_LEVEL_PAREN.test(compact) || compact.includes('→') || LEVEL_DIRECTION.test(compact) ||
-        upgrading || bullet && GEM_LEVEL_PAREN.test(compact)) {
+    if (RECENT_VERB.test(compact) || GEM_LEVEL_ITEM.test(gemText) || GEM_EQUIP_VERB.test(gemText) && GEM_LEVEL_PAREN.test(gemText) || compact.includes('→') || LEVEL_DIRECTION.test(gemText) ||
+        upgrading || bullet && GEM_LEVEL_PAREN.test(gemText)) {
       for (const safe of instructionsOf(compact)) yield {safe,list:upgrading && bullet,bullet};
     }
     if (!NEGATED.test(compact) && GEM_LEVEL_COMMAND.test(compact) && (LEVEL_DIRECTION.test(compact) || /\blevel\s+\d/i.test(compact))) upgrading=true;
@@ -250,23 +268,25 @@ function suggestedInText(answer, gems, gear, existing, build) {
   const lines=typeof value==='string'?value.slice(0,MAX_ANSWER_INSPECTION).replace(/\b(?:level|lvl?)\.?\s*(?=\d)/gi,'level ')
     .replace(/^\s*(\d{1,2})\.\s+/gm,'- ').replace(/->\s*(?=(?:level\s+)?\d)/gi,' → ')
     .split(/[\r\n]+|[.!?;](?=\s)/):[];
-  const actions=[], needsReview=[], unresolvedSlots=new Set();
+  const actions=[], needsReview=[], unresolvedSlots=new Set(), displacedSlots=new Set();
   let unverifiedPassives=false;
   const gemNames=[...new Set(gems.map(r=>named(r.gem)))];
   const mentions=(text,name)=>new RegExp('(?:^|[^\\p{L}\\p{N}])'+name.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&')+'(?![\\p{L}\\p{N}])','iu').test(text);
   let knownPassives=null;
   for (const {safe,list,bullet} of answerInstructions(lines)) {
     if (NEGATED.test(safe)) continue;
-    const found=gemNames.filter(name=>mentions(safe,name));
+    const gemText=normalizeGemAdvice(safe);
+    const found=gemNames.filter(name=>mentions(gemText,name));
     // "Rage III" also mentions "Rage". Consume each arrow before checking prose levels,
     // so a line placing two different gems at two different levels checks both.
     const targets=found.filter(name=>!found.some(other=>other!==name && mentions(other,name)));
     const arrows=[];
-    const setMentions=[...safe.matchAll(GEM_SET)].flatMap(match=>
-      [...match[1].matchAll(/\b(?:III|II|I|[123])\b/gi)].map(set=>GEM_SET_NUMBER[set[0].toLowerCase()]));
+    const setMentions=[...safe.matchAll(GEM_SET)].flatMap(match=>match[2]
+      ? [GEM_SET_NUMBER[match[2].toLowerCase()]]
+      : [...match[1].matchAll(/\b(?:III|II|I|[123])\b/gi)].map(set=>GEM_SET_NUMBER[set[0].toLowerCase()]));
     const requestedSets=[...new Set(setMentions)].sort();
     const addGem=(name,level)=>({kind:'gem_level',name,level,...(requestedSets.length?{requestedSets}:{})});
-    let ordinary=safe;
+    let ordinary=gemText;
     for(const name of targets) {
       const pattern=new RegExp('(?:^|[^\\p{L}\\p{N}])'+patternForName(name)+GEM_ARROW,'giu');
       ordinary=ordinary.replace(pattern,(match,from,to)=>{
@@ -288,7 +308,7 @@ function suggestedInText(answer, gems, gear, existing, build) {
       const matches=[...ordinary.matchAll(pattern)];
       if (GEM_EQUIP_VERB.test(ordinary)) {
         const suffix=new RegExp('(?:^|[^\\p{L}\\p{N}])'+patternForName(name)+
-          '\\s+at\\s+(?:gem\\s+)?level\\s+(\\d{1,2})\\b(?![.,]?\\d|\\s*%)','giu');
+          '\\s+(?:at\\s+(?:gem\\s+)?)?level\\s+(\\d{1,2})\\b(?![.,]?\\d|\\s*%)','giu');
         matches.push(...ordinary.matchAll(suffix));
       }
       if (parentheticalAdvice) {
@@ -314,17 +334,24 @@ function suggestedInText(answer, gems, gear, existing, build) {
     if (isGem) for (const name of targets) gearText=gearText.replace(new RegExp(
       '(^|[^\\p{L}\\p{N}])'+patternForName(name)+'(?![\\p{L}\\p{N}])','giu'),'$1gem');
     const proposedGear=positiveGear(gearText);
-    const gearUpgrade=/\bupgrade\s+[^,;]{1,130}?\bto\s+/i.test(proposedGear);
-    const itemSide=(/\b(?:replace|swap|switch|upgrade)\b[^,;]{1,130}?\b(?:with|for|to)\b\s+(.+)$/i.exec(proposedGear)?.[1] ||
-      /\b(?:equip|use|buy|put\s+on|swap\s+in)\b\s+(.+)$/i.exec(proposedGear)?.[1] || '')
-      .trim();
+    const gearUpgrade=/\b(?:upgrade|change)\s+[^,;]{1,130}?\bto\s+/i.test(proposedGear);
+    const gearGet=/\bget\s+(?:(?:a|an|the)\s+)?(?:new|better|stronger|replacement)\s+/i.test(proposedGear);
+    const recommendGear=/\brecommend\s+([^,;]{1,140}?)\s+as\s+(?:(?:a|an|the|your|my|our)\s+)*(?:(?:new|better|replacement)\s+)?([^,;]+)$/i.exec(proposedGear);
+    const namedSwitch=/\b(?:switch|swap|change)(?:\s+over)?\s+to\s+(.+)$/i.exec(proposedGear);
+    const itemSide=(recommendGear?.[1] || namedSwitch?.[1] ||
+      /\b(?:replace|swap|switch|upgrade|change)\b[^,;]{1,130}?\b(?:with|for|to)\b\s+(.+)$/i.exec(proposedGear)?.[1] ||
+      /\b(?:equip|use|buy|put\s+on|swap\s+in)\b\s+(.+)$/i.exec(proposedGear)?.[1] ||
+      (gearGet ? /\bget\s+(.+)$/i.exec(proposedGear)?.[1] : '') || '').trim();
+    const itemTitle=/^["'“‘]*\p{Lu}[\p{L}\d'’-]*(?:\s+(?:of|the|for|and|\p{Lu}[\p{L}\d'’-]*)){0,7}["'”’]*[.!?]?$/u;
+    const bareReplacement=!isGem && targets.length===0 && Boolean(namedSwitch) &&
+      itemTitle.test(itemSide.replace(/^(?:the|a|an|your)\s+/i,''));
     const proposesItem=(name,object=itemSide)=>{
       const target=new RegExp('^["\\x27“‘]*'+patternForName(name)+
         '["’”\\x27)]*(?:\\s*$|\\s*[.!?;]|\\s*,(?!\\s*(?:or|and)\\b)|\\s+(?:in|into|on|onto|as|at|because|to|for|from)\\b)','i');
       return target.test(object) || target.test(object.replace(/^(?:the|a|an|your)\s+/i,''));
     };
     const gearLower=proposedGear.toLowerCase();
-    if (gearUpgrade || /\b(?:replace|swap|switch|drop|remove|take off|equip|buy|put on|use)\b|\binstead of\b/i.test(gearText)) {
+    if (gearUpgrade || gearGet || recommendGear || /\b(?:replace|swap|switch|drop|remove|take off|equip|buy|put on|use)\b|\binstead of\b/i.test(gearText)) {
       // Mask item names only when looking for slot words. "Saffell's Shield"
       // is a named item here, but "in Ring 2" still declares an exact slot.
       const itemNames=[...new Set([...existing.filter(row=>row.kind==='gear_swap').map(row=>row.itemName),
@@ -340,7 +367,7 @@ function suggestedInText(answer, gems, gear, existing, build) {
       const gearBuy=!isGem && /\bbuy\b/i.test(proposedGear) &&
         (GEAR_CLASS.test(itemSide) || existing.some(row=>row.kind==='gear_swap' && row.itemName && proposesItem(row.itemName)));
       const gearHint=explicit.length || candidates.length || rejectsMeasuredItem || !isGem && /\bequip\b/i.test(gearText) ||
-        gearBuy || GEAR_CLASS.test(proposedGear);
+        gearBuy || bareReplacement || GEAR_CLASS.test(proposedGear);
       const useOnly=/\buse\b/i.test(gearText) && !/\b(?:replace|swap|switch|drop|remove|take off|equip|put on)\b|\binstead of\b/i.test(gearText);
       if (gearHint && (!useOnly || explicit.length || candidates.length || rejectsMeasuredItem || GEAR_CLASS.test(itemSide))) {
         const relevant=existing.filter(row=>row.kind==='gear_swap' && (!explicit.length || explicit.includes(row.slot)) &&
@@ -376,9 +403,18 @@ function suggestedInText(answer, gems, gear, existing, build) {
             !/\b(?:replace|swap|switch|for|with|instead)\b/i.test(safe)) {
           const [[slot,fromName]]=candidates;
           actions.push({kind:'gear_swap',slot,fromName,itemName:'',remove:true});
-        } else if (explicit.length) {
-          for (const slot of explicit) if (!relevant.some(row=>row.slot===slot)) unresolvedSlots.add(slot);
-        } else if (!relevant.length) needsReview.push('gear');
+        } else {
+          // A known occupied slot can lose its existing bonuses without proving what the
+          // proposed item adds. Do not invent a replacement or let those old bonuses fund a gem.
+          const replacement=!isGem && (gearUpgrade || gearGet || recommendGear ||
+            /\b(?:replace|swap|switch|equip|buy|put on)\b/i.test(proposedGear));
+          const named=explicit.length ? explicit : candidates.length===1 && replacement ? [candidates[0][0]] : [];
+          for (const slot of named) if (!relevant.some(row=>row.slot===slot)) {
+            unresolvedSlots.add(slot);
+            if (replacement && gear[slot]) displacedSlots.add(slot);
+          }
+          if (!named.length && !relevant.length) needsReview.push('gear');
+        }
       }
     }
     const command=/\b(unallocate|deallocate|refund|unspec(?:\s+(?:out\s+of|from))?|remove|drop|respec(?:\s+out\s+of)?|allocate|add|spec\s+into|path\s+(?:to|towards?)|take|grab|pick\s+up)\b\s+(.+)$/i.exec(safe);
@@ -410,7 +446,7 @@ function suggestedInText(answer, gems, gear, existing, build) {
       unverifiedPassives=true;
     }
   }
-  return {actions,needsReview,unresolvedSlots,unverifiedPassives,inspectionIncomplete};
+  return {actions,needsReview,unresolvedSlots,displacedSlots,unverifiedPassives,inspectionIncomplete};
 }
 
 function requirementFor(action, gems) {
@@ -529,7 +565,11 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
   if (measured.length!==changes.length||measured.some(row=>!row)) return null;
   const required=changes.map(signature).sort(), actual=measured.map(signature).sort();
   if (!actual.every((id,i)=>id===required[i])) return null;
-  const before=stats(proof.before), after=stats(proof.after);
+  const withEs=value=>{
+    const measured=stats(value);
+    return !finite(measured.energyShield) && finite(measured.es) ? {...measured,energyShield:measured.es} : measured;
+  };
+  const before=withEs(proof.before), after=withEs(proof.after);
   const beforeSet=proof.before?.weaponSet ?? before.weaponSet, afterSet=proof.after?.weaponSet ?? after.weaponSet;
   if ((beforeSet!==undefined || afterSet!==undefined) &&
       (![1,2,3].includes(beforeSet) || beforeSet!==afterSet || proof.measuredWeaponSet!==beforeSet)) return null;
@@ -572,6 +612,9 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
       if (fields.some(field=>finite(before[field]) && finite(after[field]) && after[field]<before[field])) regressions.push(label);
       else delta(label,a,b);
     }
+  }
+  for (const [label,field] of LOWER_IS_BETTER) {
+    if (finite(before[field]) && finite(after[field])) delta(label,-before[field],-after[field]);
   }
   // Keep unmet equipment requirements and lost dependencies visible even when several other stats change.
   const tooHigh=characterLevel===undefined?[]:array(proof.changes).filter(change=>change?.kind==='gear_swap' &&
@@ -626,7 +669,8 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   const inspected=[answer,...new Set(array(summaries).slice(0,3).filter(value=>typeof value==='string' && value.trim() && value!==answer))];
   const prose=inspected.map(text=>suggestedInText(text,gems,worn,structure,data)).reduce((out,row)=>({
     actions:out.actions.concat(row.actions),needsReview:out.needsReview.concat(row.needsReview),
-    unresolvedSlots:new Set([...out.unresolvedSlots,...row.unresolvedSlots]),unverifiedPassives:out.unverifiedPassives||row.unverifiedPassives,
+    unresolvedSlots:new Set([...out.unresolvedSlots,...row.unresolvedSlots]),
+    displacedSlots:new Set([...out.displacedSlots,...row.displacedSlots]),unverifiedPassives:out.unverifiedPassives||row.unverifiedPassives,
     inspectionIncomplete:out.inspectionIncomplete||row.inspectionIncomplete,
   }));
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
@@ -640,12 +684,24 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
     else warn('unstructured_advice','This proposed replacement is not identified in a measured item comparison. Check '+slotLabel(slot)+' before swapping.');
   }
   const mapped=new Map([...structure,...prose.actions].map(row=>[signature(row),row]));
-  for (const row of prose.actions) if (row.kind==='gem_level' && structure.some(s=>s.kind==='gem_level'&&key(s.name)===key(row.name)&&s.level===row.level)) {
-    if (!row.requestedSets?.length && row.groupIndex==null && structure.some(s=>s.kind==='gem_level'&&key(s.name)===key(row.name)&&s.level===row.level&&s.groupIndex!=null)) mapped.delete(signature(row));
+  const targetedGemActions=new Map();
+  for (const row of prose.actions) if (row.kind==='gem_level') {
+    const same=structure.filter(s=>s.kind==='gem_level'&&key(s.name)===key(row.name)&&s.level===row.level);
+    if (row.requestedSets?.length && same.length===1) {
+      const exact=same[0], id=signature(exact);
+      const prior=targetedGemActions.get(id)?.requestedSets || [];
+      targetedGemActions.set(id,{...exact,requestedSets:[...new Set([...prior,...row.requestedSets])].sort()});
+      mapped.delete(signature(row));
+    } else if (!row.requestedSets?.length && row.groupIndex==null && same.some(s=>s.groupIndex!=null)) mapped.delete(signature(row));
+  }
+  for(const [id,action] of targetedGemActions) {
+    mapped.delete(id);
+    mapped.set(signature(action),action);
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
   const slots=structural.filter(row=>row.kind==='gear_swap').map(row=>row.slot);
+  const displaced=new Set([...slots,...prose.displacedSlots]);
   const conflict = new Set(slots).size!==slots.length;
   if (conflict) warn('unstructured_advice','More than one replacement is proposed for the same slot. Check one combined plan at a time.');
   // What was measured just now beats what the import said, which can be from before the player changed something.
@@ -673,7 +729,14 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   const current=Object.fromEntries(ATTR.map(attr=>[attr,activeMeasurement[attr]===null ? null :
     activeMeasurement[attr] ?? attribute(stats(observedStats),attr) ??
     (matchesSavedSet ? attribute(labAttributes,attr) ?? attribute(stats(data),attr) ?? attribute(data.attributes,attr) : null)]));
-  const characterLevel=[observedStats?.characterLevel,data.level,data.characterLevel].find(level=>safeInt(level,1,1000));
+  // Character level is shared between sets. Only use current named, matched
+  // receipts; disagreement is not permission to pick a favorable measurement.
+  const measuredLevels=new Set(matchedStats.filter(row=>declaredSet(row)===undefined ||
+    [1,2,3].includes(declaredSet(row)) && (row.weaponSetMatched===true || row.weaponSetApplied===true))
+    .map(row=>row.calculatedFor?.level ?? row.characterLevel ?? stats(row).characterLevel)
+    .filter(level=>safeInt(level,1,100)));
+  const characterLevel=[measuredLevels.size===1?[...measuredLevels][0]:null,labAttributes?.characterLevel,
+    data.level,data.characterLevel].find(level=>safeInt(level,1,1000));
   const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24);
 
   // Only exact, complete PoB2 receipts already verified by the caller belong
@@ -707,7 +770,7 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
     const values=Object.fromEntries(ATTR.map(attr=>[attr,proof?attribute(proof.after,attr):attribute(base,attr)]));
     const needsExact=new Set();
     if (!proof&&!conflict) {
-      for (const slot of new Set(slots)) {
+      for (const slot of displaced) {
         const bound=coachWeaponSet(slot);
         if (bound && bound!==set) continue;
         const modifiers=knownBonuses(worn[slot]);
@@ -776,8 +839,8 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
             {targetLevel:action.level,attribute:attr,required:requirement[attr]});
         } else if (available<requirement[attr]) {
           const evidence=shortfallInImport && values[attr]===null ?
-            (structural.length?' remains after removing known bonuses from the saved setup.':' is recorded in the saved setup.') :
-            structural.length&&!proof ? ' remains after known equipped bonuses are removed, before unmeasured changes.' :
+            (displaced.size?' remains after removing known bonuses from the saved setup.':' is recorded in the saved setup.') :
+            displaced.size&&!proof ? ' remains after known equipped bonuses are removed, before unmeasured changes.' :
             ' is available after the checked plan.';
           warn('gem_attribute_shortfall',action.name+' at level '+action.level+' needs '+requirement[attr]+' '+ATTR_LABEL[attr]+
             '; '+available+evidence+where,{targetLevel:action.level,attribute:attr,required:requirement[attr],available});

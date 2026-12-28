@@ -4476,7 +4476,7 @@
         typeof message.coachQuestion==='string' && message.coachQuestion.length<=16000 ? message.coachQuestion.trim() : '';
     }
 
-    async function rerunCoachWithCouncil(event, button, message) {
+    async function rerunCoachWithCouncil(event, button, message, askRerun) {
       if (event.isTrusted!==true || isCoachBusy() || button.disabled) return;
       const question=coachRerunQuestion(message);
       if (!question) return;
@@ -4485,8 +4485,30 @@
         showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
       }
       button.disabled=true;
-      try { await handleBuildCoachSend({question,answeringFor:message,useCouncilOverride:true}); }
-      finally {button.disabled=false;}
+      try {
+        if (typeof askRerun==='function') await askRerun(question,message);
+        else await handleBuildCoachSend({question,answeringFor:message,useCouncilOverride:true});
+      } finally {button.disabled=false;}
+    }
+
+    function renderCoachReplyActions(m, idx) {
+      if (!Number.isSafeInteger(idx) || idx<0) return '';
+      const canRerun=coachRerunQuestion(m);
+      return m?.role==='assistant' && !m.pendingLocalAgent ? `
+            <div class="coach-review-actions">
+              ${canRerun ? `<div class="coach-solo-council-notice"><span>Tricky build question · Model Council was off · Answered by ${esc(m.modelLabel || 'one model')} alone.</span>
+              <button type="button" class="btn btn-secondary btn-sm coach-run-council-btn" data-msg-idx="${idx}" title="Send the same question to your configured Council models; attachments will not be sent again. Provider charges may apply.">Run Model Council Now</button></div>` : ''}
+              <button type="button" class="btn btn-secondary btn-sm coach-correct-btn" data-msg-idx="${idx}" aria-expanded="false">Correct this</button>
+              <div class="coach-correction-panel hidden"></div>
+            </div>` : '';
+    }
+
+    function bindCoachReplyActions(container, messages, askRerun) {
+      container.querySelectorAll?.('.coach-correct-btn').forEach(btn=>btn.addEventListener('click',event=>{
+        if (event.isTrusted===true) showCoachCorrection(btn,messages[Number(btn.dataset.msgIdx)]);
+      }));
+      container.querySelectorAll?.('.coach-run-council-btn').forEach(btn=>btn.addEventListener('click',event=>
+        rerunCoachWithCouncil(event,btn,messages[Number(btn.dataset.msgIdx)],askRerun)));
     }
 
     // Keep the archived question local and preserve the same deliberate click,
@@ -4571,14 +4593,7 @@
           const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims,coachVerificationEvidence(m).verificationWarnings);
           const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
           const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
-          const canRerun=coachRerunQuestion(m);
-          const reviewHtml=!m.pendingLocalAgent && m.role==='assistant' ? `
-            <div class="coach-review-actions">
-              ${canRerun ? `<div class="coach-solo-council-notice"><span>Tricky build question · Model Council was off · Answered by ${esc(m.modelLabel || 'one model')} alone.</span>
-              <button type="button" class="btn btn-secondary btn-sm coach-run-council-btn" data-msg-idx="${idx}" title="Send the same question to your configured Council models; attachments will not be sent again. Provider charges may apply.">Run Model Council Now</button></div>` : ''}
-              <button type="button" class="btn btn-secondary btn-sm coach-correct-btn" data-msg-idx="${idx}" aria-expanded="false">Correct this</button>
-              <div class="coach-correction-panel hidden"></div>
-            </div>` : '';
+          const reviewHtml=renderCoachReplyActions(m,idx);
           const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
             ? m.clarifyingQuestions.map((cq) => `
                 <div class="coach-clarify-box">
@@ -4626,11 +4641,7 @@
 
       renderLocalCoachMechanics(thread);
       addMessageCopyButtons?.(thread, msgs);
-      thread.querySelectorAll?.('.coach-correct-btn').forEach(btn=>btn.addEventListener('click',event=>{
-        if (event.isTrusted===true) showCoachCorrection(btn,msgs[Number(btn.dataset.msgIdx)]);
-      }));
-      thread.querySelectorAll?.('.coach-run-council-btn').forEach(btn=>btn.addEventListener('click',event=>
-        rerunCoachWithCouncil(event,btn,msgs[Number(btn.dataset.msgIdx)])));
+      bindCoachReplyActions(thread,msgs);
       renderArchivedCouncilReruns(thread);
       if (scrollAnchor) {
         const bTop = scrollAnchor.box.getBoundingClientRect().top;
@@ -5945,7 +5956,8 @@
       const turnClearGen = coachChatClearGen;
       const turnPersistedClearGen = Number(bState.memory?.chatClearGen || 0);
       const campCtx = detectCampaignContext();
-      const liveLevel = getBuildCharLevel() || undefined;
+      const measuredLiveLevel = getLiveCharLevel();
+      const liveLevel = measuredLiveLevel || getBuildCharLevel() || undefined;
       const turnPlaystyle = getPlaystyleForAi();
       const turnPobLab = getCurrentLab();
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
@@ -6217,7 +6229,7 @@
                   unallocatedOnly: Boolean(sr.unallocatedOnly),
                   waystoneTier: turnPlaystyle.waystoneTier,
                   campaignAct: campCtx.actNum || undefined,
-                  liveCharLevel: liveLevel,
+                  liveCharLevel: measuredLiveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
                 simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query',
@@ -6567,6 +6579,11 @@
           recommendationSummary: res.recommendationSummary || '',
           verificationWarnings,
           verificationPreview,
+          coachBugBundle:assistantEntry.coachBugBundle,
+          actualExecutionMode:assistantEntry.actualExecutionMode,
+          nuanceDetected:assistantEntry.nuanceDetected,
+          councilRan:assistantEntry.councilRan,
+          coachQuestion:assistantEntry.coachQuestion,
           shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
@@ -7744,6 +7761,8 @@
       renderSimReceiptHtml: renderCoachVerifiedSimsHtml,
       verificationEvidence: coachVerificationEvidence,
       verificationPreview: coachWarningPreview,
+      renderReplyActions: renderCoachReplyActions,
+      bindReplyActions: bindCoachReplyActions,
       confirmFreshNow: () => {
         bState.freshnessConfirmedAt = Date.now();
         renderCoachFreshnessBanner();
@@ -7783,12 +7802,13 @@
         }
         return { type: 'Copied Item', label, detail, itemText: text, calcRev: detail ? turnRev : undefined };
       },
-      askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null }) => {
+      askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null, useCouncilOverride = false }) => {
         const res = await executeCoachTurn({
           answeringFor,
           question: String(message || '').trim() || 'Analyze my build and attached items.',
           extraAttachments: extraChips,
           screenshots,
+          useCouncilOverride:useCouncilOverride===true,
           source: 'ask',
           onStatus,
         });

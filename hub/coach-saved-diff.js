@@ -115,6 +115,25 @@ function slotted(build) {
   return {rows, known, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
 }
 
+const ITEM_TRAITS={quality:'quality',sockets:'sockets',itemLevel:'item level',rarity:'rarity',weaponSetActive:'weapon-set availability'};
+function itemTrait(item,field) {
+  const value=item?.[field];
+  if (field==='weaponSetActive') return typeof value==='boolean'?value:null;
+  if (typeof value==='number') return Number.isFinite(value)?value:null;
+  if (typeof value!=='string') return null;
+  const label=quote(value);
+  if (!label) return null;
+  if (field==='rarity') return label.toLowerCase();
+  const numeric=/^(\d{1,5}(?:\.\d{1,2})?)%?$/.exec(label);
+  return numeric?Number(numeric[1]):label;
+}
+function itemTraitText(field,value) {
+  if (value==null) return 'not reported';
+  if (field==='weaponSetActive') return value?'active':'inactive';
+  if (field==='quality' && typeof value==='number') return value+'%';
+  return String(value);
+}
+
 function itemShape(item) {
   const lines = coachItemModLines(item,quote,30).sort(compare);
   const active = item?.flaskActive ?? item?.active;
@@ -125,7 +144,7 @@ function itemShape(item) {
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
     mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,unmodifiable:item?.unmodifiable===true,
      openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
-     traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
+     traits:Object.fromEntries(Object.keys(ITEM_TRAITS).map(field=>[field,itemTrait(item,field)])),
     // Two of the same rune are not one.
     runes:array(item?.runes).slice(0,12).map(nameOf).filter(Boolean).sort(compare)};
 }
@@ -171,6 +190,13 @@ function diffGear(active, saved) {
     }
     if (previous && current && previous.openSlots!==current.openSlots)
       details.push('open crafting slots: '+(previous.openSlots ?? 'not reported')+' → '+(current.openSlots ?? 'not reported'));
+    if (previous && current) {
+      for (const [field,label] of Object.entries(ITEM_TRAITS)) {
+        if (previous.traits[field]!==current.traits[field]) details.push(label+': '+
+          itemTraitText(field,previous.traits[field])+' → '+itemTraitText(field,current.traits[field]));
+      }
+      if (previous.flaskType!==current.flaskType) details.push('flask type: '+(previous.flaskType || 'not reported')+' → '+(current.flaskType || 'not reported'));
+    }
     const remaining=[...(previous?.lines || [])];
     const added=(current?.lines || []).filter(line=>{
       const index=remaining.indexOf(line);

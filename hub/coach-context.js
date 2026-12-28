@@ -471,11 +471,23 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     // Older receipts can only prove a set if the same recorded group was restricted to it.
     return Boolean(group && [1,2,3].filter(set=>onWeaponSet(group,set)).length===1);
   };
+  const scanSourceFitsSet=name=>{
+    const wanted=nameKey(name);
+    if (!wanted) return false;
+    const known=array(build.skills).flatMap(group=>[group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)]
+      .filter(gem=>nameKey(typeof gem==='string'?gem:gem?.name)===wanted).map(gem=>({group,gem})));
+    // A partial import may not name the worker's source, but a source that the
+    // build explicitly places on another set cannot satisfy the evaluated set.
+    return !known.length || known.some(({group,gem})=>group?.enabled!==false && group?.active!==false &&
+      group?.isMetaGroup!==true && gem?.enabled!==false && onWeaponSet(group,weaponSet) && onWeaponSet(gem,weaponSet));
+  };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
     nameKey(characterLabel(scan.character))===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
       array(compactCoachScan(scan).states).filter(row=>row.switchId==='conditionHitMeleeRecently' &&
-        row.status==='build_attainable' && row.triggerCheck!==true && row.consumed!==true)
-        .flatMap(row=>[row,...array(row.sources)].filter(source=>source.sourceKind==='skill').map(source=>source.sourceName))));
+        (row.status==='build_attainable' || row.status==='already_on') &&
+        row.triggerCheck!==true && row.consumed!==true)
+        .flatMap(row=>[row,...array(row.sources)].filter(source=>source.sourceKind==='skill' && scanSourceFitsSet(source.sourceName))
+          .map(source=>source.sourceName))));
   for (const group of array(build.skills)) {
     if (!group || group.enabled === false || group.active === false || group.weaponSetActive === false ||
         group.isMetaGroup === true || group.triggered === true ||
@@ -485,13 +497,14 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     const triggered = new Set(array(group.triggeredSkills).map(nameKey));
     for (const gem of gems) {
       if (gem.isSupport || gem.enabled === false || !gamePack.wordingRules.isSelfUsed(gem) ||
-          triggered.has(nameKey(gem.name)) || (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
+          !onWeaponSet(gem,weaponSet) || triggered.has(nameKey(gem.name)) ||
+          (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
       const tags = new Set(array(gem.tags).map(nameKey));
       if (tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
       const name = clean(gem.name);
       if (!name) continue;
       const supports = [...array(group.supports), ...array(group.gems).filter(candidate => candidate?.isSupport === true)]
-        .filter(item => item?.enabled !== false);
+        .filter(item => item?.enabled !== false && onWeaponSet(item,weaponSet));
       if (spendsFrenzy(gem)) frenzySpenders.push(name);
       for (const support of supports) {
         const label=clean(support?.name);
@@ -523,13 +536,21 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     for (const value of array(passive.stats)) {
       const text=clean(value,280);
       let status, detail, kind;
-      if (nameKey(passive.name)==='short temper' ||
+      const shortTemper=nameKey(passive.name)==='short temper' || String(passive.id ?? passive.nodeId)==='10201';
+      if (shortTemper ||
           /\b(?:consum\w*|spend\w*|spent)\b[^.]{0,45}\bfrenzy charges?\b[^.]{0,45}\b(?:past|last|recently)\b/i.test(text)) {
         kind='frenzy_spend';
         const spenders=distinct(frenzySpenders);
-        status=spenders.length?'met_by_build_source':'no_source_found';
-        detail=spenders.length?spenders.slice(0,3).join('; ')+': the skill text identifies a Frenzy Charge spender. Charge supply and recent use are not measured.':
-          'No active skill or support was identified that spends Frenzy Charges. A melee hit or a charge generator alone does not satisfy this condition.';
+        const meleeSources=distinct([...melee.map(row=>row.name),...scannedMelee]);
+        const possible=spenders.length && (!shortTemper || meleeSources.length);
+        status=possible?'met_by_build_source':'no_source_found';
+        detail=!spenders.length?
+          'No active skill or support on this weapon set was identified that spends Frenzy Charges. A melee hit or a charge generator alone does not satisfy this condition.':
+          shortTemper && !meleeSources.length?
+          spenders.slice(0,3).join('; ')+': a Frenzy Charge spender is present, but no enabled melee hit source was identified on this weapon set.':
+          spenders.slice(0,3).join('; ')+': the skill text identifies a Frenzy Charge spender.'+
+            (shortTemper?' Melee hit source on this set: '+meleeSources.slice(0,3).join('; ')+'.':'')+
+            ' Charge supply and recent use are not measured.';
       } else if (/\bmelee hit\b[^.]{0,90}\b(?:past|last|recently)|\b(?:hit|struck)\b[^.]{0,45}\bmelee\b[^.]{0,45}\b(?:past|last|recently)/i.test(text)) {
         kind='melee_hit';
         const names=distinct(melee.map(row=>row.name+(row.supports.length?' + '+row.supports.join(', '):'')));
