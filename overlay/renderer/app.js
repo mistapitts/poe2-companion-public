@@ -2704,18 +2704,21 @@ function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedN
   };
   const snap = () => {
     if (el.scrollHeight > 0) el.scrollTop = el.scrollHeight;
+    const composer = el.id === 'build-coach-thread' ? el.parentElement?.querySelector?.('.build-coach-composer') : null;
     for (const parent of parents) {
       if (parent.scrollHeight <= parent.clientHeight || !parent.clientHeight) continue;
-      const bottom = el.getBoundingClientRect().bottom;
+      const elBottom = el.getBoundingClientRect().bottom;
+      const composerBottom = composer && !composer.closest?.('.hidden, [hidden]') ? composer.getBoundingClientRect().bottom : NaN;
+      const bottom = Number.isFinite(composerBottom) ? Math.max(elBottom, composerBottom) : elBottom;
       const viewport = parent.getBoundingClientRect();
       const viewTop = viewport.top + (parent.clientTop || 0);
       const viewBottom = viewTop + parent.clientHeight;
       const overflow = bottom - viewBottom;
       if (overflow > 0) {
         parent.scrollTop += Math.ceil(overflow) + 1;
-      } else if (bottom < viewTop + Math.min(80, parent.clientHeight)) {
+      } else if (elBottom < viewTop + Math.min(80, parent.clientHeight)) {
         const desiredBottom = viewTop + Math.min(parent.clientHeight - 8, Math.max(120, el.clientHeight));
-        parent.scrollTop = Math.max(0, parent.scrollTop - Math.ceil(desiredBottom - bottom));
+        parent.scrollTop = Math.max(0, parent.scrollTop - Math.ceil(desiredBottom - elBottom));
       }
     }
   };
@@ -4908,7 +4911,10 @@ function syncAiEffortLimits() {
   const model = selectedAiModel();
   syncEffortLimit($('ai-default-effort'), model, 'ai-model-select');
   for (const key of AI_FEATURES) {
-    syncEffortLimit($('ai-ov-' + key + '-effort'), $('ai-ov-' + key + '-model')?.value || model, 'ai-ov-' + key + '-model');
+    const ovInput = $('ai-ov-' + key + '-model');
+    const ovVal = String(ovInput?.value || '').trim();
+    if (!ovVal && typeof document !== 'undefined' && document.activeElement === ovInput) continue;
+    syncEffortLimit($('ai-ov-' + key + '-effort'), ovVal || model, 'ai-ov-' + key + '-model');
   }
 }
 

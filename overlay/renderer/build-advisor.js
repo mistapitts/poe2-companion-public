@@ -4164,6 +4164,17 @@
       const thread = $('build-coach-thread');
       if (!thread) return;
       const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(thread) ?? true;
+      let scrollAnchor = null;
+      if (!force && !wasNearBottom && thread.scrollTop > 0 && typeof thread.getBoundingClientRect === 'function') {
+        const tTop = thread.getBoundingClientRect().top;
+        for (const node of thread.querySelectorAll?.('[data-msg-key]') || []) {
+          const rect = node.getBoundingClientRect?.();
+          if (rect && rect.bottom > tTop + 1) {
+            scrollAnchor = { key: node.dataset.msgKey, offset: rect.top - tTop };
+            break;
+          }
+        }
+      }
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (unansweredQuestion) msgs.push(unansweredQuestion);
       $('build-coach-starters')?.classList.toggle('hidden', msgs.length > 0);
@@ -4179,10 +4190,11 @@
 
       thread.innerHTML = msgs
         .map((m, idx) => {
+          const msgKey = `${m.role || ''}|${m.at || ''}|${m.answerId || ''}|${String(m.text || '').slice(0, 48)}`;
           if (m.role === 'user') {
             const viaBadge = m.source === 'ask' ? ' <span class="pill" style="font-size:9px;padding:1px 5px;">via Ask AI</span>' : '';
             return `
-              <div class="coach-msg user">
+              <div class="coach-msg user" data-msg-key="${esc(msgKey)}">
                 <div class="coach-msg-meta"><strong>You${viaBadge}</strong><span class="muted">${m.at ? localTimestamp(m.at) : ''}</span></div>
                 ${m.attachedLabels?.length ? `<div class="small gold-text" style="margin-bottom:3px;">📎 ${esc(m.attachedLabels.join(' · '))}</div>` : ''}
                 <div>${esc(m.text)}</div>
@@ -4218,7 +4230,7 @@
             `
             : '';
           return `
-            <div class="coach-msg assistant">
+            <div class="coach-msg assistant" data-msg-key="${esc(msgKey)}">
               <div class="coach-msg-meta">
                 <strong class="gold-text">Build Coach · ${esc(m.modelLabel || 'AI')}</strong>
                 <span class="muted">${m.at ? localTimestamp(m.at) : ''}</span>
@@ -4235,6 +4247,12 @@
           `;
         })
         .join('');
+
+      if (scrollAnchor) {
+        const tTop = thread.getBoundingClientRect().top;
+        const target = [...(thread.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
+        if (target) thread.scrollTop = Math.max(0, thread.scrollTop + (target.getBoundingClientRect().top - tTop) - scrollAnchor.offset);
+      }
 
       addMessageCopyButtons?.(thread, msgs);
       if (shouldAutoScrollCoachThread()) {

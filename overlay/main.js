@@ -844,7 +844,7 @@ async function openExternalWithOverlayYield(url) {
   const blur = overlayBlurGen;
   const heldInput = modalOrEditInteractive && win && !win.isDestroyed() &&
     win.isFocused() && !externalAppBackgrounded;
-  if (modalOrEditInteractive && win && !win.isDestroyed()) {
+  if (modalOrEditInteractive && !externalSnipActive && !snipInProgress && win && !win.isDestroyed()) {
     externalLaunchAt = Date.now();
     keepModalForOtherApp();
   }
@@ -869,6 +869,7 @@ async function openExternalWithOverlayYield(url) {
 
 function keepModalForOtherApp(snipper = false, point = null, opts = {}) {
   if (!mainWindow || mainWindow.isDestroyed() || (!modalOrEditInteractive && (!snipper || !mainWindow.isVisible()))) return;
+  if (!snipper && (externalSnipActive || snipInProgress)) return;
   returnFocusToPoe2OnClose = false;
   externalSnipActive = snipper;
   suspendOverlayEscape();
@@ -965,9 +966,11 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       win.isDestroyed() || !win.isFocused() || modalFocusAuxiliaryBusy()) return { ok: false };
   const session = focusCheckGen;
   const startBlur = overlayBlurGen;
-  // Not the blur count: handing over to the game is itself a blur.
+  // Not the blur count alone: handing over to the game blurs the panel away (win.isFocused() === false),
+  // whereas a blur followed by returning focus to Companion invalidates a pending backdrop check.
   const currentSession = () => mainWindow === win && !win.isDestroyed() && session === focusCheckGen &&
-    modalOrEditInteractive && !externalAppBackgrounded && !externalSnipActive && !modalFocusAuxiliaryBusy();
+    modalOrEditInteractive && !externalAppBackgrounded && !externalSnipActive && !modalFocusAuxiliaryBusy() &&
+    !(overlayBlurGen !== startBlur && win.isFocused());
   const rawCursor = clickPoint && typeof clickPoint === 'object' &&
     Number.isFinite(Number(clickPoint.x)) && Number.isFinite(Number(clickPoint.y))
     ? { x: Math.round(Number(clickPoint.x)), y: Math.round(Number(clickPoint.y)) }

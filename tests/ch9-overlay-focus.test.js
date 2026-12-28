@@ -721,4 +721,29 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   releaseTitle('Screen Snipping');
   assert.equal((await pendingLate).ok, false);
   assert.deepEqual(lateSnip.events, [], 'stale backdrop after blur+refocus must neither snip-lock nor lower');
+
+  // 13. Delayed backdrop click returning poe2 after blur -> refocus MUST NOT steal focus or close panel
+  let releaseUnder;
+  const stalePoe2 = mockBackdrop({ under: true });
+  stalePoe2.sandbox.winInput.isPoe2DirectlyUnderPoint = () => new Promise((resolve) => { releaseUnder = resolve; });
+  const pendingPoe2 = stalePoe2.run();
+  await settle();
+  stalePoe2.sandbox.overlayBlurGen += 1;
+  stalePoe2.sandbox.actualFocus = true;
+  releaseUnder(true);
+  assert.equal((await pendingPoe2).ok, false);
+  assert.deepEqual(stalePoe2.focusRequests, [], 'stale backdrop after blur+refocus must not call FOCUS_POE');
+  assert.deepEqual(stalePoe2.events, []);
+
+  // 14. Failed Trade popup fallback to openExternal during active manual snipping must NOT clear snip or lower
+  const { box: snipFallbackBox, calls: snipFallbackCalls } = openPanel({
+    focused: false,
+    externalSnipActive: true,
+    overlayInputYielded: true,
+    shell: { openExternal: async () => true },
+  });
+  await snipFallbackBox.openExternalWithOverlayYield('https://www.pathofexile.com/trade2');
+  await settle();
+  assert.equal(snipFallbackBox.externalSnipActive, true);
+  assert.deepEqual(snipFallbackCalls, [], 'openExternal during active snipping must never lower overlay');
 });
