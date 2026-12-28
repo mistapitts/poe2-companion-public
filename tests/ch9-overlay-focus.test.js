@@ -746,4 +746,31 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   await settle();
   assert.equal(snipFallbackBox.externalSnipActive, true);
   assert.deepEqual(snipFallbackCalls, [], 'openExternal during active snipping must never lower overlay');
+
+  // 15. Intervening refocus followed by switching away (Chrome -> Companion -> Desktop) STILL invalidates pending backdrop click
+  let releaseLaterPoe2;
+  const multiSwitch = mockBackdrop({ under: true });
+  multiSwitch.sandbox.overlayFocusGen = 0;
+  multiSwitch.sandbox.winInput.isPoe2DirectlyUnderPoint = () => new Promise((resolve) => { releaseLaterPoe2 = resolve; });
+  const pendingMulti = multiSwitch.run();
+  await settle();
+  multiSwitch.sandbox.overlayBlurGen += 1; // Chrome
+  multiSwitch.sandbox.overlayFocusGen += 1; // back to Companion
+  multiSwitch.sandbox.overlayBlurGen += 1; // away to Windows desktop
+  multiSwitch.sandbox.actualFocus = false;
+  releaseLaterPoe2(true);
+  assert.equal((await pendingMulti).ok, false);
+  assert.deepEqual(multiSwitch.focusRequests, [], 'monotonic overlayFocusGen must block focus theft even after switching away again');
+
+  // 16. Snip exit with Companion's own title clears click-through cleanly
+  const { box: ownSnipExit, calls: ownSnipCalls } = openPanel({
+    focused: true,
+    externalSnipActive: true,
+    overlayInputYielded: true,
+    functions: ['showOverlayWhereItBelongs'],
+  });
+  ownSnipExit.showOverlayWhereItBelongs('PoE2 Companion Overlay', {}, { inPoe2: false, inOverlay: true, inTradeWin: false, snipperActive: false, otherAppForeground: true });
+  assert.equal(ownSnipExit.externalSnipActive, false);
+  assert.equal(ownSnipExit.overlayInputYielded, false);
+  assert.ok(ownSnipCalls.includes('clickable'));
 });

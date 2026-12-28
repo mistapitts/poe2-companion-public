@@ -4165,12 +4165,13 @@
       if (!thread) return;
       const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(thread) ?? true;
       let scrollAnchor = null;
-      if (!force && !wasNearBottom && thread.scrollTop > 0 && typeof thread.getBoundingClientRect === 'function') {
-        const tTop = thread.getBoundingClientRect().top;
+      const scrollBox = thread.scrollTop > 0 ? thread : (window.POE2_CHAT_SCROLL_PARENT?.(thread) || null);
+      if (!force && !wasNearBottom && scrollBox && typeof scrollBox.getBoundingClientRect === 'function') {
+        const bTop = scrollBox.getBoundingClientRect().top;
         for (const node of thread.querySelectorAll?.('[data-msg-key]') || []) {
           const rect = node.getBoundingClientRect?.();
-          if (rect && rect.bottom > tTop + 1) {
-            scrollAnchor = { key: node.dataset.msgKey, offset: rect.top - tTop };
+          if (rect && rect.bottom > bTop + 1) {
+            scrollAnchor = { box: scrollBox, key: node.dataset.msgKey, offset: rect.top - bTop };
             break;
           }
         }
@@ -4249,9 +4250,9 @@
         .join('');
 
       if (scrollAnchor) {
-        const tTop = thread.getBoundingClientRect().top;
+        const bTop = scrollAnchor.box.getBoundingClientRect().top;
         const target = [...(thread.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
-        if (target) thread.scrollTop = Math.max(0, thread.scrollTop + (target.getBoundingClientRect().top - tTop) - scrollAnchor.offset);
+        if (target) scrollAnchor.box.scrollTop = Math.max(0, scrollAnchor.box.scrollTop + (target.getBoundingClientRect().top - bTop) - scrollAnchor.offset);
       }
 
       addMessageCopyButtons?.(thread, msgs);

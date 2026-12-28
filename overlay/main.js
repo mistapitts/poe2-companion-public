@@ -221,6 +221,7 @@ let suppressBlurCloseUntil = 0;
 let focusCheckGen = 0;
 let foregroundTransitionGen = 0;
 let overlayBlurGen = 0;
+let overlayFocusGen = 0;
 let observedForegroundTitle = null;
 let gameReturnOnRefocus = false;
 let tradeReturnedToGame = false;
@@ -927,7 +928,12 @@ function restoreFocusedModal(focusEvent = false) {
   // however, if the overlay is actively focused and no longer backgrounded, clear stale click-through.
   if ((externalAppBackgrounded || externalTradeHandoff || externalSnipActive) && !focusEvent && !staleExternalLaunch) return;
   if (overlayInputYielded && !focusEvent && !mainWindow.isFocused()) return;
-  if (focusEvent || staleExternalLaunch) lowerOverlayGen += 1;
+  if (focusEvent) {
+    lowerOverlayGen += 1;
+    if (typeof overlayFocusGen === 'number') overlayFocusGen += 1;
+  } else if (staleExternalLaunch) {
+    lowerOverlayGen += 1;
+  }
   externalLaunchAt = 0;
   tradeReturnedToGame = false;
   const hadYieldedInput = overlayInputYielded;
@@ -966,10 +972,12 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       win.isDestroyed() || !win.isFocused() || modalFocusAuxiliaryBusy()) return { ok: false };
   const session = focusCheckGen;
   const startBlur = overlayBlurGen;
+  const startFocus = typeof overlayFocusGen === 'number' ? overlayFocusGen : 0;
   // Not the blur count alone: handing over to the game blurs the panel away (win.isFocused() === false),
-  // whereas a blur followed by returning focus to Companion invalidates a pending backdrop check.
+  // whereas any intervening refocus (overlayFocusGen) or blur+refocus invalidates a pending backdrop check.
   const currentSession = () => mainWindow === win && !win.isDestroyed() && session === focusCheckGen &&
     modalOrEditInteractive && !externalAppBackgrounded && !externalSnipActive && !modalFocusAuxiliaryBusy() &&
+    (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus) &&
     !(overlayBlurGen !== startBlur && win.isFocused());
   const rawCursor = clickPoint && typeof clickPoint === 'object' &&
     Number.isFinite(Number(clickPoint.x)) && Number.isFinite(Number(clickPoint.y))
@@ -1075,7 +1083,7 @@ function isTransientWindowsShellTitle(title) {
 function isOtherExternalAppForeground(title, fgOwner = '') {
   const clean = String(title || '').trim();
   const owner = String(fgOwner || '').trim();
-  if (isTransientWindowsShellTitle(clean) || owner === 'shell') return false;
+  if ((typeof isOverlayTitle === 'function' && isOverlayTitle(clean)) || isTransientWindowsShellTitle(clean) || owner === 'shell') return false;
   if (clean) return true;
   return Boolean(owner && owner !== 'unknown' && owner !== 'game' && owner !== String(process.pid));
 }
@@ -2042,7 +2050,7 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
   restorePassiveHudAfterSnip();
   if (modalOrEditInteractive && externalSnipActive) {
     externalSnipActive = false;
-    if (!inPoe2 && !otherAppForeground) {
+    if (!inPoe2 && (inOverlay || !otherAppForeground)) {
       externalAppBackgrounded = false;
       overlayInputYielded = false;
       overlayLowered = false;
@@ -3370,10 +3378,13 @@ function registerAcceptedRuntimeIpc() {
     const pref = cur.tradeBrowser || 'system';
     suppressBlurCloseUntil = Date.now() + 2500;
     const generation = focusCheckGen;
+    const startBlur = overlayBlurGen;
+    const startFocus = overlayFocusGen;
     let logBoundary;
     try { logBoundary = logWatcher?.markTradeBoundary(); } catch { /* log unavailable */ }
     const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea, logBoundary });
-    if (generation === focusCheckGen && modalOrEditInteractive && !externalSnipActive && !snipInProgress && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
+    const refocusedDuringLaunch = overlayFocusGen !== startFocus || (overlayBlurGen !== startBlur && mainWindow?.isFocused?.());
+    if (generation === focusCheckGen && !refocusedDuringLaunch && modalOrEditInteractive && !externalSnipActive && !snipInProgress && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
       externalTradeSawOtherApp = false;
       externalLaunchAt = Date.now();

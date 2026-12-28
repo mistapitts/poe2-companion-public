@@ -2709,7 +2709,11 @@ function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedN
       if (parent.scrollHeight <= parent.clientHeight || !parent.clientHeight) continue;
       const elBottom = el.getBoundingClientRect().bottom;
       const composerBottom = composer && !composer.closest?.('.hidden, [hidden]') ? composer.getBoundingClientRect().bottom : NaN;
-      const bottom = Number.isFinite(composerBottom) ? Math.max(elBottom, composerBottom) : elBottom;
+      // Include the composer only when both the newest reply bottom and composer can fit together in the viewport;
+      // on very short viewports (e.g. 1024x575), keep the newest reply bottom cleanly onscreen with zero oscillation.
+      const bottom = Number.isFinite(composerBottom) && composerBottom >= elBottom && (composerBottom - elBottom <= parent.clientHeight - 96)
+        ? composerBottom
+        : elBottom;
       const viewport = parent.getBoundingClientRect();
       const viewTop = viewport.top + (parent.clientTop || 0);
       const viewBottom = viewTop + parent.clientHeight;
@@ -2743,6 +2747,7 @@ function scrollChatFeedToBottom(el, { force = false, wasNearBottom = isChatFeedN
 }
 window.POE2_SCROLL_CHAT_NEAR_BOTTOM = isChatFeedNearBottom;
 window.POE2_SCROLL_CHAT_BOTTOM = scrollChatFeedToBottom;
+window.POE2_CHAT_SCROLL_PARENT = (el) => chatScrollParents(el).find((p) => p.scrollHeight > p.clientHeight && p.scrollTop > 0) || null;
 
 function openModal(tab = 'ask') {
   if (state.hudEditMode) setHudEditMode(false);
@@ -8417,7 +8422,10 @@ async function init() {
     $('ai-setup-status').textContent = '';
     syncAiEffortLimits();
   });
-  for (const key of AI_FEATURES) $('ai-ov-' + key + '-model')?.addEventListener('input', syncAiEffortLimits);
+  for (const key of AI_FEATURES) {
+    $('ai-ov-' + key + '-model')?.addEventListener('input', syncAiEffortLimits);
+    $('ai-ov-' + key + '-model')?.addEventListener('blur', syncAiEffortLimits);
+  }
   $('ai-test-btn').addEventListener('click', async () => {
     $('ai-test-btn').disabled = true;
     $('ai-setup-status').textContent = 'Testing connection...';
