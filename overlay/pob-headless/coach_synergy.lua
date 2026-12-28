@@ -178,7 +178,8 @@ function M.gemMetadata(gd, level)
   for _, tag in ipairs(tags) do if tag:lower() == "curse" then curse = true end end
   for n = #tags, 25, -1 do tags[n] = nil end
   if #tags > 0 then out.tags = tags end
-  local description = effect.description or gd.description
+  -- Some gems have no description, or an empty one. Those rows are sent without it.
+  local description = type(effect.description) == "string" and effect.description ~= "" and effect.description or gd.description
   if type(description) == "string" and description ~= "" then out.description = description:sub(1, 180) end
   level = math.max(1, math.min(40, math.floor(tonumber(level) or 1)))
   local function reqAt(n)

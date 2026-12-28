@@ -147,6 +147,9 @@ namespace Poe2WinHelper
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         public static extern bool AllowSetForegroundWindow(uint processId);
 
         [DllImport("user32.dll")]
@@ -931,6 +934,36 @@ namespace Poe2WinHelper
             return sb.ToString();
         }
 
+        private static string GetWindowClassName(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return "";
+            var name = new StringBuilder(256);
+            Native.GetClassName(hWnd, name, name.Capacity);
+            return name.ToString();
+        }
+
+        // Every taskbar and desktop window of the Windows shell. File Explorer folders (CabinetWClass) belong to the
+        // same process, so the exact class decides. A title proves nothing here: any app can be named "Search".
+        private static bool IsTransientShellWindow(IntPtr hWnd)
+        {
+            if (!Regex.IsMatch(GetWindowClassName(hWnd), @"^(?:Shell_(?:Secondary)?TrayWnd|Progman|WorkerW|MSTaskSwWClass|NotifyIconOverflowWindow)$")) return false;
+            try
+            {
+                using (var owner = Process.GetProcessById((int)GetWindowProcessId(hWnd)))
+                {
+                    return string.Equals(owner.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
+        }
+
+        // The taskbar and the desktop often have no title. Their class name tells the app that nobody else is in front.
+        private static string GetReportedTitle(IntPtr hWnd)
+        {
+            var title = GetWindowTitle(hWnd);
+            return title.Length == 0 && IsTransientShellWindow(hWnd) ? GetWindowClassName(hWnd) : title;
+        }
+
         private static long _focusSession;
 
         // An empty title says nothing about ownership. Only the desktop, the
@@ -947,6 +980,7 @@ namespace Poe2WinHelper
                 Native.GetWindowThreadProcessId(Native.GetShellWindow(), out shellPid);
                 if (shellPid == pid) return "shell";
             }
+            if (IsTransientShellWindow(hwnd)) return "shell";
             if (GetVerifiedPoe2ForegroundWindow() == hwnd || (!IsOutOfReach((int)pid) && IsVerifiedPoe2Window(hwnd))) return "game";
             return pid.ToString();
         }
@@ -2956,7 +2990,7 @@ namespace Poe2WinHelper
                             break;
 
                         case "TITLE":
-                            val = GetWindowTitle(Native.GetForegroundWindow());
+                            val = GetReportedTitle(Native.GetForegroundWindow());
                             break;
 
                         case "POE_FOREGROUND_ID":
@@ -3046,14 +3080,29 @@ namespace Poe2WinHelper
                                 if (Native.GetForegroundWindow() != target && CanReturnFocus(session, owner, popup))
                                 {
                                     uint pid;
-                                    uint tid = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
-                                    uint current = Native.GetCurrentThreadId();
-                                    bool attached = tid != 0 && tid != current && Native.AttachThreadInput(current, tid, true);
+                                    var fg = Native.GetForegroundWindow();
+                                    uint fgTid = Native.GetWindowThreadProcessId(fg, out pid);
+                                    uint targetTid = Native.GetWindowThreadProcessId(target, out pid);
+                                    // Windows ignores the request unless this very thread shares its input state with the thread in front.
+                                    uint myTid = Native.GetCurrentThreadId();
+                                    bool attachedFg = false, attachedTarget = false;
                                     try
                                     {
-                                        if (!Native.IsIconic(target) && CanReturnFocus(session, owner, popup)) Native.SetForegroundWindow(target);
+                                        attachedFg = myTid != 0 && fgTid != 0 && myTid != fgTid && Native.AttachThreadInput(myTid, fgTid, true);
+                                        attachedTarget = myTid != 0 && targetTid != 0 && myTid != targetTid && targetTid != fgTid &&
+                                            Native.AttachThreadInput(myTid, targetTid, true);
+                                        if (Native.GetForegroundWindow() == fg && !Native.IsIconic(target) && CanReturnFocus(session, owner, popup))
+                                        {
+                                            Native.AllowSetForegroundWindow(targetPid);
+                                            Native.SetForegroundWindow(target);
+                                            Native.BringWindowToTop(target);
+                                        }
                                     }
-                                    finally { if (attached) Native.AttachThreadInput(current, tid, false); }
+                                    finally
+                                    {
+                                        if (attachedTarget) Native.AttachThreadInput(myTid, targetTid, false);
+                                        if (attachedFg) Native.AttachThreadInput(myTid, fgTid, false);
+                                    }
                                 }
                                 val = Native.GetForegroundWindow() == target ? "focused" : "denied";
                             }

@@ -3954,7 +3954,8 @@ end
 
 -- Removes and adds passives the way the tree allows it: a removed one takes along what is only connected through it, an added
 -- one brings its path.
-local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
+-- `applied` receives the changes that were made. A passive keeps the name it was asked for by, unless that was only a part of it.
+local function applyPassiveChanges(req, weaponSet, notes, leaveOut, applied)
   local spec = build.spec
   -- An anointed passive costs no point and connects to nothing. PoB2 puts it back when it calculates.
   spec:SetGrantedPassiveNodes()
@@ -3972,12 +3973,17 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
     local used, ascUsed, secondaryAscUsed = spec:CountAllocNodes()
     return used + ascUsed + secondaryAscUsed
   end
+  local function record(kind, node, name, isWholeName, points)
+    table.insert(applied, { kind = kind, nodeName = isWholeName and trimmed(name) or ownName(node), nodeId = tostring(node.id), points = points })
+  end
   local function describe(count) return count == 1 and " (1 pt)" or " (" .. count .. " pts)" end
   for _, name in ipairs(type(req.removeNodeNames) == "table" and req.removeNodeNames or {}) do
-    local node = findTreeNode(name, hasPassive, function(n) return #n.depends end)
+    local node, isWholeName = findTreeNode(name, hasPassive, function(n) return #n.depends end)
     if node then
       local before = countPoints()
+      record("passive_remove", node, name, isWholeName)
       spec:DeallocNode(node)
+      applied[#applied].points = before - countPoints()
       table.insert(notes, "-Node: " .. node.dn .. describe(before - countPoints()))
     else
       leaveOut("passive " .. trimmed(name) .. " (not allocated on your tree)")
@@ -3986,7 +3992,7 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
   local beforeAdding = {}
   for id in pairs(spec.allocNodes) do beforeAdding[id] = true end
   for _, name in ipairs(type(req.addNodeNames) == "table" and req.addNodeNames or {}) do
-    local node = findTreeNode(name, isOpen, function(n) return n.pathDist or 1000 end)
+    local node, isWholeName = findTreeNode(name, isOpen, function(n) return n.pathDist or 1000 end)
     if node then
       local before, had = countPoints(), {}
       for id, n in pairs(spec.allocNodes) do had[id] = n.dn end
@@ -4003,14 +4009,17 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
           if not now or now.isMultipleChoiceVariant and now.dn ~= n then table.insert(gone, n) end
         end
         table.sort(gone)
+        record("passive_add", node, name, isWholeName, countPoints() - before)
         table.insert(notes, "+Node: " .. title .. describe(countPoints() - before) .. (gone[1] and " instead of " .. table.concat(gone, " and ") or ""))
       else
         leaveOut("passive " .. node.dn .. " (not reachable from your tree)")
       end
     else
-      local existing = findTreeNode(name, hasPassive, function() return 0 end)
+      local existing, isExisting = findTreeNode(name, hasPassive, function() return 0 end)
       if not existing or beforeAdding[existing.id] then
         leaveOut("passive " .. trimmed(name) .. (existing and " (you already have it)" or " (not found)"))
+      else
+        record("passive_add", existing, name, isExisting, 0) -- It lies on the way to one before it.
       end
     end
   end
@@ -4042,6 +4051,147 @@ local function applyAnoint(notableName, test, notes, leaveOut, focusTick)
     if entry.slotObj == worn.slot then entry.missing = nil end
   end
   table.insert(notes, "Amulet anointment: " .. (replaced and replaced.nodes[1].dn .. " -> " or "") .. node.dn)
+end
+
+-- The proof the Hub needs before it may call a plan of items and passives measured: exactly what was changed, the worn
+-- anointments and the damage of every enabled skill, before and after. A plan that also changes gems, an anointment or combat
+-- settings gets none, and neither does one that was only partly calculated.
+local planProof = { MAX_SECONDS = 7 }
+
+-- By the words on the items, which is also how an import names them. What a jewel in the tree allocates is no anointment.
+function planProof.anoints()
+  local names, seen = {}, {}
+  for _, slot in ipairs(build.itemsTab.orderedSlots) do
+    local item = not slot.nodeId and build.itemsTab.items[slot.selItemId]
+    for _, list in ipairs(item and { item.enchantModLines, item.implicitModLines, item.explicitModLines } or {}) do
+      for _, modLine in ipairs(list) do
+        local name = tostring(modLine.line):match("^Allocates (.+)$")
+        if name and not seen[name] and item:CheckModLineVariant(modLine) then
+          seen[name] = true
+          table.insert(names, name)
+        end
+      end
+    end
+  end
+  return names
+end
+
+-- The damage of one gem: its best effect, or the one measured before the change. A recognised gem without damage has 0.
+function planProof.measureGem(grp, gem, effectName, deadline)
+  local best = { value = 0, metric = "DPS", dps = 0, average = 0 }
+  local candidates, same = {}, {}
+  for i, skill in ipairs(grp.displaySkillList or {}) do
+    if skill.activeEffect.srcInstance == gem then
+      table.insert(candidates, i)
+      if skill.activeEffect.grantedEffect.name == effectName then table.insert(same, i) end
+    end
+  end
+  for _, i in ipairs(#same > 0 and same or candidates) do
+    if os.clock() > deadline then error("The skills of this build take too long to compare", 0) end
+    build.mainSocketGroup = socketGroupIndexOf(grp)
+    grp.mainActiveSkill, grp.mainActiveSkillCalcs = i, i
+    rebuildCalcs()
+    local skill = (grp.displaySkillList or {})[i]
+    local score = extractSkillScore(build.calcsTab.mainOutput)
+    if skill and build.calcsTab.mainEnv.player.mainSkill.socketGroup == grp
+      and (not best.effectName or score.rawDps > best.dps + 0.01 or best.dps < 1 and score.rawDps < 1 and score.rawAvg > best.average + 0.01) then
+      local isHit = score.averageMode or score.rawDps < 1 and score.rawAvg >= 1
+      best = { value = round1(isHit and score.rawAvg or score.rawDps), metric = isHit and "Avg Hit" or "DPS",
+        dps = score.rawDps, average = score.rawAvg, effectName = skill.activeEffect.grantedEffect.name }
+    end
+  end
+  return best
+end
+
+-- Every enabled active gem, or nil when one of them cannot be measured. `earlier` are the rows from before the change: PoB2
+-- renumbers groups when items grant skills, so a skill keeps the number it had.
+function planProof.skills(earlier)
+  local selection, deadline = saveSkillSelectionState(), os.clock() + planProof.MAX_SECONDS
+  local rows, groups, claimed, used = {}, {}, {}, {}
+  for i, grp in ipairs(build.skillsTab.socketGroupList) do groups[i] = grp end
+  local function isSameSkill(row, grp, name)
+    return not claimed[row] and row.name == name and (row.group == grp
+      or not socketGroupIndexOf(row.group) and row.group.source == grp.source and row.group.slot == grp.slot)
+  end
+  local ok = pcall(function()
+    for i, grp in ipairs(groups) do
+      for _, gem in ipairs(grp.enabled ~= false and grp.gemList or {}) do
+        if gem.enabled ~= false and not gem.gemData and not (gem.grantedEffect or gem.skillId) then error("An unknown gem", 0) end
+        if gem.enabled ~= false and not (gem.gemData and isSupportGem(gem.gemData) or gem.grantedEffect and gem.grantedEffect.support) then
+          local name, known = gemInstanceName(gem), nil
+          for _, row in ipairs(earlier or {}) do
+            if isSameSkill(row, grp, name) then known = row break end
+          end
+          if known then claimed[known] = true end
+          local best = planProof.measureGem(grp, gem, known and known.effectName, deadline)
+          -- Nothing is nothing in either unit.
+          if known and best.value == 0 then best.metric = known.metric elseif known and known.value == 0 then known.metric = best.metric end
+          local index = known and known.socketGroupIndex or i
+          while used[name .. index] do index = index + 1 end
+          used[name .. index] = true
+          table.insert(rows, { group = grp, effectName = best.effectName, name = name, socketGroupIndex = index,
+            enabled = true, value = best.value, metric = best.metric })
+        end
+      end
+    end
+  end)
+  restoreSkillSelectionState(selection)
+  return ok and rows or nil
+end
+
+function planProof.capture(earlier)
+  local skills = planProof.skills(earlier and earlier.skills)
+  return skills and { skills = skills, anoints = planProof.anoints() } or nil
+end
+
+-- Before any change. Nil when the request asks for something this proof does not describe.
+function planProof.begin(req, entries)
+  local function isGiven(list) return type(list) == "table" and next(list) ~= nil end
+  if isGiven(req.gemChanges) or isGiven(req.configOverrides) or trimmed(req.addSupportName) ~= "" or trimmed(req.removeSupportName) ~= ""
+    or trimmed(req.anointNotable) ~= "" or #entries == 0 and not isGiven(req.addNodeNames) and not isGiven(req.removeNodeNames) then return nil end
+  return planProof.capture()
+end
+
+-- What was really changed, including what PoB2 took off by itself.
+function planProof.changes(test, passives)
+  local list = {}
+  local function itemName(item) return item and tostring(item.title or item.name or item.baseName or "") or "" end
+  local function takenOff(slot, item)
+    table.insert(list, { kind = "gear_swap", slot = slotTitle(slot), fromName = itemName(item), remove = true })
+  end
+  local isTested = {}
+  for _, entry in ipairs(test.worn) do
+    isTested[entry.slotObj] = true
+    table.insert(list, { kind = "gear_swap", slot = slotTitle(entry.slotObj), fromName = itemName(build.itemsTab.items[entry.replacedId]),
+      itemName = itemName(entry.item), remove = false })
+  end
+  for _, off in ipairs(test.offHands or {}) do
+    if off.slotObj.selItemId == 0 then takenOff(off.slotObj, off.item) end
+  end
+  for slot, charm in pairs(test.charms) do
+    if slot.selItemId == 0 and not isTested[slot] then takenOff(slot, charm) end
+  end
+  for _, change in ipairs(passives) do table.insert(list, change) end
+  return list
+end
+
+function planProof.report(res, req, test, passives, before, after)
+  if not before or not after or res.partiallyApplied or res.failedItemCount > 0 or #res.unrecognizedMods > 0 then return end
+  local changes = planProof.changes(test, passives)
+  if #changes == 0 then return end
+  local function rowsOf(skills)
+    local rows = {}
+    for i, row in ipairs(skills) do
+      rows[i] = { name = row.name, socketGroupIndex = row.socketGroupIndex, enabled = row.enabled, value = row.value, metric = row.metric }
+    end
+    return rows
+  end
+  res.source = "pob2"
+  res.measurementType = #test.worn == 0 and "passives" or #passives == 0 and "whole_item" or "combined"
+  res.characterName = trimmed(req.characterName) ~= "" and trimmed(req.characterName) or nil
+  res.changes = changes
+  res.anointments = { before = before.anoints, after = after.anoints }
+  res.skills = { before = rowsOf(before.skills), after = rowsOf(after.skills) }
 end
 
 local function simulateWhatIf(req)
@@ -4105,6 +4255,7 @@ local function simulateWhatIf(req)
     or trimmed(req.itemText) ~= "" and { { slot = req.slot, itemText = req.itemText } } or {}
   buildChanged = true
   local test = readTestItems(entries)
+  local proofBefore, appliedPassives = planProof.begin(req, entries), {}
   local pinned, before = pinTargetSkillGroups(targetGroups, enable, named)
 
   -- Track the actual group and gem instance, not the spell name. Otherwise a
@@ -4240,7 +4391,7 @@ local function simulateWhatIf(req)
     if gem then table.insert(changedGems, { group = grp, gem = gem, activated = tostring(ch.action):lower() ~= "setlevel" }) end
   end
   for grp in pairs(changedGroups) do build.skillsTab:ProcessSocketGroup(grp) end
-  applyPassiveChanges(req, before.weaponSet, notes, leaveOut)
+  applyPassiveChanges(req, before.weaponSet, notes, leaveOut, appliedPassives)
   if #test.items > 0 then
     -- Passives decide which weapons can be worn together.
     if #notes > 0 then rebuildCalcs() end
@@ -4404,6 +4555,7 @@ local function simulateWhatIf(req)
   end
 
   local after = measurePinnedGroups(pinned)
+  local proofAfter = proofBefore and #unapplied == 0 and #test.leftOut == 0 and planProof.capture(proofBefore) or nil
 
   -- Numbers for one skill say nothing about the damage of another.
   local isMeasured, measuredNames = {}, {}
@@ -4527,6 +4679,8 @@ local function simulateWhatIf(req)
   res.exportErr = exportErr
   res.appliedItemCount = appliedItemCount
   res.failedItemCount = #test.leftOut
+  res.notApplied, res.partiallyApplied = false, #unapplied > 0 or #test.leftOut > 0
+  planProof.report(res, req, test, appliedPassives, proofBefore, proofAfter)
   return res
 end
 
@@ -4538,8 +4692,9 @@ local function matchRank(query, name, otherText)
   return otherText:lower():find(query, 1, true) and 1 or nil
 end
 
--- The best results of a search. Many passives only differ in their place on the tree: the closest one stands for all.
-local function takeBestMatches(results, limit)
+-- The best results of a search. Many passives only differ in their place on the tree: the closest one stands for all, unless
+-- `keepEach` asks for every one, as a list of what the character has does.
+local function takeBestMatches(results, limit, keepEach)
   table.sort(results, function(a, b)
     if a.rank ~= b.rank then return a.rank > b.rank end
     if a.order ~= b.order then return a.order < b.order end
@@ -4548,7 +4703,8 @@ local function takeBestMatches(results, limit)
   end)
   local best, seen = {}, {}
   for _, row in ipairs(results) do
-    local key = row.name .. tostring(row.allocated) .. (row.stats and table.concat(row.stats, " ") or row.description or row.base)
+    local key = row.name .. tostring(row.allocated) .. (row.stats and table.concat(row.stats, " ") or tostring(row.description or row.base or ""))
+      .. (keepEach and " #" .. tostring(row.id or "") or "")
     if #best < limit and not seen[key] then
       seen[key] = true
       row.rank, row.order = nil, nil
@@ -5081,7 +5237,7 @@ local function queryPobData(req)
       end
     end
     local total = #results
-    local selected = takeBestMatches(results, limit)
+    local selected = takeBestMatches(results, limit, req.allocatedOnly == true)
     return { ok = true, queryType = "nodes", query = req.query or "", matchCount = total,
       totalResults = total, truncated = #selected < total, results = selected }
   elseif qType == "uniques" then

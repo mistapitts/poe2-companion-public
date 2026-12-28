@@ -523,3 +523,120 @@ test('RC2-11 the correction form saves "because" notes for provider answers as w
   await trusted(page,byText(page,'Save for this character'));
   assert.equal(page.app.pobBridge.loadCharacterMemory('Hero').habitNotes.find(row=>row.entityKind==='playstyle').rationale,words);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// RC2 audit findings
+// ---------------------------------------------------------------------------------------------------------------
+// Recorded from pob_worker.lua with a real Path of Building 2: a ring swap that costs 250 of 500 Energy Shield. Only the nested
+// "defense" tables are left out.
+const workerResponse={"after":{"accuracy":662,"ailmentThreshold":665,"armour":0,"armourToEle":0,"averageDamage":413.4,"blockChance":0,"chaosImmune":false,"chaosInoculation":false,"chaosMaxHit":2075,"chaosRes":0,"chaosResMax":75,"coldMaxHit":1667,"coldRes":-32,"coldResMax":75,"combinedDps":921.3,"critChance":9,"critMulti":220,"deflectChance":0,"deflectEffect":40,"dex":7,"energyShield":250,"esLeech":0,"esRecharge":31.3,"esRechargeDelay":4,"esRegen":0,"evadeChance":0,"evasion":7,"fireMaxHit":2157,"fireRes":-2,"fireResMax":75,"fullDps":0,"hitChance":100,"int":55,"life":1330,"lifeLeech":0,"lifeRegen":0,"lightningMaxHit":1401,"lightningRes":-57,"lightningResMax":75,"mana":620,"manaCost":62,"manaCostPerSec":138.2,"manaLeech":0,"manaRegen":18.5,"moveSpeedPct":-3,"netManaRegen":-119.7,"physMaxHit":2200,"primaryMetricLabel":"DPS","projectileEvadeChance":0,"speed":2.2,"spirit":61,"spiritUnreserved":-39,"str":62,"stunThreshold":1330,"totalDotDps":0,"totalDps":921.3,"totalEhp":1694,"ward":0,"wardRegen":0},"anointments":{"after":["Honed Blade"],"before":["Honed Blade"]},"appliedItemCount":1,"before":{"accuracy":662,"ailmentThreshold":635,"armour":0,"armourToEle":0,"averageDamage":413.4,"blockChance":0,"chaosImmune":false,"chaosInoculation":false,"chaosMaxHit":2140,"chaosRes":0,"chaosResMax":75,"coldMaxHit":1811,"coldRes":-32,"coldResMax":75,"combinedDps":921.3,"critChance":9,"critMulti":220,"deflectChance":0,"deflectEffect":40,"dex":7,"energyShield":500,"esLeech":0,"esRecharge":62.5,"esRechargeDelay":4,"esRegen":0,"evadeChance":0,"evasion":7,"fireMaxHit":2343,"fireRes":-2,"fireResMax":75,"fullDps":0,"hitChance":100,"int":55,"life":1270,"lifeLeech":0,"lifeRegen":0,"lightningMaxHit":1522,"lightningRes":-57,"lightningResMax":75,"mana":620,"manaCost":62,"manaCostPerSec":138.2,"manaLeech":0,"manaRegen":18.5,"moveSpeedPct":-3,"netManaRegen":-119.7,"physMaxHit":2390,"primaryMetricLabel":"DPS","projectileEvadeChance":0,"speed":2.2,"spirit":61,"spiritUnreserved":-39,"str":62,"stunThreshold":1270,"totalDotDps":0,"totalDps":921.3,"totalEhp":1777,"ward":0,"wardRegen":0},"changes":[{"fromName":"Res Ring","itemName":"Better Band","kind":"gear_swap","remove":false,"slot":"Ring 1"}],"characterName":"Fixture Ritualist","dpsDeltaPct":0,"dpsMetricLabel":"DPS","ehpDeltaPct":-4.7,"esDelta":-250,"failedItemCount":0,"fromZero":false,"lifeDelta":60,"lostSkills":[],"lostTriggers":[],"manaDelta":0,"manaSustainDelta":{"costAfter":62,"costBefore":62,"costDiff":0,"netAfter":-119.7,"netBefore":-119.7,"regenAfter":18.5,"regenBefore":18.5},"measurementType":"whole_item","notApplied":false,"notes":["Equip Ring 1: Better Band, Gold Ring"],"offhandCleared":false,"ok":true,"partiallyApplied":false,"perSkill":[{"absDelta":0,"after":921.3,"before":921.3,"dpsDeltaPct":0,"fromZero":false,"metricLabel":"DPS","shortName":"Spark","skillName":"Spark","socketGroupIndex":1}],"remainingSkills":["Cast on Critical","Comet","Elemental Storm","Orb of Storms","Spark"],"removedSkillGroups":[],"resDeltas":{"chaos":0,"cold":0,"fire":0,"lightning":0},"skills":{"after":[{"enabled":true,"metric":"DPS","name":"Spark","socketGroupIndex":1,"value":921.3},{"enabled":true,"metric":"DPS","name":"Orb of Storms","socketGroupIndex":2,"value":601.1},{"enabled":true,"metric":"DPS","name":"Cast on Critical","socketGroupIndex":3,"value":0},{"enabled":true,"metric":"Avg Hit","name":"Comet","socketGroupIndex":3,"value":2013.3},{"enabled":true,"metric":"DPS","name":"Elemental Storm","socketGroupIndex":4,"value":0}],"before":[{"enabled":true,"metric":"DPS","name":"Spark","socketGroupIndex":1,"value":921.3},{"enabled":true,"metric":"DPS","name":"Orb of Storms","socketGroupIndex":2,"value":601.1},{"enabled":true,"metric":"DPS","name":"Cast on Critical","socketGroupIndex":3,"value":0},{"enabled":true,"metric":"Avg Hit","name":"Comet","socketGroupIndex":3,"value":2013.3},{"enabled":true,"metric":"DPS","name":"Elemental Storm","socketGroupIndex":4,"value":0}]},"slots":["Ring 1"],"source":"pob2","unapplied":[],"unrecognizedMods":[],"warnings":[]};
+const workerBuild={characterName:'Fixture Ritualist',level:90,stats:{str:62,dex:7,int:55,energyShield:500,life:1270},
+  equipped:{'Ring 1':{name:'Res Ring',baseType:'Gold Ring'},Amulet:{name:'Test Amulet',mods:['Allocates Honed Blade']}},
+  skills:[['Spark'],['Orb of Storms'],['Cast on Critical',['Comet']],['Elemental Storm']].map(([name,triggeredSkills=[]],i)=>({socketGroupIndex:i+1,enabled:true,activeSkill:{name,isSupport:false},triggeredSkills}))};
+const ringRequest={kind:'whatif',label:'Better ring',slot:'Ring 1',itemText:'Rarity: RARE\nBetter Band\nGold Ring\nItem Level: 80\n+60 to maximum Life'};
+const ringPlan={own:workerBuild,answer:'Equip Better Band in Ring 1.',changes:[{kind:'gear_swap',slot:'Ring 1',itemName:'Better Band'}],simRequests:[ringRequest]};
+
+test('RC3-01 what the desktop worker really returns proves that a swap halves the Energy Shield',async t=>{
+  // Through the engine wrapper, as the desktop does it.
+  const {Pob2HeadlessEngine}=require('../overlay/pob-engine');
+  const engine=new Pob2HeadlessEngine();
+  engine.sendCommand=async command=>{ assert.equal(command.cmd,'SIMULATE_WHATIF'); return structuredClone(workerResponse); };
+  const measured=await engine.simulateWhatIf('<PathOfBuilding2/>',{...ringRequest,characterName:'Fixture Ritualist'});
+  assert.deepEqual(measured,workerResponse,'Nothing of the proof is lost or added on the way');
+  const row=more=>({...measured,...more,kind:'whatif',label:'Better ring'});
+  const {result}=await askWithSims(t,{...ringPlan,simulationResults:[row()]});
+  assert.deepEqual(codesOf(result),['net_swap_worse']);
+  assert.match(result.answer,/Check before making these changes[\s\S]*gives up Energy Shield/);
+  assert.deepEqual(result.coachBugBundle.checks,[{code:'net_swap_worse'}]);
+  for (const [name,more] of Object.entries({
+    'left something out':{partiallyApplied:true},'not applied':{notApplied:true},'an item failed':{failedItemCount:1},'an unread modifier':{unrecognizedMods:['x']},
+    'another item':{changes:[{...workerResponse.changes[0],itemName:'Other Band'}]},'something else came off too':{changes:[...workerResponse.changes,{kind:'gear_swap',slot:'Weapon 2',fromName:'Shield',remove:true}]},
+    'another character':{characterName:'Somebody Else'},'no proof':{source:undefined,changes:undefined,skills:undefined,anointments:undefined,measurementType:undefined},
+  })) assert.deepEqual(codesOf((await askWithSims(t,{...ringPlan,simulationResults:[row(more)]})).result),['gear_unverified'],name);
+});
+
+test('RC3-02 freshly measured attributes beat the imported ones',async t=>{
+  const own={...build,stats:{...build.stats,int:100}};
+  const simRequests=[{kind:'query',label:'My stats',queryType:'stats'}];
+  const row={ok:true,kind:'query',label:'My stats',queryType:'stats',stats:{str:112,dex:165,int:65}};
+  const plan={own,simRequests,answer:'Raise Elemental Weakness to level 18.',changes:[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}]};
+  const {result}=await askWithSims(t,{...plan,simulationResults:[row]});
+  assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',65,90]]);
+  assert.deepEqual(result.coachBugBundle.lookups,[{tool:'get_character_stats',status:'returned'}]);
+  for (const more of [{label:'Other'},{characterName:'Somebody Else'},{ok:false},{queryType:'skills'},{stats:null}]) {
+    assert.deepEqual(codesOf((await askWithSims(t,{...plan,simulationResults:[{...row,...more}]})).result),[],JSON.stringify(more));
+  }
+});
+
+test('RC3-03 naming the web is no consent, and a written refusal beats the ticked box',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const toolsFor=async(question,webSearch)=>{ await hub.ask({question,webSearch}); return hub.calls.at(-1).tools; };
+  assert.equal(await toolsFor('Can I use this build online?',false),undefined);
+  assert.equal(await toolsFor('I use the web version of Path of Building. Why did my damage fall?',false),undefined);
+  assert.equal(await toolsFor('Do not look anything up. Just use my build.',true),undefined);
+  assert.deepEqual(await toolsFor('Can I use this build online?',true),[{google_search:{}}],'The box is consent');
+  assert.deepEqual(await toolsFor('Look up online how this boss works.',false),[{google_search:{}}]);
+});
+
+test('RC3-05 a changed tree jewel and charm show up in the comparison with a saved build',async t=>{
+  const own=(name,strength,charm)=>({...imported(name,108),jewels:[{slot:'Tree Jewel 12345',nodeId:'12345',name:'Fixture Jewel',baseType:'Ruby',mods:['+'+strength+' to Strength']}],
+    charms:[{slot:'Charm 1',name:charm,baseType:charm}]});
+  const page=await openHero(t,{subTab:'coach',settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},ai:[sampleAnswer],
+    builds:[own('Hero',5,'Dousing Charm'),own(savedName,20,'Thawing Charm')]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.deepEqual([saved.jewels[0].slot,saved.charms[0].name,saved.equipmentComplete],['Tree Jewel 12345','Thawing Charm',true]);
+  await ask(page,'Compare my current setup with fixture lightning spear.');
+  const comparison=page.prompts.at(-1).split('[Saved Build Comparison]')[1];
+  assert.match(comparison,/Charms: Charm 1: Thawing Charm → Dousing Charm/);
+  assert.match(comparison,/Jewels: Tree Jewel 12345: Fixture Jewel → Fixture Jewel \(now \+5 to Strength; previously \+20 to Strength\)/);
+});
+
+test('RC3-05 malformed or too many jewels and charms make the saved gear incomplete',async t=>{
+  const base=imported(savedName,212), jewel=i=>({slot:'Tree Jewel '+i,name:'Fixture Jewel'});
+  for (const [name,more] of Object.entries({'not a jewel slot':{jewels:[jewel(1),{slot:'Pocket',name:'x'}]},'no list':{charms:'x'},'markup':{charms:[{slot:'Charm 1',name:'<b>x</b>'}]},
+    'too many':{jewels:Array.from({length:31},(_,i)=>jewel(i+1))}})) {
+    const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),{...base,...more}]});
+    const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+    assert.equal(saved.equipmentComplete,false,name);
+    assert.ok((saved.jewels || []).length<=30);
+  }
+});
+
+test('RC3-07 eight unmeasured items cannot hide a gem the character cannot use',async t=>{
+  const slots=['Weapon 1','Weapon 2','Helmet','Body Armour','Gloves','Boots','Belt','Amulet'];
+  const own={...build,stats:{...build.stats,int:65},equipped:Object.fromEntries(slots.map(slot=>[slot,{name:'Fixture '+slot}]))};
+  const hub=await makeHub(t,{response:{answer:'Here is the full plan.',changes:[...slots.map(slot=>({kind:'gear_swap',slot,itemName:'New '+slot})),
+    {kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}]}});
+  const result=await hub.ask({build:own,question:'What should I replace?'});
+  assert.match(result.answer,/Check before making these changes\*\*\n- Elemental Weakness at level 18 needs 90 Intelligence; 65 /);
+  assert.match(result.answer,/\n- \(\+\d+ more checks\)$/);
+  assert.ok(result.coachBugBundle.checks.some(row=>row.code==='gem_attribute_shortfall'&&row.available===65));
+});
+
+test('RC3-08 sending a delivered answer again never drops what was found out about it',async t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const options={inboxDir:agentFolder(t),dataDir:agentFolder(t)};
+  const inbox=new AgentInboxManager(options);
+  const make=(more={})=>inbox.createQuestion({feature:'buildCoach',question:'Question: What now?',characterName:build.characterName,coachVerification:captureCoachVerification({build:proofBuild,...more})});
+  const plain='Here is my plan.\n\nIt makes you immune to **Chaos** damage.', changes=[{kind:'passive_add',nodeName:'Chaos Inoculation'}];
+  const warned=record=>{ assert.match(record.answer,/Check before making these changes[\s\S]*combined passive changes/); assert.ok(record.coachBugBundle.checks.some(row=>row.code==='passives_unverified')); return record; };
+  const {id}=make();
+  const first=warned(inbox.recordAnswer(id,{answer:plain,changes}));
+  for (const again of [{answer:first.answer},{answer:plain},{answer:plain.replace(/\n/g,'\r\n')+'  '},{answer:plain,changes:[]},{answer:first.answer,agentName:'Another name'},{answer:first.answer,title:'New title'}]) {
+    warned(inbox.recordAnswer(id,again));
+  }
+  warned(new AgentInboxManager(options).recordAnswer(id,{answer:first.answer}));
+  // Another list of changes adds its own checks and does not clear the first ones.
+  const other=warned(inbox.recordAnswer(id,{answer:plain,changes:[{kind:'gear_swap',slot:'Ring 1',itemName:'Better Band'}]}));
+  assert.ok(other.coachBugBundle.checks.some(row=>row.code==='gear_unverified'));
+  assert.equal(other.answer.split('Check before making these changes').length,2);
+  // A different answer is judged on its own.
+  assert.doesNotMatch(inbox.recordAnswer(id,{answer:'Keep your current build.'}).answer,/Check before/);
+  // The same plan, now measured in full, replaces the open check.
+  const better=planProof({after:{...proofBuild.stats,energyShield:600}});
+  const proven=make({wholePlanProofs:[{tool:'run_pob_whatif',ok:true,data:better}]}).id;
+  inbox.recordAnswer(proven,{answer:'My plan.',changes:[{kind:'passive_remove',nodeName:'Another Node'}]});
+  const done=inbox.recordAnswer(proven,{answer:'My plan.',changes:[passiveChange]});
+  assert.deepEqual([done.answer,done.coachBugBundle.checks],['My plan.',[]]);
+});

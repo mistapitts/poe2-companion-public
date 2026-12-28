@@ -52,6 +52,32 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
 // The warnings the Hub adds. An agent that sends its delivered answer back does not get them twice.
 const ADDED_WARNINGS = /\s*\*\*Check before making these changes\*\*(?:\r?\n- [^\r\n]*)*/g;
 const withoutWarnings = answer => String(answer || '').replace(ADDED_WARNINGS, '').trim();
+// Line ends, spacing and Markdown emphasis differ between a file, the API and what was delivered.
+const wording = answer => withoutWarnings(answer).replace(/[*_`\s]+/g, ' ').trim();
+
+const WARNINGS_TITLE = '**Check before making these changes**';
+const warningLines = answer => (String(answer || '').match(ADDED_WARNINGS) || []).flatMap(block => block.match(/^- [^\r\n]*/gm) || []);
+
+/**
+ * An agent often sends an answer again without the list of changes it was checked by, or with another one. The same text is as
+ * unproven as it was, so what was found out about it stays: only a complete measurement of a plan with the same kinds of
+ * changes replaces it. Returns the answer and report to keep, or null when `checked` stands on its own.
+ */
+function keepEarlierCheck(previous, { answer, guardedAnswer, changes, checked }) {
+  const report = previous?.coachBugBundle, earlier = array(report?.checks);
+  const before = wording(previous?.answer);
+  if (!earlier.length || !before || ![answer, guardedAnswer].some(text => wording(text) === before)) return null;
+  if (!array(changes).length) return { answer: previous.answer, coachBugBundle: report };
+  const found = array(checked.coachBugBundle?.checks), kinds = array(checked.coachBugBundle?.changes).map(row => row.kind);
+  const isSamePlan = array(report.changes).every(row => { const at = kinds.indexOf(row.kind); if (at >= 0) kinds.splice(at, 1); return at >= 0; });
+  if (checked.isProven && isSamePlan) return null;
+  const known = new Set(found.map(row => JSON.stringify(row)));
+  const missing = earlier.filter(row => !known.has(JSON.stringify(row)));
+  if (!missing.length) return null;
+  const lines = [...new Set([...warningLines(previous.answer), ...warningLines(checked.warningText)])];
+  return { answer: [withoutWarnings(guardedAnswer), [WARNINGS_TITLE, ...lines].join('\n')].join('\n\n'),
+    coachBugBundle: { ...checked.coachBugBundle, checks: [...missing, ...found].slice(0, 16) } };
+}
 
 /** The same checks an AI provider's answer gets. Without a captured build nothing counts as known, so changes stay unverified. */
 function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}) {
@@ -62,7 +88,8 @@ function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}
     warningText: formatVerificationWarnings(verification),
     coachBugBundle: buildRedactedCoachBugBundle({ build, verification, lookups: [...lookups, ...proofs], changes }),
     importedAt: build.importedAt || null,
+    isProven: verification.ok && verification.attributesMeasured,
   };
 }
 
-module.exports = { captureCoachVerification, verifyAgentCoachAnswer, withoutWarnings };
+module.exports = { captureCoachVerification, verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck };

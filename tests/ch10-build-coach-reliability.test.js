@@ -161,3 +161,23 @@ test('RC2-06 verified lookups join the build without changing it, and unusable r
     assert.doesNotMatch(formatVerifiedCoachSimContext({build,verifiedRequests,simulationResults:bad}),/Crystal Elixir — /);
   }
 });
+
+test('RC3-01 RC3-04 RC3-06 the native worker sends the whole-plan proof, every allocated passive, and gems without a description',()=>{
+  const worker=read('overlay/pob-headless/pob_worker.lua').replace(/\r\n/g,'\n');
+  const body=(from,to)=>{ const start=worker.indexOf(from); assert.ok(start>=0,from); return worker.slice(start,worker.indexOf(to,start)); };
+  const report=body('function planProof.report(','\nend');
+  assert.match(report,/if not before or not after or res\.partiallyApplied or res\.failedItemCount > 0 or #res\.unrecognizedMods > 0 then return end[\s\S]*res\.source = "pob2"/,'Incomplete results get no proof');
+  assert.match(report,/#test\.worn == 0 and "passives" or #passives == 0 and "whole_item" or "combined"/);
+  for (const field of ['measurementType','characterName','changes','anointments','skills']) assert.ok(report.includes('res.'+field+' = '),field);
+  const begin=body('function planProof.begin(','\nend');
+  for (const field of ['gemChanges','configOverrides','addSupportName','removeSupportName','anointNotable']) assert.ok(begin.includes('req.'+field),field);
+  const whatIf=body('local function simulateWhatIf(req)','\nend');
+  assert.ok(whatIf.indexOf('planProof.begin(')<whatIf.indexOf('applyPassiveChanges('),'Measured before anything changes');
+  assert.ok(whatIf.indexOf('planProof.capture(proofBefore)')<whatIf.indexOf('warnMissingExtras('),'and before the test with added runes and anointments');
+
+  const best=body('local function takeBestMatches(','\nend');
+  assert.match(best,/tostring\(row\.description or row\.base or ""\)/);
+  assert.match(best,/keepEach and " #" \.\. tostring\(row\.id or ""\)/);
+  assert.match(worker,/takeBestMatches\(results, limit, req\.allocatedOnly == true\)/);
+  assert.match(read('overlay/pob-headless/coach_synergy.lua'),/type\(effect\.description\) == "string" and effect\.description ~= "" and effect\.description or gd\.description/);
+});

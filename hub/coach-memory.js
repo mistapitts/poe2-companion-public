@@ -647,13 +647,16 @@ const REPORT_TOOLS = new Set(['get_character_stats','get_equipped_gear','get_ski
 const REPORT_CHANGE_KINDS = new Set(['gem_level','gear_swap','passive_add','passive_remove']);
 const reportNum=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max?v:undefined;
 
+// In the order they were found, unless they do not all fit: then the proven problems come first.
+const reportWarnings=rows=>!Array.isArray(rows)?[]:rows.length<=16?rows:require('./coach-action-verifier').byImportance(rows);
+
 /** Allowlist only small enums and bounded numbers. No names, supplied prose, IDs, paths, or raw records. */
 function buildRedactedCoachBugBundle({ build, verification, lookups, changes, actualExecutionMode }={}) {
   const rawStats=build?.stats?.stats ?? build?.stats;
   const level=reportNum(build?.level ?? build?.character?.level,1,100);
   const character=Object.fromEntries([['level',level],...['str','dex','int'].map(k=>[k,reportNum(rawStats?.[k],0,10000)])]
     .filter(([,value])=>value!==undefined));
-  const checks=(Array.isArray(verification?.warnings)?verification.warnings:[]).slice(0,16).flatMap(w=>{
+  const checks=reportWarnings(verification?.warnings).slice(0,16).flatMap(w=>{
     if (!REPORT_CHECKS.has(w?.code)) return [];
     const warning={code:w.code};
     if (['str','dex','int'].includes(w.attribute)) warning.attribute=w.attribute;

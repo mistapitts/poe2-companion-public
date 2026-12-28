@@ -53,23 +53,30 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
     .filter(row=>row.matches.size===1).map(row=>[...row.matches][0]))];
 }
 
+// Which list of its own an import keeps this slot in, or ''.
+const listKind = key => /^flask\b/.test(key) ? 'flask' : /^charm\b/.test(key) ? 'charm' : /^(?:tree )?jewel\b/.test(key) ? 'jewel' : '';
+
 function slotted(build) {
   const worn = [build?.equipped, build?.gear?.gear, build?.gear].find(record);
   const rows = new Map();
   for (const [slot,item] of Object.entries(worn || {}).slice(0,80)) {
-    if (record(item) && /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|jewel)\b/i.test(slot)) {
+    if (record(item) && /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree\s+)?jewel)\b/i.test(slot)) {
       rows.set(norm(slot), {slot:quote(slot),item});
     }
   }
-  for (const item of array(build?.flasks).slice(0,12)) {
-    const slot = clean(item?.slot);
-    if (!/^flask\b/i.test(slot)) continue;
-    const old = rows.get(norm(slot));
-    if (!old || norm(nameOf(old.item)) === norm(nameOf(item))) rows.set(norm(slot), {slot:quote(slot),item:{...old?.item,...item}});
+  // Saves without a list of flasks, charms or jewels say nothing about them. That is not the same as empty slots.
+  const known = {};
+  for (const [kind,max] of [['flask',12],['charm',12],['jewel',30]]) {
+    const list = build?.[kind+'s'];
+    for (const item of array(list).slice(0,max)) {
+      const slot = clean(item?.slot);
+      if (listKind(norm(slot)) !== kind) continue;
+      const old = rows.get(norm(slot));
+      if (!old || norm(nameOf(old.item)) === norm(nameOf(item))) rows.set(norm(slot), {slot:quote(slot),item:{...old?.item,...item}});
+    }
+    known[kind] = Array.isArray(list) ? list.length<=max : [...rows.keys()].some(key=>listKind(key)===kind);
   }
-  // Saves without a flask list say nothing about flasks. That is not the same as empty flask slots.
-  const flasksKnown=Array.isArray(build?.flasks) || [...rows.keys()].some(key=>/^flask\b/.test(key));
-  return {rows, flasksKnown, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
+  return {rows, known, complete:!!worn && build?.equipmentComplete !== false && build?.gear?.equipmentComplete !== false && !build?.localSizeLimit?.omittedGearSlots?.length};
 }
 
 function itemShape(item) {
@@ -81,7 +88,8 @@ function itemShape(item) {
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:quote(item?.flaskType || item?.type),
     traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
-    runes:sorted(array(item?.runes).slice(0,12).map(nameOf).filter(Boolean))};
+    // Two of the same rune are not one.
+    runes:array(item?.runes).slice(0,12).map(nameOf).filter(Boolean).sort(compare)};
 }
 const listDiff = (now, old) => ({added:now.filter(v=>!old.includes(v)),removed:old.filter(v=>!now.includes(v)),shared:now.filter(v=>old.includes(v))});
 const display = (rows,n=5) => rows.slice(0,n).join(', ') + (rows.length>n?' (+'+(rows.length-n)+' more)':'');
@@ -96,7 +104,8 @@ function diffGear(active, saved) {
   for (const key of [...keys.filter(isWeapon),...keys.filter(key=>!isWeapon(key))]) {
     const a=now.rows.get(key), b=old.rows.get(key), slot=a?.slot || b.slot;
     const out=/^flask\b/.test(key)?flasks:gear;
-    const known=side=>side.complete && (out===gear || side.flasksKnown);
+    const kind=listKind(key);
+    const known=side=>side.complete && (!kind || side.known[kind]);
     if ((!a && !known(now)) || (!b && !known(old))) { out.unknown.push(slot); continue; }
     const current=a && itemShape(a.item), previous=b && itemShape(b.item);
     const name = row => row ? row.name || row.base || 'unnamed item' : 'empty';
@@ -114,7 +123,9 @@ function diffGear(active, saved) {
     if (gain.length) details.push('now '+display(gain,3));
     if (loss.length) details.push('previously '+display(loss,3));
     if (previous?.base && current?.base && previous.base!==current.base) details.push(previous.base+' → '+current.base);
-    const anoints=listDiff(current?.anoints || [],previous?.anoints || []);
+    if (String(previous?.runes || '')!==String(current?.runes || '')) details.push('runes: '+(display(previous?.runes || [],4) || 'none')+' → '+(display(current?.runes || [],4) || 'none'));
+    // What a jewel allocates is no anoint. It is among the modifiers above.
+    const anoints=kind==='jewel' ? listDiff([],[]) : listDiff(current?.anoints || [],previous?.anoints || []);
     if (anoints.removed.length) details.push('lost anoints: '+display(anoints.removed));
     if (anoints.added.length) details.push('new anoints: '+display(anoints.added));
     if (out===flasks) details.push(activeText(previous)+' → '+activeText(current));
@@ -199,7 +210,7 @@ function passiveShape(build) {
     }
     for (const row of array(source?.notableNames).slice(0,200)) {const name=nameOf(row); if (name) names.add(name);}
   }
-  const labels = [...slotted(build).rows.values()].flatMap(v=>itemShape(v.item).anoints);
+  const labels = [...slotted(build).rows].filter(([key])=>listKind(key)!=='jewel').flatMap(([,v])=>itemShape(v.item).anoints);
   const count = [receipt.allocatedCount,receipt.totalAllocated,build?.passiveNodeCount].find(n=>Number.isSafeInteger(n)&&n>=0);
   return {ids:[...ids].sort(compare),notables:sorted(names),anoints:sorted(labels),
     count:count ?? (ids.size || null),
@@ -219,7 +230,9 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     notables.shared.length?'notables: '+display(notables.shared):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
   const lines=['Compared with '+label+' (saved → current, using the reported details).',
     'Unchanged from '+label+': '+(unchanged.join('; ') || 'nothing could be confirmed from the available details')+'.'];
-  for (const [section,record] of [['Gear',gear],['Flasks',flasks],['Skills',skills]]) {
+  // Charms and jewels get lines of their own, so that a long list of other gear cannot hide them.
+  const part=kind=>Object.fromEntries(['changed','unknown'].map(field=>[field,gear[field].filter(row=>listKind(norm(row.split(':')[0]))===kind)]));
+  for (const [section,record] of [['Gear',part('')],['Charms',part('charm')],['Jewels',part('jewel')],['Flasks',flasks],['Skills',skills]]) {
     if (record.changed.length) lines.push(section+': '+display(record.changed,5)+'.');
     if (record.unknown.length) lines.push(section+' not fully reported: '+display(record.unknown,4)+'.');
   }

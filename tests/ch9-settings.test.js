@@ -14,7 +14,9 @@ const css = read('overlay','renderer','styles.css');
 test('only the main Edit Goals control remains; settings use two columns and a responsive single-column fallback', () => {
   assert.equal((html.match(/id="build-coach-goals-btn"/g) || []).length, 1);
   assert.doesNotMatch(html, /id="build-(?:goal|intake)-edit-btn"/);
-  assert.match(html, /Your PC Only/);
+  // Personal Settings says it all; no section repeats whose settings they are.
+  assert.doesNotMatch(html + app, /Your PC Only/);
+  assert.doesNotMatch(html + css, /settings-scope-badge/);
   assert.match(css, /\.settings-scope-grid\s*\{[^}]*grid-template-columns:repeat\(2,/);
   assert.match(css, /@media \(max-width:850px\).*settings-scope-grid\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
 });
@@ -66,7 +68,7 @@ test('Public keeps local AI setup and does not introduce shared host controls or
 test('the shared focus amendment adds no Squad policy, auth panels or per-server override controls to Public', () => {
   assert.doesNotMatch(html, /id="(?:settings-server-admin-section|settings-admin-overrides-section|squad-model-policy-matrix|unlock-admin-btn)"/);
   assert.doesNotMatch(app, /\b(?:userCoachPreferences|adminPersonalOverride|askAiAllowedModels|coachAllowedModels)\b/);
-  assert.match(html, /Your PC Only/);
+  assert.match(html, /<div id="settings-form"[^>]*settings-scope-grid/);
 });
 
 function chatScrollFixture() {

@@ -1031,6 +1031,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     if (stillFocused) externalAppBackgrounded = false;
   };
   backdropPending = true;
+  let keepPointTarget = false;
   try {
     // The game's rectangle is not evidence that the game is what the player
     // sees there. Only the window order tells whether the click meant it.
@@ -1104,6 +1105,8 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       const expectedPoe2Hwnd = Number.isSafeInteger(winInput?._lastPointPoe2Hwnd) && winInput._lastPointPoe2Hwnd > 0
         ? winInput._lastPointPoe2Hwnd
         : 0;
+      let otherClientInFront = false;
+      let hideAndRetry = false;
       const verifyGameInFront = async () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!currentSession()) return false;
@@ -1111,7 +1114,10 @@ async function dismissOverlayBackdrop(clickPoint = null) {
           const extBefore = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
           const id = await winInput.getForegroundPoe2Identity();
           if (!currentSession() || !id) return false;
-          if (expectedPoe2Hwnd > 0 && Number(String(id).split(':')[0]) !== expectedPoe2Hwnd) return false;
+          if (expectedPoe2Hwnd > 0 && Number(String(id).split(':')[0]) !== expectedPoe2Hwnd) {
+            otherClientInFront = true;
+            return false;
+          }
           const fgNow = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
           const extNow = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
           if (extNow !== extBefore) return false;
@@ -1134,13 +1140,17 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
         const frontAfterWait = !otherAppInFront ? await winInput.getForegroundOwner() : '';
-        const fgDelta = typeof osFgEventGen === 'number'
+        const fgDelta = () => typeof osFgEventGen === 'number'
           ? osFgEventGen - postFocusOsFgGen
           : (typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen - postFocusFgGen : 0);
-        const extAppSeen = typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
-        const shellInFront = !otherAppInFront && !extAppSeen && fgDelta < 2 && frontAfterWait === 'shell';
+        const extAppSeen = () => typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
+        const shellInFront = !otherAppInFront && !extAppSeen() && fgDelta() < 2 && frontAfterWait === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
         inGame = await verifyGameInFront();
+        if (!inGame && !otherAppInFront && !otherClientInFront && !['stale', 'not-found'].includes(winInput?._lastFocusResult)) {
+          const lastOwner = await winInput.getForegroundOwner();
+          hideAndRetry = !extAppSeen() && fgDelta() < 2 && (lastOwner === 'shell' || lastOwner === String(process.pid));
+        }
       }
       if (inGame && currentSession()) {
         lastPoe2Focused = true;
@@ -1149,7 +1159,21 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         setOverlayInteractive(false, false, true);
         return { ok: true };
       }
-      // Windows refused: the panel stays as it is. Or the player went to another app in the meantime.
+      if (hideAndRetry && currentSession()) {
+        // The click meant the game and nobody else is in front, but Windows does not let go of the visible panel.
+        // Close it like Esc does: that hides the window first and then asks for the game once more.
+        returnFocusToPoe2OnClose = true;
+        trayOpenedOutsideGame = false;
+        sendToRenderer('overlay:force-close-modal', { mainHandled: true, backdrop: true });
+        setOverlayInteractive(false, true);
+        // The retry belongs to the new session and still means the clicked game window.
+        if (expectedPoe2Hwnd > 0) {
+          winInput._lastPointPoe2Session = focusCheckGen;
+          keepPointTarget = true;
+        }
+        return { ok: true };
+      }
+      // The player went to another app in the meantime, or the game could not be asked at all.
       if (!win.isFocused()) await stepBack();
       return { ok: false };
     }
@@ -1160,7 +1184,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     return { ok: false };
   } finally {
     backdropPending = false;
-    winInput?.clearPointPoe2Target?.();
+    if (!keepPointTarget) winInput?.clearPointPoe2Target?.();
   }
 }
 
@@ -1174,7 +1198,7 @@ function isExternalSnipToolTitle(title) {
 
 function isTransientWindowsShellTitle(title) {
   const clean = String(title || '').trim();
-  return /^(?:task switching|search|start|windows input experience|windows shell experience(?: host)?|notification center|quick settings|system tray overflow window\.?|program manager)$/i.test(clean);
+  return /^(?:task switching|search|start|windows input experience|windows shell experience(?: host)?|notification center|quick settings|system tray overflow window\.?|program manager|shell_(?:secondary)?traywnd|progman|workerw|mstaskswwclass|notifyiconoverflowwindow)$/i.test(clean);
 }
 
 function isOtherExternalAppForeground(title, fgOwner = '') {

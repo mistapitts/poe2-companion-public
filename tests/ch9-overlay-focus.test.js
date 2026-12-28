@@ -20,6 +20,9 @@ function declaration(name) {
   return match[0];
 }
 
+const OVERLAY_TITLE = 'PoE2 Companion Overlay';
+const SHELL_CLASSES = ['Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', 'WorkerW', 'MSTaskSwWClass', 'NotifyIconOverflowWindow'];
+
 // One click beside the panel. `under` is what Windows shows there, `identities` the game's identity at each
 // check (the last one stays), and `front` who is in front when it is not the game: 'shell' or another app.
 function mockBackdrop({ under = true, bridge = true, focused = true, background = false, auxiliary = false,
@@ -41,8 +44,8 @@ function mockBackdrop({ under = true, bridge = true, focused = true, background 
       isPoe2DirectlyUnderPoint: async (point, pid) => { queries.push({ ...point, pid }); afterQuery(sandbox); return under; },
       focusPoe2: async (request) => { focusRequests.push(publicEdition ? request : { ...request }); onFocus(sandbox); return true; },
       getForegroundPoe2Identity: identity, getPoe2ForegroundIdentity: identity,
-      getForegroundOwner: async () => front,
-      getActiveWindowTitle: async (answer = {}) => { answer.pid = front === 'shell' ? 0 : 999; return front === 'shell' ? '' : front; },
+      getForegroundOwner: async () => front === OVERLAY_TITLE ? '4242' : SHELL_CLASSES.includes(front) ? 'shell' : front,
+      getActiveWindowTitle: async (answer = {}) => { answer.pid = front === 'shell' ? 0 : front === OVERLAY_TITLE ? 4242 : 999; return front === 'shell' ? '' : front; },
       isSnipToolActive: async () => false,
     } : {},
     snipInProgress: false,
@@ -55,6 +58,16 @@ function mockBackdrop({ under = true, bridge = true, focused = true, background 
 }
 
 const handoff = publicEdition ? 1 : { fromOverlay: true, generation: 1 };
+// Closed without the game in front yet: hiding the panel and asking for the game again is up to setOverlayInteractive.
+function assertClosedToRetry(f) {
+  assert.equal(f.events.length, 2);
+  assert.equal(f.events[0].event, 'overlay:force-close-modal');
+  assert.deepEqual({ ...f.events[0].data }, { mainHandled: true, backdrop: true });
+  const [interactive, options] = f.events[1].close;
+  assert.deepEqual([interactive, publicEdition ? options : { ...options }], [false, publicEdition ? true : { dismissToGame: true }]);
+  assert.equal(f.sandbox.returnFocusToPoe2OnClose, true, 'the return to the game is armed');
+  assert.equal(f.sandbox.lastPoe2Focused, false, 'nobody claims yet that the game is in front');
+}
 function assertClosedToGame(f) {
   assert.equal(f.events.length, 2);
   assert.equal(f.events[0].event, 'overlay:force-close-modal');
@@ -109,22 +122,53 @@ test('the handoff corrects a Windows shell detour exactly once and never takes f
   assert.equal((await late.run()).ok, true, 'the game only needed a moment');
   assert.deepEqual([late.waits, late.focusRequests], [[60], [handoff]]);
 
-  for (const [front, requests] of [['shell', 2], ['Discord', 1]]) {
-    const f = mockBackdrop({ identities: [null], front });
-    assert.equal((await f.run()).ok, false);
-    assert.deepEqual([f.waits.length, f.focusRequests.length], [1, requests], front);
-    assert.deepEqual(f.events, ['step back'], 'never closed without the verified game in front');
-    assert.equal(f.sandbox.modalOrEditInteractive, true);
-    assert.equal(f.sandbox.backdropPending, false);
-  }
+  const f = mockBackdrop({ identities: [null], front: 'Discord' });
+  assert.equal((await f.run()).ok, false);
+  assert.deepEqual([f.waits.length, f.focusRequests.length], [1, 1]);
+  assert.deepEqual(f.events, ['step back'], 'never closed while another app is in front');
+  assert.equal(f.sandbox.modalOrEditInteractive, true);
+  assert.equal(f.sandbox.backdropPending, false);
 });
 
-test('a handoff that Windows refuses leaves the focused panel as it is, ready for the next click', async () => {
-  const f = mockBackdrop({ identities: [null, null, '100:200'], front: 'PoE2 Companion Overlay', onFocus: () => {} });
-  assert.equal((await f.run()).ok, false);
-  assert.deepEqual([f.events, f.sandbox.externalAppBackgrounded], [[], false]);
-  assert.equal((await f.run()).ok, true);
-  assertClosedToGame(f);
+test('one click on the game closes the panel even if Windows only lets go of it once it is hidden', async () => {
+  // The panel keeps the foreground, or the desktop or a taskbar has it. Nobody else does.
+  const refused = mockBackdrop({ identities: [null], front: OVERLAY_TITLE, onFocus: () => {} });
+  assert.equal((await refused.run()).ok, true);
+  assert.deepEqual(refused.focusRequests, [handoff]);
+  assertClosedToRetry(refused);
+  for (const front of ['shell', ...SHELL_CLASSES]) {
+    const f = mockBackdrop({ identities: [null], front });
+    assert.equal((await f.run()).ok, true, front);
+    assert.deepEqual(f.focusRequests, [handoff, handoff], front);
+    assertClosedToRetry(f);
+    assert.equal(f.sandbox.backdropPending, false);
+  }
+
+  // The retry still means the clicked game window, and only in the session that the close starts.
+  const target = mockBackdrop({ identities: [null] });
+  let cleared = 0;
+  Object.assign(target.sandbox.winInput, { _lastPointPoe2Hwnd: 100, clearPointPoe2Target: () => { cleared += 1; } });
+  const close = target.sandbox.setOverlayInteractive;
+  target.sandbox.setOverlayInteractive = (...args) => { target.sandbox.focusCheckGen += 1; close(...args); };
+  assert.equal((await target.run()).ok, true);
+  assert.deepEqual([cleared, target.sandbox.winInput._lastPointPoe2Session], [0, 2]);
+});
+
+test('a refused handoff never closes the panel once another app, a folder or another game client was in front', async () => {
+  const refuse = result => box => { box.winInput._lastFocusResult = result; box.actualFocus = false; box.overlayBlurGen++; };
+  for (const [name, options, change] of [
+    ['Chrome', { front: 'Google Chrome' }],
+    ['a File Explorer folder', { front: 'Downloads' }],
+    ['the helper saw another app', { onFocus: refuse('stale') }],
+    ['the game is gone', { onFocus: refuse('not-found') }],
+    ['another app was in front for a moment', {}, box => { box.externalAppSeenGen = 0; box.setTimeout = fn => { box.externalAppSeenGen += 1; setImmediate(fn); }; }],
+    ['another game client', { identities: ['300:400'] }, box => { box.winInput._lastPointPoe2Hwnd = 100; }],
+  ]) {
+    const f = mockBackdrop({ identities: [null], ...options });
+    change?.(f.sandbox);
+    assert.equal((await f.run()).ok, false, name);
+    assert.deepEqual([f.events, f.sandbox.modalOrEditInteractive], [['step back'], true], name);
+  }
 });
 
 test('a backdrop click over another app, the desktop or without a helper neither closes nor focuses the game', async () => {
@@ -1000,4 +1044,77 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   elevAmbiguous.sandbox.winInput.getForegroundOwner = async () => 'game';
   assert.equal((await elevAmbiguous.run()).ok, false);
   assert.equal(elevAmbiguous.sandbox.modalOrEditInteractive, true, 'elevated backdrop must reject ambiguous game+null identity when a different elevated client may be active');
+});
+
+test('the whole click-out: a panel that Windows will not let go of is hidden first, then the game gets the focus', async () => {
+  // After hiding, `next` is who Windows picks. Only the shell or nobody may be replaced by the game.
+  for (const [next, returns] of [['Shell_TrayWnd', true], ['WorkerW', true], ['Progman', true], ['Google Chrome', false], ['Downloads', false]]) {
+    const calls = [];
+    let front = OVERLAY_TITLE, visible = true;
+    const pid = () => front === OVERLAY_TITLE ? 4242 : 999;
+    const owner = async () => front === GAME ? 'game' : SHELL_CLASSES.includes(front) ? 'shell' : String(pid());
+    const identity = async () => front === GAME ? '100:200' : null;
+    const GAME = 'Path of Exile 2';
+    const box = vm.createContext({
+      process: { pid: 4242 }, setTimeout: fn => setImmediate(fn), screen: { getCursorScreenPoint: () => ({ x: 5, y: 5 }) },
+      backdropPending: false, focusCheckGen: 1, overlayBlurGen: 0, overlayFocusGen: 0, externalAppSeenGen: 0, lowerOverlayGen: 0, overlayOpenGen: 0, focusReturnGen: null,
+      externalAppBackgrounded: false, overlayInputYielded: false, overlayLowered: false, externalSnipActive: false, externalTradeHandoff: false, externalTradeSawOtherApp: false,
+      modalOrEditInteractive: true, lastPoe2Focused: false, returnFocusToPoe2OnClose: false, gameReturnOnRefocus: false, trayOpenedOutsideGame: false,
+      legalWelcomeActive: false, acceptedServicesStarted: true, rendererReady: true, coachWatchMinimized: false, snipInProgress: false,
+      modalFocusAuxiliaryBusy: () => false, loadClientConfig: () => ({ onlyShowInPoe2: true }), stopHoverWatchdog() {}, recordFocusBreadcrumb() {}, syncModalEscapeShortcut() {},
+      sendToRenderer() {}, keepModalForOtherApp: () => calls.push('kept open'), hideOverlayCompletely: () => calls.push('HUD hidden'), flushOverlayWindowFrame() {},
+      isPoe2GameTitle: title => title === GAME,
+      mainWindow: {
+        isDestroyed: () => false, isFocused: () => front === OVERLAY_TITLE, isVisible: () => visible, blur() {}, setFocusable() {}, setAlwaysOnTop() {}, setIgnoreMouseEvents() {},
+        hide: () => { visible = false; front = next; calls.push('hide'); }, showInactive: () => { visible = true; calls.push('HUD shown'); },
+      },
+      winInput: {
+        isPoe2DirectlyUnderPoint: async () => true, getForegroundPoe2Identity: identity, getPoe2ForegroundIdentity: identity, getForegroundOwner: owner,
+        getActiveWindowTitle: async (answer = {}) => { answer.known = true; answer.pid = pid(); return front; },
+        isSnipToolActive: async () => false, setInteractiveSession() {}, isPoe2ForegroundWindow: async () => front === GAME,
+        focusPoe2: async () => { calls.push(visible ? 'ask while visible' : 'ask when hidden'); if (!visible) front = GAME; return !visible; },
+      },
+    });
+    vm.runInContext(['dismissOverlayBackdrop', 'isExternalSnipToolTitle', 'isTransientWindowsShellTitle', 'isExternalSnipToolFocused', 'setOverlayInteractive',
+      ...(publicEdition ? [] : ['returnToGame'])].map(declaration).join('\n'), box);
+    assert.equal((await box.dismissOverlayBackdrop()).ok, true);
+    for (let i = 0; i < 20; i++) await settle();
+    assert.deepEqual(calls.filter(call => call !== 'ask while visible'), returns ? ['hide', 'ask when hidden', 'HUD shown'] : ['hide', 'HUD hidden'], next);
+    assert.equal(front, returns ? GAME : next);
+    assert.equal(box.lastPoe2Focused, returns);
+  }
+});
+
+test('the helper shares input with the thread in front from its own thread, and always lets go again', () => {
+  const source = read('win-helper', 'Poe2WinHelper.cs').replace(/\r\n/g, '\n');
+  assert.match(source, /\[DllImport\("kernel32\.dll"\)\]\s*public static extern uint GetCurrentThreadId\(\);/);
+  const focus = /case "FOCUS_POE":([\s\S]*?)\n {24}case "/.exec(source)[1];
+  assert.match(focus, /myTid = Native\.GetCurrentThreadId\(\);/);
+  const [, attach, release] = /\btry\n\s*\{\n(\s*attachedFg = [\s\S]*?)\bfinally\n([\s\S]*)/.exec(focus);
+  assert.match(attach, /attachedFg = myTid != 0 && fgTid != 0 && myTid != fgTid && Native\.AttachThreadInput\(myTid, fgTid, true\);/);
+  assert.match(attach, /attachedTarget = myTid != 0 && targetTid != 0 && myTid != targetTid && targetTid != fgTid &&\s*Native\.AttachThreadInput\(myTid, targetTid, true\);/);
+  assert.match(attach, /GetForegroundWindow\(\) == fg && !Native\.IsIconic\([\s\S]*AllowSetForegroundWindow\(targetPid\);\s*Native\.SetForegroundWindow\([\s\S]*BringWindowToTop\(/);
+  assert.match(release, /^\s*\{\s*if \(attachedTarget\) Native\.AttachThreadInput\(myTid, targetTid, false\);\s*if \(attachedFg\) Native\.AttachThreadInput\(myTid, fgTid, false\);\s*\}/);
+  assert.equal((focus.match(/AttachThreadInput\(/g) || []).length, 4, 'two attaches, two detaches, and never two foreign threads');
+  assert.doesNotMatch(focus, /keybd_event|mouse_event|SendInput|PostMessage|SendMessage|GetAsyncKeyState|ShowWindow|SwitchToThisWindow|AppActivate/);
+  assert.doesNotMatch(source, /keybd_event|-WindowStyle\s+Hidden/i);
+});
+
+test('an untitled taskbar or desktop counts as the Windows shell, a File Explorer folder or an app never does', () => {
+  const source = read('win-helper', 'Poe2WinHelper.cs').replace(/\r\n/g, '\n');
+  const method = name => new RegExp(`private static \\w+ ${name}\\([\\s\\S]*?\\n {8}\\}\\n`).exec(source)[0];
+  const shell = method('IsTransientShellWindow');
+  const classes = new RegExp(/GetWindowClassName\(hWnd\), @"(\^\(\?:Shell_[^"]+)"\)\) return false;/.exec(shell)[1]);
+  for (const name of SHELL_CLASSES) {
+    assert.match(name, classes);
+    assert.equal(vm.runInNewContext(`${declaration('isTransientWindowsShellTitle')}; isTransientWindowsShellTitle(${JSON.stringify(name)})`), true, name);
+  }
+  for (const name of ['CabinetWClass', 'ExploreWClass', 'Chrome_WidgetWin_1', 'Notepad', 'MyWorkerW', 'Shell_TrayWnd2', '']) assert.doesNotMatch(name, classes);
+  for (const title of ['Downloads', 'CabinetWClass', 'Google Chrome', 'WorkerW - Notepad', 'Discord', '']) {
+    assert.equal(vm.runInNewContext(`${declaration('isTransientWindowsShellTitle')}; isTransientWindowsShellTitle(${JSON.stringify(title)})`), false, title);
+  }
+  assert.match(shell, /using \(var owner = Process\.GetProcessById\([\s\S]*string\.Equals\(owner\.ProcessName, "explorer", StringComparison\.OrdinalIgnoreCase\)[\s\S]*catch \{ return false; \}/);
+  assert.match(method('GetReportedTitle'), /title\.Length == 0 && IsTransientShellWindow\(hWnd\) \? GetWindowClassName\(hWnd\) : title;/);
+  assert.match(source, /case "TITLE":\s*val = GetReportedTitle\(Native\.GetForegroundWindow\(\)\);/);
+  assert.match(method('WindowOwner'), /if \(IsTransientShellWindow\(hwnd\)\) return "shell";/);
 });

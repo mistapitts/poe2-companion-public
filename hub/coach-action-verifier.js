@@ -252,7 +252,7 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey)
       (typeof measurementKey==='string' && proof.measurementKey!==measurementKey) ||
       array(proof.unrecognizedMods).length || array(proof.unappliedReasons).length ||
       proof.source!=='pob2' || !['whole_item','passives','combined'].includes(proof.measurementType)) return null;
-  if (changes.length>1 && proof.measurementType!=='combined') return null;
+  // Several changes count as one plan because they are all in this one receipt, whatever their kinds are (checked below).
   if (changes.some(action=>action.kind==='gear_swap') && proof.measurementType==='passives') return null;
   if (changes.some(action=>action.kind.startsWith('passive_')) && proof.measurementType==='whole_item') return null;
   const measured=array(proof.changes).map(structured);
@@ -321,8 +321,9 @@ function verifyCoachRecommendations({build,lookups,answer,changes,whatIfResults}
   const slots=structural.filter(row=>row.kind==='gear_swap').map(row=>row.slot);
   const conflict = new Set(slots).size!==slots.length;
   if (conflict) warn('unstructured_advice','More than one replacement is proposed for the same slot. Check one combined plan at a time.');
-  const observedStats=array(lookups).find(row=>row.tool==='get_character_stats'&&verifiedReceipt(row,owner))?.data;
-  const current=Object.fromEntries(ATTR.map(attr=>[attr,attribute(stats(data),attr) ?? attribute(data.attributes,attr) ?? attribute(stats(observedStats),attr)]));
+  // What was measured just now beats what the import said, which can be from before the player changed something.
+  const observedStats=array(lookups).findLast(row=>row?.tool==='get_character_stats'&&verifiedReceipt(row,owner))?.data;
+  const current=Object.fromEntries(ATTR.map(attr=>[attr,attribute(stats(observedStats),attr) ?? attribute(stats(data),attr) ?? attribute(data.attributes,attr)]));
   const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24);
 
   // Only exact, complete PoB2 receipts already verified by the caller belong
@@ -375,9 +376,19 @@ function verifyCoachRecommendations({build,lookups,answer,changes,whatIfResults}
     postChangeAttributes:post, attributesMeasured:!!measurement, warnings:distinct};
 }
 
+// Proven problems first: a list of things nobody measured must not push one out of sight.
+const PROVEN=['gem_attribute_shortfall','net_swap_worse','net_swap_not_better'];
+const WARNING_ORDER=[...PROVEN,'gem_requirements_unknown','gem_attributes_unknown'];
+const warningRank=row=>{ const at=WARNING_ORDER.indexOf(row?.code); return at<0?WARNING_ORDER.length:at; };
+const byImportance=warnings=>[...array(warnings)].sort((a,b)=>warningRank(a)-warningRank(b));
+const SHOWN_WARNINGS=8;
+
 function formatVerificationWarnings(result) {
-  const lines=array(result?.warnings).slice(0,8).map(row=>one(row?.message,300).replace(/[\\[\]*_]/g,'')).filter(Boolean);
+  const rows=byImportance(result?.warnings).map(row=>({code:row?.code,line:one(row?.message,300).replace(/[\\[\]*_]/g,'')})).filter(row=>row.line);
+  const shown=Math.max(SHOWN_WARNINGS,rows.filter(row=>PROVEN.includes(row.code)).length);
+  const lines=rows.slice(0,shown).map(row=>row.line);
+  if (rows.length>shown) lines.push('(+'+(rows.length-shown)+' more checks)');
   return lines.length ? ['**Check before making these changes**',...lines.map(line=>'- '+line)].join('\n') : '';
 }
 
-module.exports = { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings };
+module.exports = { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, byImportance };

@@ -3502,15 +3502,21 @@ function createLocalHubServer({
     });
   }
 
+  /** The gem, skill and stats lookups the Hub asked for in this turn: what the verifier may count as measured. */
   function verifiedCoachGemLookups(results, requests, skipped, build) {
     const used=executedCoachRows(results,requests,skipped,build);
     if (!used.length) return [];
     return requests.flatMap((request,index)=>{
       const row=used[index], type=String(request?.queryType||'').toLowerCase();
-      if (request?.kind!=='query' || !['gems','skills'].includes(type) || row?.kind!=='query' || row.ok!==true ||
+      if (request?.kind!=='query' || !['gems','skills','stats'].includes(type) || row?.kind!=='query' || row.ok!==true ||
           row.label!==String(request.label || request.queryType || 'query').slice(0,80) ||
           (row.queryType && String(row.queryType).toLowerCase()!==type) ||
           (row.characterName && String(row.characterName).trim().toLowerCase()!==String(build.characterName).trim().toLowerCase())) return [];
+      if (type==='stats') {
+        const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
+          .filter(([,value])=>typeof value==='number' && Number.isFinite(value)).slice(0,200);
+        return measured.length ? [{tool:'get_character_stats',ok:true,data:{characterName:build.characterName,stats:Object.fromEntries(measured)}}] : [];
+      }
       return [{tool:'run_pob_query',ok:true,data:{queryType:type,characterName:build.characterName,
         ...(type==='gems'?{results:Array.isArray(row.results)?row.results.slice(0,60):[]}:
           {skills:Array.isArray(row.skills)?row.skills.slice(0,100):[]})}}];

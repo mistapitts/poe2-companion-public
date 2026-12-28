@@ -375,3 +375,73 @@ test('RC2-06 lookups list everything the character has, within a size limit that
   assert.ok(long.length<10_000);
   assert.match(long,/900 allocated: .*\(\+\d+ more allocated passive entries not listed\)/);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// RC2 audit findings
+// ---------------------------------------------------------------------------------------------------------------
+test('RC3-01 two items measured together are one plan, two separate measurements are not',()=>{
+  const build=buildFixture(), ring={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band'};
+  const full=[{...shieldSwap,fromName:'Fixture Guard Shield'},{...ring,fromName:'Fixture Attribute Ring'}];
+  const verify=proofs=>codes(verifyCoachRecommendations({build,changes:[shieldSwap,ring],whatIfResults:proofs}));
+  assert.deepEqual(verify([measurement(full,{measurementType:'whole_item'})]),[]);
+  assert.deepEqual(verify(full.map(change=>measurement([change]))),['gear_unverified','gear_unverified']);
+  assert.deepEqual(verify([measurement(full,{measurementType:'passives'})]),['gear_unverified','gear_unverified']);
+});
+
+test('RC3-02 a stats lookup of this character outranks the import, one of another character does not',()=>{
+  const build=buildFixture();
+  build.stats.int=100;
+  build.skills[0]={socketGroupIndex:1,activeSkill:{...curse,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]}};
+  const verify=characterName=>verifyCoachRecommendations({build,changes:[gemUpgrade],lookups:[{tool:'get_character_stats',ok:true,data:{characterName,stats:{int:65}}}]}).warnings;
+  const [warning]=verify(fixtureName);
+  assert.deepEqual([warning.code,warning.available,warning.required],['gem_attribute_shortfall',65,90]);
+  assert.deepEqual(verify('Different Character'),[]);
+});
+
+test('RC3-03 only a request to look something up starts a web search',()=>{
+  for (const question of ['Can I use this build online?','I use the web version of Path of Building. Why did my damage fall?','Can I play online with this?',
+    'Check if I can play this build online.','Verify that my online build is fine.','Why did my damage fall after the latest patch?','Should I trade online for a ring?']) {
+    assert.equal(requestsCoachWebSearch(question),false,question);
+    assert.equal(refusesCoachWebSearch(question,{webOnly:true}),false,question);
+  }
+  for (const question of ['Search the web for this boss.','Look up online how curses work','Check patch notes','Verify this online.','What changed in the latest patch?',
+    'I play online a lot. Search the web for this boss.','I use the web version of PoB. Look it up online please.','Do a web search for this unique.']) {
+    assert.equal(requestsCoachWebSearch(question),true,question);
+  }
+  for (const question of ['Do not look anything up. Just use my build.',"Don't search",'No web','Offline only','No. Just use my build.','Don’t look it up.','No need to look anything up',
+    'Please don’t check the patch notes.','Do not verify anything externally.','Stay off the internet.','I would rather you not search.']) {
+    assert.equal(requestsCoachWebSearch(question),false,question);
+    assert.equal(refusesCoachWebSearch(question,{webOnly:true}),true,question);
+  }
+});
+
+test('RC3-05 jewels, charms and the number of identical runes are compared',()=>{
+  const build=(strength,charm,runes)=>({equipped:{Helmet:{name:'Fixture Helmet',runes}},jewels:[{slot:'Tree Jewel 12345',name:'Fixture Jewel',mods:['+'+strength+' to Strength','Allocates Fixture Power']}],charms:[{slot:'Charm 1',name:charm}]});
+  const now=build(5,'Dousing Charm',['Iron Rune']), old=build(20,'Thawing Charm',['Iron Rune','Iron Rune']);
+  const {gear,text,passives}=diffBuildsForCoach(now,old,fixtureSaved);
+  assert.equal(gear.changed.length,3);
+  assert.match(text,/Charm 1: Thawing Charm → Dousing Charm/);
+  assert.match(text,/Tree Jewel 12345: Fixture Jewel → Fixture Jewel \(now \+5 to Strength; previously \+20 to Strength\)/);
+  assert.match(text,/Helmet: .*runes: Iron Rune, Iron Rune → Iron Rune/);
+  assert.deepEqual(passives.anoints.shared,[],'What a jewel allocates is no anoint');
+  assert.equal(diffBuildsForCoach(now,now,fixtureSaved).gear.changed.length,0);
+  // More changed gear than is written out in one line does not hide them.
+  const many=side=>({...side,equipped:Object.fromEntries(['Weapon 1','Helmet','Gloves','Boots','Belt','Ring 1','Ring 2'].map(slot=>[slot,{name:slot+(side===now?' new':' old')}]))});
+  assert.match(diffBuildsForCoach(many(now),many(old),fixtureSaved).text,/Charms: Charm 1[\s\S]*Jewels: Tree Jewel 12345/);
+  // An older save without these lists says nothing about them.
+  const {gear:unknown}=diffBuildsForCoach(now,{equipped:old.equipped},fixtureSaved);
+  assert.deepEqual(unknown.unknown,['Charm 1','Tree Jewel 12345']);
+});
+
+test('RC3-07 proven problems are written out before unmeasured ones, and what is left out is counted',()=>{
+  const open=Array.from({length:12},(_,i)=>({code:'gear_unverified',message:'Slot '+i+' is not proven.'}));
+  const text=formatVerificationWarnings({warnings:[...open,{code:'gem_requirements_unknown',message:'Requirement unknown.'},{code:'net_swap_worse',message:'Gives up Life.'},{code:'gem_attribute_shortfall',message:'Needs 90; 65 available.'}]});
+  const lines=text.split('\n').slice(1);
+  assert.deepEqual(lines.slice(0,3),['- Needs 90; 65 available.','- Gives up Life.','- Requirement unknown.']);
+  assert.deepEqual([lines.length,lines.at(-1)],[9,'- (+7 more checks)']);
+  const shortfalls=Array.from({length:10},(_,i)=>({code:'gem_attribute_shortfall',attribute:'int',message:'Gem '+i}));
+  assert.equal(formatVerificationWarnings({warnings:[...open,...shortfalls]}).match(/Gem \d/g).length,10,'No proven problem is only counted');
+  assert.doesNotMatch(formatVerificationWarnings({warnings:open.slice(0,8)}),/more checks/);
+  const report=buildRedactedCoachBugBundle({verification:{warnings:[...open,...open,shortfalls[0]]}});
+  assert.equal(report.checks[0].code,'gem_attribute_shortfall');
+});

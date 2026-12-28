@@ -270,7 +270,7 @@ function projectCoachSavedSnapshot(saved,label) {
   for (const slot of slots.slice(0,80)) {
     const row=equipment[slot];
     if (row==null) continue;
-    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
+    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree )?jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
       gearComplete=false;
       continue;
     }
@@ -278,14 +278,20 @@ function projectCoachSavedSnapshot(saved,label) {
     if (result) equipped[slot]=result;
     else gearComplete=false; // A partially recorded item is not proof that the slot was unchanged.
   }
-  // Imports keep flasks in a list of their own.
-  const flasks=[];
-  if (coachRows(saved.flasks).length>12 || saved.flasks!=null && !Array.isArray(saved.flasks)) gearComplete=false;
-  for (const row of coachRows(saved.flasks).slice(0,12)) {
-    const slot=coachRecord(row)?coachLine(row.slot,32):'';
-    const result=/^flask(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)?projectItem(row):null;
-    if (result) flasks.push({slot,...result});
-    else gearComplete=false;
+  // Imports keep flasks, charms and jewels in lists of their own. A save without such a list says nothing about it.
+  const ownLists={};
+  for (const [field,max,isSlot] of [['flasks',12,/^flask(?: [A-Za-z0-9 ()_-]{1,26})?$/i],['charms',12,/^charm(?: [A-Za-z0-9 ()_-]{1,26})?$/i],
+    ['jewels',30,/^(?:tree\s+)?jewel(?: [A-Za-z0-9 ()_-]{1,26})?$/i]]) {
+    const rows=coachRows(saved[field]);
+    if (rows.length>max || saved[field]!=null && !Array.isArray(saved[field])) gearComplete=false;
+    if (!Array.isArray(saved[field])) continue;
+    ownLists[field]=[];
+    for (const row of rows.slice(0,max)) {
+      const slot=coachRecord(row)?coachLine(row.slot,40):'';
+      const result=isSlot.test(slot)?projectItem(row):null;
+      if (result) ownLists[field].push({slot,...result});
+      else gearComplete=false;
+    }
   }
   const gem=(value)=>{
     const name=coachLine(typeof value==='string'?value:value?.name,100);
@@ -350,7 +356,7 @@ function projectCoachSavedSnapshot(saved,label) {
     }
   }
   if (ids.size>1500) treeTruncated=true;
-  const snapshot={characterName:label,equipped,...(Array.isArray(saved.flasks)?{flasks}:{}),equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+  const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated}};
   return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=COACH_SNAPSHOT_BYTES?snapshot:null;

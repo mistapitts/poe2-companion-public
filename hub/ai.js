@@ -847,27 +847,52 @@ function councilNeedsNuance(question) {
     .test(typeof question === 'string' ? question.slice(0,16000) : '');
 }
 
-const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would)(?: not|n't)|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
+// "The web version of Path of Building" and "play online" name a program and a way to play, not a place to look something up.
+const WEB_PRODUCT = "(?!\\s*-?\\s*(?:version|app|client|based|build|planner|tool|editor|page|interface|ui|of)\\b)";
+const PLAY_ONLINE_RE = /\b(?:play(?:s|ed|ing)?|trad(?:e|es|ed|ing)|sell(?:s|ing)?|buy(?:s|ing)?|level(?:s|ed|ing)?|farm(?:s|ed|ing)?)\b(?:(?!\b(?:search|look|check|verify|brows|googl|find)\w*\b)[^.!?,;\r\n]){0,40}?\bonline\b/gi;
+const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would|need)(?: not|n't)|(?:rather|prefer)(?: that)? you (?:not|didn't|don't)|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
   // "I don't know, search the web" asks for a search.
   "\\b(?!\\s+(?:know|understand|remember)\\b)[^.!?\\r\\n]{0,80}\\b";
-const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|ing)|googl(?:e|ing)|online|web|internet)\\b", 'i');
-const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:look(?:ing)?\\b[^.!?\\r\\n]{0,30}\\bup|check(?:ing)?|verify(?:ing)?|us(?:e|ing)|patch (?:notes|news))\\b", 'i');
-const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?)\b|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b/i;
+const LOOK_UP = "look(?:ing)?\\s+(?:up|(?!at\\b|like\\b|for\\b)(?:[^\\s.!?]+\\s+){1,5}up)\\b";
+const REFUSED_WEB_RE = new RegExp(WEB_REFUSAL + "(?:search(?:es|ing)?|brows(?:e|ing)|googl(?:e|ing)|lookups?|" + LOOK_UP + "|online|web" + WEB_PRODUCT + "|internet|external(?:ly)?|patch (?:notes|news)" +
+  "|(?:check|verify)(?:ing)?\\s+(?:anything|elsewhere))\\b", 'i');
+const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:check(?:ing)?|verify(?:ing)?|us(?:e|ing))\\b", 'i');
+const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?|look(?:ing)?[\s-]?(?:it |this |that |things |anything )?ups?)\b(?!\s+(?:version|app|client|build|planner|tool)\b)|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b|\b(?:stay|keep)\s+off\s+(?:of\s+)?(?:the\s+)?(?:web|internet|google)\b/i;
+// "No. Just use my build": the refusal can be in the sentence before.
+const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:know|understand|remember|sure)\b)[\s\S]{0,100}?\b(?:(?:just|only|simply)\s+use|use\s+(?:just|only))\s+(?:my|the|this|what)\b/i;
 
 /**
  * Whether the player asks to stay off the web. It always outranks a word like "verify" or "online" elsewhere in the
- * question. `webOnly` leaves out refusals that do not name the web ("don't check my old build"), for a turn whose
+ * question. `webOnly` leaves out refusals that do not name the web or a lookup ("don't check my old build"), for a turn whose
  * web search box is ticked.
  */
 function refusesCoachWebSearch(question, { webOnly = false } = {}) {
-  const q=typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'';
-  return NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
+  const q=(typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'').replace(PLAY_ONLINE_RE,' ');
+  return NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) || ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
 
+// Where "online" ends a request to look something up ("check this online for me"), and not "an online build" or "online friends".
+const LOOKUP_END = "(?=\\s*(?:$|[.,!?;:)\"']|\\b(?:for|to|about|if|whether|what|how|why|before|and|or|but|first|please|now|again|too|sources?|search|results?|info\\w*|guides?|resources?|data(?:base)?|wiki)\\b))";
+const WEB_PLACE = "(?:(?:the\\s+)?(?:web|internet)" + WEB_PRODUCT + "|online" + LOOKUP_END + ")";
+const LOOKUP_VERB = "\\b(?:search|browse|check|look(?:\\s+(?:it|this|that|them))?\\s+up|look|verify|confirm|research|read|find(?:\\s+out)?)\\b";
+const ASKS_FOR_WEB_RE = [
+  new RegExp(LOOKUP_VERB + "[^.!?\\r\\n]{0,60}?\\b" + WEB_PLACE, 'i'),
+  new RegExp(LOOKUP_VERB + "[^.!?\\r\\n]{0,60}\\b(?:patch (?:notes|news)|(?:latest|newest|current|new|recent) patch|official announcements?)\\b", 'i'),
+  /\bwhat(?:'s| is| was| has| have| did| does| do)?\b[^.!?\r\n]{0,40}\b(?:new|chang\w*|differ\w*|say)\b[^.!?\r\n]{0,30}\b(?:patch (?:notes|news)|(?:latest|newest) patch)\b/i,
+  /\bwhat(?:'s| is| was| has| have| did| does| do)?\b[^.!?\r\n]{0,30}\b(?:patch (?:notes|news)|(?:latest|newest) patch)\b[^.!?\r\n]{0,30}\b(?:new|chang\w*|say)\b/i,
+  /\b(?:do|run|perform|make|start|use|try)\s+(?:a |an |the )?(?:quick )?(?:web|internet|online|google) (?:search|lookup)\b/i,
+  /\buse\s+(?:the\s+(?:web|internet)|google|online\s+(?:sources?|guides?|info\w*|results?|data))(?=\s*(?:$|[.,!;]|\b(?:to\s+(?:check|look|search|find|verify|confirm)|for|and|please)\b))/i,
+  /(?:^|[.!?,;]\s*|\b(?:please|you|and|to|just)\s+)google\s+(?:it|this|that|for|the|how|what|whether|if)\b/i,
+];
+// "Check if I can use this build online" asks about playing, not for a search.
+const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?:ged|ging)?(?:\s+in)?|stay(?:ing)?|am|is|are|be|being|i'm|it's|they're)\b(?:(?!\b(?:search|look|check|verify|brows|googl|find)\w*\b)[^.!?,;\r\n]){0,40}?\bonline\b(?!\s+(?:sources?|search|guides?|info\w*|results?|data)\b)/gi;
+
+/** Whether the question itself asks to look something up on the web. Only naming the web is no permission to use it. */
 function requestsCoachWebSearch(question) {
-  const q=typeof question==='string'?question.slice(0,16000):'';
+  const q=typeof question==='string'?question.slice(0,16000).replace(/[\u2018\u2019]/g,"'"):'';
   if (refusesCoachWebSearch(q)) return false;
-  return /\b(?:search|browse|check|look up|verify|use)\b[^.!?\r\n]{0,42}\b(?:the web|the internet|online|(?:official |latest |current )?patch notes|patch news|official announcement)\b/i.test(q);
+  const asked=q.replace(PLAY_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
+  return ASKS_FOR_WEB_RE.some(pattern=>pattern.test(asked));
 }
 
 async function runPublicModelCouncil({

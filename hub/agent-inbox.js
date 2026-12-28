@@ -4,7 +4,7 @@ const path = require('path');
 const EventEmitter = require('events');
 const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 const { atomicWriteText } = require('./kb');
-const { verifyAgentCoachAnswer, withoutWarnings } = require('./coach-agent-verification');
+const { verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck } = require('./coach-agent-verification');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -933,11 +933,12 @@ class AgentInboxManager extends EventEmitter {
       if (check.blocked) guarded = { answer: answerText + '\n\n' + check.caveat, summary: check.caveat };
       let context = null;
       try { context = JSON.parse(readTextFile(path.join(path.dirname(found.jsonPath), VERIFICATION_FILE))); } catch { /* checked as an unknown build */ }
-      const { warningText, coachBugBundle, importedAt } = verifyAgentCoachAnswer({
-        context, characterName: q.characterName, answer: answerText, changes: Array.isArray(payload.changes) ? payload.changes : undefined,
-      });
-      if (warningText) guarded = { ...guarded, answer: guarded.answer + '\n\n' + warningText };
-      coachFields = { coachBugBundle, ...(importedAt ? { importedAt } : {}) };
+      const changes = Array.isArray(payload.changes) ? payload.changes : undefined;
+      const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: answerText, changes });
+      const { warningText, importedAt } = checked;
+      const kept = q.status === 'answered' ? keepEarlierCheck(q.answer, { answer: answerText, guardedAnswer: guarded.answer, changes, checked }) : null;
+      guarded = { ...guarded, answer: kept?.answer || [guarded.answer, warningText].filter(Boolean).join('\n\n') };
+      coachFields = { coachBugBundle: (kept || checked).coachBugBundle, ...(importedAt ? { importedAt } : {}) };
     }
     const record = {
       questionId: cleanId,
