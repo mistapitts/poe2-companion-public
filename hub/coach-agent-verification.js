@@ -18,7 +18,7 @@ const isFlag = value => typeof value === 'boolean';
 const isSet = value => [1, 2, 3].includes(value);
 const assignedSets = row => {
   const sets=[...new Set(array(row?.weaponSets).slice(0,3).filter(isSet))];
-  return {...(sets.length ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
+  return {...(Array.isArray(row?.weaponSets) ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
 };
 const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'anointments'];
 const SOCKET_MODS=['runes','runeMods','enchantMods'];
@@ -44,11 +44,16 @@ const safeItem = item => ({
   ...Object.fromEntries(['anointment', 'anoint', 'anointedPassive'].flatMap(key => nameOf(item[key]) ? [[key, nameOf(item[key])]] : [])),
 });
 
-function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = [], coachingWeaponSet } = {}) {
+function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = [], coachingWeaponSet, labAttributes } = {}) {
   if (!record(build)) return null;
   const gear = [build.equipped, build.gear?.gear, build.gear].find(record) || {};
   const groups = [build.skills, build.skills?.skills, build.skillGroups].find(Array.isArray) || [];
   const stats = record(build.stats?.stats) ? build.stats.stats : build.stats;
+  // The Hub already matched this Lab snapshot to the current character and
+  // import. Keep its bounded comparison inputs distinct from imported stats.
+  const level=labAttributes?.characterLevel;
+  const lab={...pick(labAttributes,['str','dex','int'],value=>isNumber(value)&&value>=0&&value<=100000),
+    ...(Number.isSafeInteger(level)&&level>=1&&level<=100?{characterLevel:level}:{})};
   return {
     characterName: text(build.characterName, 100),
     importedAt: Number.isFinite(Date.parse(build.importedAt)) ? String(build.importedAt).slice(0, 40) : null,
@@ -60,6 +65,7 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
       Array.isArray(build.passiveNodes) ? {weaponSetCount:build.passiveNodes.some(id=>String(id)==='50042')?3:2} : {}),
     ...(typeof build.measurementKey === 'string' ? { measurementKey: build.measurementKey.slice(0, 200) } : {}),
     stats: record(stats) ? pick(stats, Object.keys(stats).slice(0, 200), isNumber) : {},
+    ...(Object.keys(lab).length?{labAttributes:lab}:{}),
     equipped: Object.fromEntries(Object.entries(gear).filter(([, item]) => record(item)).slice(0, 80).map(([slot, item]) => [text(slot, 45), safeItem(item)])),
     // Imported tree jewels may not be in build.equipped. Keep only checked socket labels and item fields.
     jewels: array(build.jewels).slice(0,30).flatMap(item=>{
@@ -144,7 +150,7 @@ function verifyAgentCoachAnswer({ context, characterName, answer, changes } = {}
   const build = record(context) ? context : { characterName };
   const lookups = array(build.gemLookups), proofs = array(build.wholePlanProofs);
   const verification = verifyCoachRecommendations({ build, lookups, answer: cleanAnswer(answer), changes,
-    whatIfResults: proofs, coachingWeaponSet:build.coachingWeaponSet });
+    whatIfResults: proofs, coachingWeaponSet:build.coachingWeaponSet,labAttributes:build.labAttributes });
   return {
     warningText: formatVerificationWarnings(verification),
     coachBugBundle: buildRedactedCoachBugBundle({ build, verification, lookups: [...lookups, ...proofs], changes }),

@@ -504,3 +504,29 @@ test('R9 parity 06 Short Temper needs a charge spender and an enabled melee hit 
   assert.equal(verdict([spear,strike],2).status,'met_by_build_source');
   assert.match(verdict([spear,strike],2).detail,/Lightning Spear.*Mace Strike/);
 });
+
+
+test('RC13-07 a PoB XML skill disabled on all sets never supplies an active melee hit',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const xml='<PathOfBuilding2><Build level="82" className="Huntress"/><Tree><Spec nodes="1001"/></Tree>'+
+    '<Skills><Skill enabled="true" set1="false" set2="false"><Gem nameSpec="Cull The Weak" skillId="CullTheWeak" level="9" enabled="true"/></Skill></Skills></PathOfBuilding2>';
+  const imported=parsePobXml(xml,{overrideCharacterName:'Fixture Huntress'});
+  assert.deepEqual(imported.skills[0].weaponSets,[]);
+  const {weaponSets,...unrestricted}=imported.skills[0];
+  const disabled={...unrestricted,weaponSets,activeSkill:{...unrestricted.activeSkill,tags:['Melee','Attack']}};
+  const passive={...notableRows[0],id:1001,allocated:true};
+  for(const measuredWeaponSet of [1,2]) {
+    const build={...imported,measuredWeaponSet,allocatedPassives:[passive],skills:[disabled]};
+    assert.equal(buildConditionSatisfactionSummary(build)[0].status,'no_source_found');
+    assert.ok(!activeSourcesForBuild(build).includes('Cull The Weak'));
+    const requests=[{kind:'query',queryType:'skills',label:'Loadout'},{kind:'query',queryType:'nodes',label:'Trigger passives'}];
+    const results=[{...requests[0],ok:true,skills:[disabled]},{...requests[1],ok:true,results:[passive]}];
+    const ctx=formatVerifiedCoachSimContext({build,question:'Can Stalk and Leap trigger?',verifiedRequests:requests,simulationResults:results});
+    assert.match(ctx,/Stalk and Leap — no_source_found/);
+    assert.doesNotMatch(ctx,/Stalk and Leap — met_by_build_source/);
+  }
+  const allowed={...unrestricted,activeSkill:disabled.activeSkill};
+  assert.equal(buildConditionSatisfactionSummary({...imported,measuredWeaponSet:1,allocatedPassives:[passive],skills:[allowed]})[0].status,
+    'met_by_build_source');
+});

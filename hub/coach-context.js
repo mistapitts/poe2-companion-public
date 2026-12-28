@@ -10,9 +10,12 @@ const { normalizeQueryType } = require('./coach-sim-schema');
 const { coachWeaponSet } = require('./pob-parser');
 const onWeaponSet = (group,set) => {
   const bound=coachWeaponSet(String(group?.slot || '').trim());
-  const assigned=Array.isArray(group?.weaponSets) ? group.weaponSets.map(Number).filter(n=>[1,2,3].includes(n)) : [];
+  if (bound && bound!==set) return false;
+  // A present empty list is the result of switching the group off in every set.
+  // Only missing assignment metadata permits the unrestricted fallback.
+  if (Array.isArray(group?.weaponSets)) return group.weaponSets.some(value=>Number(value)===set);
   const only=Number(group?.weaponSet);
-  return (!bound || bound===set) && (assigned.length ? assigned.includes(set) : ![1,2,3].includes(only) || only===set);
+  return ![1,2,3].includes(only) || only===set;
 };
 
 const COACH_1_0_1_RULES = [
@@ -348,6 +351,8 @@ function collectSkillGroups(rows, source) {
       const gems=mergeCoachGems([...array(previous.gems),...array(entry.gems)]);
       const activeSkill=named && { ...named, ...gems.find(gem=>nameKey(gem.name)===nameKey(named.name)) };
       const merged={...previous,...entry,socketGroupIndex:index,activeSkill,gems,
+        // If the two views disagree about an all-sets disable, don't credit a trigger.
+        ...(Array.isArray(previous.weaponSets) && !previous.weaponSets.length ? {weaponSets:[]} : {}),
         supports:mergeCoachGems([...array(previous.supports),...array(entry.supports)]),
         otherActiveGems:mergeCoachGems([...array(previous.otherActiveGems),...array(entry.otherActiveGems)])};
       if (prior<0) rows.push(merged); else rows[prior]=merged;

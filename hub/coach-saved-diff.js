@@ -249,12 +249,29 @@ function skillShape(build, normalizeLegacySets) {
     rows.set(key,groupRows);
   }
   for (const groupRows of rows.values()) groupRows.sort((a,b)=>compare(JSON.stringify(a),JSON.stringify(b)));
-  return {rows,complete};
+  // The selection is separate from the inventory of socketed skills.
+  const rawIndex=build?.mainSocketGroup ?? section?.mainSocketGroup;
+  const index=Number.isSafeInteger(rawIndex)&&rawIndex>=1&&rawIndex<=100?rawIndex:null;
+  const selected=array(list).find(group=>index!==null && (group?.socketGroupIndex ?? group?.index)===index);
+  const reported=quote(build?.mainSkillName ?? section?.mainSkillName,100);
+  const name=reported && !/^unknown skill$/i.test(reported)?reported:
+    nameOf(selected?.activeSkill)||quote(selected?.displayLabel||selected?.label,100);
+  return {rows,complete,main:(name||index!==null)?{name,index}:null};
 }
 
 function diffSkills(active,saved,normalizeLegacySets) {
   const a=skillShape(active,normalizeLegacySets),b=skillShape(saved,normalizeLegacySets);
-  const out={changed:[],unchanged:[],unknown:[]};
+  const out={changed:[],unchanged:[],unknown:[],mainSkillChange:null};
+  if (a.main && b.main) {
+    const knownNames=a.main.name && b.main.name;
+    const knownIndices=a.main.index!==null && b.main.index!==null;
+    if (knownNames && norm(a.main.name)!==norm(b.main.name)) {
+      out.mainSkillChange=b.main.name+' → '+a.main.name;
+    } else if (knownIndices && a.main.index!==b.main.index) {
+      out.mainSkillChange=(b.main.name?b.main.name+' ':'')+'(group '+b.main.index+') → '+
+        (a.main.name?a.main.name+' ':'')+'(group '+a.main.index+')';
+    }
+  }
   const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
     (g.enabled?'':' (disabled)'));
   const core=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
@@ -365,6 +382,7 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',sharedWithoutMoves?sharedWithoutMoves+' allocated passives with the same assignments':'',
     unchangedNotables.length?'notables: '+display(unchangedNotables):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
   const lines=['Compared with '+label+' (saved → current, using the reported details).'];
+  if (skills.mainSkillChange) lines.push('Main skill: '+skills.mainSkillChange+'.');
   const extras=[];
   const fit=(line,budget)=>line.length<=budget?line:line.slice(0,Math.max(0,budget-1)).replace(/[\ud800-\udbff]$/,'')+'…';
   // Charms and jewels get lines of their own, so that a long list of other gear cannot hide them.

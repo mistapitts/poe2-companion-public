@@ -324,11 +324,10 @@ function projectCoachSavedSnapshot(saved,label) {
     }
     return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
-      weaponSets:coachRows(group.weaponSets).slice(0,3).filter(value=>[1,2,3].includes(value)),
+      ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).filter(value=>[1,2,3].includes(value))}:{}),
       supports:supportRows,otherActiveGems:otherRows,gems:gemRows }];
   });
-  // An absent weapon-set list is unknown, not an explicit empty set.
-  for (const group of skills) if (!group.weaponSets.length) delete group.weaponSets;
+  // A missing list remains distinct from a group disabled on every set.
   const tree=coachRecord(saved.passives)?saved.passives:{};
   const ids=new Set();
   const addId=value=>{
@@ -364,7 +363,10 @@ function projectCoachSavedSnapshot(saved,label) {
   if (ids.size>1500) treeTruncated=true;
   const weaponSetNodes=!treeTruncated && normalizeCoachWeaponSetNodes(saved.weaponSetNodes ?? tree.weaponSetNodes,ids);
   const weaponSetCount=ids.has('50042') || saved.weaponSetCount===3 ? 3 : saved.weaponSetCount===2 ? 2 : null;
+  const mainSocketGroup=Number.isSafeInteger(saved.mainSocketGroup)?coachNumber(saved.mainSocketGroup,1,100):undefined;
+  const mainSkillName=coachLine(saved.mainSkillName,100);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+    ...(mainSocketGroup===undefined?{}:{mainSocketGroup}),...(mainSkillName?{mainSkillName}:{}),
     ...(weaponSetCount===null?{}:{weaponSetCount}),
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated,

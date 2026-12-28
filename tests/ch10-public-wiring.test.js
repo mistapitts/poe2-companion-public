@@ -29,7 +29,7 @@ const apiSettings={aiMode:'api',aiProvider:'gemini',apiKeys:{gemini:'synthetic-a
 const reply=(answer)=>({ok:true,edition:'public',answer,simRequests:[],modelLabel:'Fixture model'});
 const recordedBundle={schemaVersion:1,kind:'build_coach_bug_report',character:{level:82,int:75,name:privateFixture},checks:[],lookups:[],changes:[]};
 
-async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSettings={}}={}) {
+async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSettings={},savedSnapshot}={}) {
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'poe2-coach-wire-fixture-'));
   const token='fixture-loopback-only';
   const lookedUp=[];
@@ -40,6 +40,7 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
       listCoachSavedBuilds:()=>catalog,
       readCoachSavedBuild:name=>{
         lookedUp.push(name);
+        if (savedSnapshot) return savedSnapshot(name);
         return {...build,characterName:name,rawXml:privateFixture,privateUrl:'https://example.test/'+privateFixture,
           equipped:{...build.equipped,'Weapon 1':{name:'Fixture Spear',explicitMods:['212% increased Physical Damage']}}};
       },
@@ -2137,4 +2138,146 @@ test('R9 parity 08 both separator-specific saved names coexist and produce both 
   assert.deepEqual(hub.lookedUp,names);
   const prompt=promptOf(hub.calls.at(-1));
   assert.ok(names.every(name=>prompt.includes('Compared with '+name)));
+});
+
+
+test('RC13-01 polite web requests need a concrete topic and later words can withdraw consent',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+    for(const question of [
+      'Can you search the web without my consent?','Can you search the web if I ask you to?',
+      'Search the web for Spark when I say go.', "Search the web for Spark. On second thought, don't.",
+      'Could you search the web for Spark if I give permission?','Would you check online once I tell you?',
+      'Can you search online for me?', 'Search online for Spark.\nDo not.',
+      'Look up online how this boss works. Hold on!',
+    ]) for(const webSearch of [false,true]) {
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,endpoint+': '+question);
+    }
+    for(const question of ['Can you search the web for the official patch notes?',
+      'Could you look up online how this boss works?','Look up online how this boss works.']) {
+      const response=await hub.post(endpoint,{build,question,webSearch:false});
+      assert.equal(response.status,200);
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],question);
+    }
+  }
+});
+
+const rc13Curse=(reqLevel=78,reqInt=90)=>({...build.skills[0],activeSkill:{...build.skills[0].activeSkill,
+  requirementsByLevel:[{level:18,reqLevel,reqStr:0,reqDex:0,reqInt}]}});
+
+test('RC13-02 purchase suffix shorthand and general recommendation verbs check level and attributes on both endpoints',async t=>{
+  const own={...build,level:75,skills:[rc13Curse()]};
+  for(const answer of ['Buy Elemental Weakness (18/20).','Buy Elemental Weakness 18/20.',
+    'Buy an 18/20 Elemental Weakness.','I recommend a level 18 Elemental Weakness.',
+    'Try a level 18 Elemental Weakness.','Consider a level 18 Elemental Weakness.','Go with a level 18 Elemental Weakness.',
+    'I suggest Elemental Weakness (18 / 16).']) {
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const result=await (await hub.post(endpoint,{build:own,question:'Can I equip a stronger gem?'})).json();
+      assert.deepEqual(result.verificationWarnings.map(row=>[row.code,row.targetLevel,row.available,row.required]).sort(),
+        [['gem_attribute_shortfall',18,75,90],['gem_level_shortfall',18,75,78]],answer);
+      assert.notEqual(result.tldr||result.recommendationSummary,answer);
+    }
+  }
+  const control=await makeHub(t,{response:{answer:'At level 75, your current Elemental Weakness is fine.'}});
+  assert.deepEqual((await control.ask({build:own,question:'How am I doing?'})).verificationWarnings,[]);
+});
+
+test('RC13-03 inflected replacement and removal recommendations stop relying on the outgoing helmet',async t=>{
+  const own={...build,level:82,stats:{...build.stats,int:100},skills:[rc13Curse()],
+    equipped:{...build.equipped,Helmet:{name:'Old Crown',explicitMods:['+40 to Intelligence']}}};
+  for(const wording of ['I recommend replacing your helmet with Goldrim.',
+    'Try upgrading your helmet to Goldrim.','Consider swapping your helmet for Goldrim.',
+    'I suggest changing your helmet to Goldrim.','I recommend buying a new helmet.',
+    'Consider equipping Goldrim as your helmet.','Try removing your helmet.','I recommend dropping your helmet.',
+    'I recommend taking off your helmet.']) {
+    const answer=wording+' Raise Elemental Weakness to level 18. This is a straight upgrade.';
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const result=await (await hub.post(endpoint,{build:own,question:'What exact gear should I change?'})).json();
+      assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===60&&w.required===90),wording);
+      assert.ok(codesOf(result).includes('gem_plan_unverified'),wording);
+      assert.ok(codesOf(result).some(code=>['unstructured_advice','gear_unverified'].includes(code)),wording);
+      assert.doesNotMatch(result.answer,/This is a straight upgrade/);
+    }
+  }
+});
+
+test('RC13-04 headings, parentheticals and short set names all route through the explicit weapon-set measurement',async t=>{
+  const own={...build,level:82,activeWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...rc13Curse(78,137),weaponSets:[1]}]};
+  const queries=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Measured set '+weaponSet,weaponSet}));
+  const measurements=queries.map(query=>({...query,ok:true,characterName:own.characterName,weaponSetApplied:true,
+    measuredWeaponSet:query.weaponSet,weaponSetCount:2,stats:{str:112,dex:165,int:query.weaponSet===1?150:75,weaponSet:query.weaponSet}}));
+  for (const answer of ['Buy a level 18 Elemental Weakness for your second weapon set.',
+    'Weapon Set II: Buy a level 18 Elemental Weakness.','Buy a level 18 Elemental Weakness (Weapon Set II only).',
+    'Buy a level 18 Elemental Weakness for Set II.','Set 2: Buy a level 18 Elemental Weakness.']) {
+    const {result}=await askWithSims(t,{own,simRequests:queries,simulationResults:measurements,answer,
+      changes:[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18,socketGroupIndex:1}]});
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,137]],answer);
+  }
+});
+
+test('RC13-05 both Coach routes and the delayed local answer use the same matched Lab level in either direction',async t=>{
+  const answer='Raise Elemental Weakness to level 18.';
+  const direct=await makeHub(t,{response:{answer}});
+  const local=await makeHub(t,{extraSettings:{aiMode:'agent-inbox',agentInboxDir:agentFolder(t)}});
+  for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+    for(const [imported,measured] of [[77,78],[78,77]]) {
+      const own={...build,level:imported,importedAt:'2026-12-01T10:00:00.000Z',stats:{...build.stats,int:110},skills:[rc13Curse()]};
+      const pobLab={characterName:own.characterName,importedAt:own.importedAt,calculatedFor:{level:measured},stats:{int:110}};
+      const payload={build:own,pobLab,question:'Is this gem level usable?'};
+      const straight=await (await direct.post(endpoint,payload)).json();
+      const queued=await (await local.post(endpoint,payload)).json();
+      const id=queued.pendingQuestionId || /\(([^)]+)\)/.exec(queued.answer)?.[1];
+      assert.ok(id);
+      const response=await local.post('/api/agent/questions/'+encodeURIComponent(id)+'/answer',{answer});
+      assert.equal(response.status,200);
+      const stored=(await response.json()).answer;
+      assert.equal(straight.verificationWarnings.some(row=>row.code==='gem_level_shortfall'),measured===77);
+      assert.equal(stored.coachBugBundle.checks.some(row=>row.code==='gem_level_shortfall'),measured===77);
+      if(measured===77) assert.match(stored.answer,/needs character level 78; the character is level 77/);
+      else assert.doesNotMatch(stored.answer,/needs character level/);
+    }
+  }
+});
+
+test('RC13-06 canonical alternate weapon slots stay intact and hand aliases follow the evaluated set',async t=>{
+  const weapon=(name,roll)=>({name,explicitMods:['+'+roll+' to Intelligence']});
+  const own={...build,level:82,activeWeaponSet:2,stats:{...build.stats,int:100},skills:[rc13Curse()],
+    equipped:{...build.equipped,'Weapon 1':weapon('Set One Wand',10),'Weapon 2':weapon('Set One Shield',10),
+      'Weapon 1 Swap':weapon('Set Two Wand',40),'Weapon 2 Swap':weapon('Set Two Shield',40)}};
+  for(const [noun,slot] of [['Weapon 1 Swap','Weapon 1 Swap'],['Weapon 2 Swap','Weapon 2 Swap'],
+    ['your main hand','Weapon 1 Swap'],['your off-hand','Weapon 2 Swap']]) {
+    const answer='Replace '+noun+' with a wand. Raise Elemental Weakness to level 18.';
+    const hub=await makeHub(t,{response:{answer}});
+    for(const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const result=await (await hub.post(endpoint,{build:own,question:'What is the effect of the replacement?'})).json();
+      assert.ok(result.verificationWarnings.some(w=>w.code==='unstructured_advice'&&
+        w.message.toLowerCase().includes(slot.toLowerCase()+ ' before swapping')),noun);
+      assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===60&&w.required===90),noun);
+    }
+  }
+});
+
+test('RC13-08 the real saved reader and Hub compare selected main skill even with the same equipped gems',async t=>{
+  const xml=index=>'<PathOfBuilding2><Build level="82" className="Witch" mainSocketGroup="'+index+'"/><Tree><Spec nodes="9928"/></Tree><Skills>'+
+    ['Spark','Orb of Storms'].map(name=>'<Skill enabled="true"><Gem nameSpec="'+name+'" skillId="'+name+'" level="9" enabled="true"/></Skill>').join('')+
+    '</Skills></PathOfBuilding2>';
+  const current=parsePobXml(xml(1),{overrideCharacterName:'Fixture Current'});
+  const previous=parsePobXml(xml(2),{overrideCharacterName:savedName});
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{build:previous})]});
+  const snapshot=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.equal(snapshot.mainSocketGroup,2);
+  assert.equal(snapshot.mainSkillName,'Orb of Storms');
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const compared=diffBuildsForCoach(current,snapshot,savedName);
+  assert.deepEqual(compared.skills.changed,[]);
+  assert.match(compared.text,/Main skill: Orb of Storms → Spark/);
+  const hub=await makeHub(t,{savedSnapshot:name=>name===savedName?snapshot:null});
+  const result=await hub.ask({build:current,question:'Did the main skill change from Fixture Lightning Spear?'});
+  assert.ok(result.ok);
+  assert.match(promptOf(hub.calls.at(-1)),/Main skill: Orb of Storms → Spark/);
 });
