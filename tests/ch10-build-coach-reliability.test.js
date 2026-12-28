@@ -235,3 +235,25 @@ test('RC5-07 explicit XML flask activity survives import and saved comparison, b
   assert.match(diff.flasks.changed[0],/Lavianga's Spirits.*inactive → active/);
   assert.doesNotMatch(diff.flasks.changed[0],/state unknown/);
 });
+
+test('RC6-08 the active XML spec retains weapon-set allocation changes with the same allocated IDs',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const {diffBuildsForCoach,normalizeCoachWeaponSetNodes}=require('../hub/coach-saved-diff');
+  const parse=set=>parsePobXml('<PathOfBuilding2><Build level="82"/><Tree activeSpec="2"><Spec nodes="99999"><WeaponSet1 nodes="99999"/></Spec>'+
+    '<Spec nodes="9928,1234"><WeaponSet'+set+' nodes="9928"/></Spec></Tree></PathOfBuilding2>',{overrideCharacterName:activeName});
+  const before=parse(1),after=parse(2);
+  assert.deepEqual(before.weaponSetNodes,{1:['9928'],2:[],3:[]});
+  assert.deepEqual(after.weaponSetNodes,{1:[],2:['9928'],3:[]});
+  assert.deepEqual(before.passiveNodes,after.passiveNodes);
+  const label={id:'9928',name:'Embracing Frost',type:'Notable'};
+  const diff=diffBuildsForCoach({...after,allocatedPassives:[label]},{...before,allocatedPassives:[label]},'Fixture saved tree');
+  assert.deepEqual([diff.passives.addedCount,diff.passives.removedCount,diff.passives.weaponSetChanges.length],[0,0,1]);
+  assert.match(diff.text,/Embracing Frost \(9928\): Weapon Set I → Weapon Set II/);
+  const legacy=diffBuildsForCoach(after,{...before,weaponSetNodes:undefined},'Fixture older tree');
+  assert.equal(legacy.passives.weaponSetsKnown,false);
+  assert.equal(legacy.passives.weaponSetChanges.length,0);
+  assert.equal(normalizeCoachWeaponSetNodes({1:['not an ID'],2:[],3:[]},new Set(['9928'])),null);
+  const partial=parsePobXml('<PathOfBuilding2><Build level="82"/><Tree><Spec nodes="9928"><WeaponSet1 nodes="1234"/></Spec></Tree></PathOfBuilding2>',{overrideCharacterName:activeName});
+  assert.ok(!Object.hasOwn(partial,'weaponSetNodes'));
+  assert.match(read('overlay/pob-bridge.js'),/passives:\{allocatedCount:[\s\S]{0,320}\{weaponSetNodes\}/);
+});

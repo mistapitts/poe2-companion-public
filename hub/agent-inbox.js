@@ -4,6 +4,7 @@ const path = require('path');
 const EventEmitter = require('events');
 const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 const { atomicWriteText } = require('./kb');
+const { formatVerificationPreview } = require('./coach-action-verifier');
 const { verifyAgentCoachAnswer, withoutWarnings, keepEarlierCheck, recordedCoachFooter, coachPlanIdentity, coachCheckMetadata } = require('./coach-agent-verification');
 
 function ensureDir(dir) {
@@ -943,7 +944,10 @@ class AgentInboxManager extends EventEmitter {
         ? keepEarlierCheck(q.answer, { answer:answerText, guardedAnswer:guarded.answer, changes, checked, metadata:q.coachCheck }) : null;
       guarded = { ...guarded, answer: kept?.answer || [guarded.answer, warningText].filter(Boolean).join('\n\n') };
       coachCheck = kept ? kept.metadata : coachCheckMetadata(warningText,coachPlanIdentity(changes));
-      coachFields = { coachBugBundle: (kept || checked).coachBugBundle, ...(importedAt ? { importedAt } : {}) };
+      const coachBugBundle = (kept || checked).coachBugBundle;
+      const verificationPreview = formatVerificationPreview(coachBugBundle?.checks);
+      if (verificationPreview) guarded.summary=verificationPreview;
+      coachFields = { coachBugBundle, ...(verificationPreview ? {verificationPreview} : {}), ...(importedAt ? { importedAt } : {}) };
     }
     const record = {
       questionId: cleanId,

@@ -4291,10 +4291,20 @@
       `;
     }
 
+    function coachWarningPreview(value, warnings) {
+      if (!Array.isArray(warnings) || !warnings.length) return '';
+      // Only fixed server wording and bounded attribute numbers belong in a visible notification.
+      if (typeof value === 'string' && value.length <= 170 &&
+          (/^Check before changing this gem: \d{1,6} (?:Strength|Dexterity|Intelligence) needed; -?\d{1,6} available\.$/.test(value) ||
+           ['Check before swapping: the local calculation found a loss or an unmet requirement.',
+            'Check before swapping: the local calculation did not show an upgrade.',
+            'Check Build Coach before making these changes. Some recommendations could not be verified.'].includes(value))) return value;
+      return 'Check Build Coach before making these changes.';
+    }
+
     function renderCoachVerifiedSimsHtml(verifiedSims, verificationChecks) {
       if (!Array.isArray(verifiedSims) || !verifiedSims.length) return '';
-      const planNeedsReview = Array.isArray(verificationChecks) && verificationChecks.some(row=>
-        ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row?.code));
+      const planNeedsReview = Array.isArray(verificationChecks) && verificationChecks.length > 0;
       const checks = verifiedSims.filter((v) => !['note', 'history'].includes(v.kind));
       const okCount = checks.filter((v) => v.ok).length;
       const rows = verifiedSims.map((v) => `
@@ -6463,6 +6473,7 @@
           searchEntryPoint: assistantEntry.searchEntryPoint,
           sources: assistantEntry.sources,
           recommendationSummary: res.recommendationSummary || '',
+          verificationPreview: coachWarningPreview(res.verificationPreview, res.verificationWarnings || coachBugBundle?.checks),
           shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
@@ -6524,7 +6535,7 @@
           window.POE2_NOTIFY_AI_READY?.({
             badge: '⚔️ Build Coach Replied',
             meta: result.modelLabel || 'Build Coach',
-            preview: result.recommendationSummary || result.reply || '',
+            preview: result.verificationPreview || result.recommendationSummary || result.reply || '',
             targetTab: 'build',
             targetSubTab: 'coach',
           });
@@ -7812,7 +7823,7 @@
                   window.POE2_NOTIFY_AI_READY?.({
                     badge: `${msg.modelLabel} · Build Coach`,
                     meta: rec.title || 'Build Coach',
-                    preview: rec.tldr || rec.answer,
+                    preview: coachWarningPreview(rec.verificationPreview, coachBugBundle?.checks) || rec.tldr || rec.answer,
                     targetTab: 'build',
                     targetSubTab: 'coach',
                   });

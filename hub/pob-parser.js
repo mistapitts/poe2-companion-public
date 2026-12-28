@@ -4,7 +4,7 @@ const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 17;
+const POB_PARSER_VERSION = 18;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1724,10 +1724,13 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const selected = available(activeWeaponSet) ? activeWeaponSet : 1;
   const measuredSet = allowedSets.includes(selected) ? selected : allowedSets[0] || selected;
   const passiveWeaponSets = new Map();
+  const weaponSetNodes = {};
+  let weaponSetsComplete=Boolean(activeSpec) && passiveNodes.length<=260;
   for (const set of [1, 2, 3]) {
-    for (const row of xmlChildren(activeSpec, 'WeaponSet' + set)) {
-      for (const id of specNodeIds(row)) passiveWeaponSets.set(id, set);
-    }
+    const rows=xmlChildren(activeSpec, 'WeaponSet'+set).flatMap(specNodeIds);
+    for (const id of rows) passiveWeaponSets.set(id, set);
+    if (rows.length>260 || rows.some(id=>!/^\d{1,16}$/.test(id) || !passiveSet.has(id))) weaponSetsComplete=false;
+    weaponSetNodes[set]=[...new Set(rows.slice(0,260))];
   }
   const allocatedInSet = (set, id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === set);
   const allocatedHere = (id) => allocatedInSet(measuredSet, id);
@@ -1824,6 +1827,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
     passiveNodeCount: passiveNodes.filter((id) => !UNCOUNTED_PASSIVE_NODES.has(Number(id))).length,
     passiveNodes: passiveNodes.slice(0, 260),
+    ...(weaponSetsComplete ? {weaponSetNodes} : {}),
     stats: {
       combinedDps: Math.round(combinedDps),
       totalDps: Math.round(Number(stats.TotalDPS || combinedDps)),

@@ -873,3 +873,142 @@ test('RC5-05 Build Ask includes the gem warning and never repeats the unsafe adv
   assert.match(body.tldr,/warnings before making changes/);
   assert.doesNotMatch(body.tldr,/Level it right now/i);
 });
+
+test('RC6-01 written refusals and self-search override opt-in; a previous search is not new permission',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const cases=['Why did you search the web last time?',
+    'I can search the web myself. Compare my two builds.',
+    'Web search is not allowed. What changed in the latest patch?',
+    "I'll search myself. What changed in the latest patch?",
+    'Did you check the patch notes yesterday?',
+    'Why does my build come online after that weapon swap?'];
+  for(const endpoint of ['/api/build/chat','/api/build/ask']) {
+    const check=async(question,webSearch,expected)=>{
+      const response=await hub.post(endpoint,{build,question,webSearch});
+      assert.equal(response.status,200);
+      await response.json();
+      assert.deepEqual(hub.calls.at(-1).tools,expected,endpoint+': '+question);
+    };
+    for(const question of cases) await check(question,false,undefined);
+    for(const refusal of [cases[1],cases[2],cases[3],'Web searching is forbidden','Online search is prohibited','Search is disallowed',
+      'Leave web search disabled','Skip it.','Skip search','No web','Offline only','Never look up the answer online']) {
+      await check(refusal+' Please check the current patch notes.',true,undefined);
+    }
+    await check('Why did you search the web last time? Please check the official patch notes now.',false,[{google_search:{}}]);
+  }
+});
+
+test('RC6-02 Use and compact Ring2 cannot borrow Ring 1 proof',async t=>{
+  const receipt=positiveRingProof();
+  for (const answer of ['Use Better Band in Ring 2. This is a straight upgrade.','Equip Better Band in Ring2']) {
+    const {result}=await askWithSims(t,{...ringPlan,answer,simulationResults:[receipt]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gear_unverified'&&/Ring 2/.test(w.message)));
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+  const good=await askWithSims(t,{...ringPlan,answer:'Use Better Band in Ring1.',simulationResults:[receipt]});
+  assert.deepEqual(good.result.verificationWarnings,[]);
+});
+
+test('RC6-03 a measured removal cannot verify an allocation or an additional node',async t=>{
+  const receipt=planProof({after:{...proofBuild.stats,life:proofBuild.stats.life+50}});
+  for(const answer of ['Allocate Fixture Shield Node. This is a straight upgrade.',
+    'Unallocate Fixture Shield Node and Chaos Inoculation. This is a straight upgrade.']) {
+    const {result}=await askWithSims(t,{...planAnswer,answer,simulationResults:[receipt]});
+    assert.deepEqual(codesOf(result),['passives_unverified']);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+  const same=await askWithSims(t,{...planAnswer,simulationResults:[receipt]});
+  assert.deepEqual(same.result.verificationWarnings,[]);
+});
+
+test('RC6-04 item-level and attribute warnings from a matched worker receipt defeat a favorable swap',async t=>{
+  const proof=positiveRingProof();
+  for(const warning of ['Requires Level 80 (you are Lvl 70)','Short 35 Intelligence','Cannot equip the tested item',
+    'Missing an equipment requirement','Needs 10 more Strength','Requires Level 80 for https://example.test/'+privateFixture]) {
+    const answer='Equip Better Band in Ring 1. This is a straight upgrade.';
+    const {result}=await askWithSims(t,{...ringPlan,answer,simulationResults:[{...proof,warnings:[warning]}]});
+    assert.deepEqual(codesOf(result),['net_swap_worse']);
+    assert.match(result.answer,/requirements are not met/);
+    assert.doesNotMatch(JSON.stringify(result.coachBugBundle),/DO_NOT_SEND_TEST_TEXT|example\.test/);
+  }
+  const harmless=await askWithSims(t,{...ringPlan,simulationResults:[{...proof,warnings:['The simulation includes quality.']}]});
+  assert.deepEqual(harmless.result.verificationWarnings,[]);
+});
+
+test('RC6-05 Build Ask warns in the short summary on both punctuated arrows',async t=>{
+  for(const answer of ['Elemental Weakness: 9 → 18','Upgrade Elemental Weakness (9 → 18).']) {
+    const hub=await makeHub(t,{response:{answer}});
+    const response=await hub.post('/api/build/ask',{build,question:'Should I level this curse?'});
+    assert.equal(response.status,200);
+    const result=await response.json();
+    assert.deepEqual(codesOf(result),['gem_attribute_shortfall']);
+    assert.match(result.tldr,/warnings before making changes/);
+  }
+});
+
+test('RC6-06 any verification warning makes the calculation badge a caution, not verified',()=>{
+  const ui=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
+  const start=ui.indexOf('    function renderCoachVerifiedSimsHtml(');
+  const stop=ui.indexOf('\n    }',start);
+  assert.ok(start>=0&&stop>start);
+  const render=require('node:vm').runInNewContext(ui.slice(start,stop+6)+'\nrenderCoachVerifiedSimsHtml',{esc:value=>String(value)});
+  const checks=[{kind:'query',ok:true,label:'Fixture calculation'}];
+  assert.match(render(checks,[]),/✓ Verified in local PoB2/);
+  for (const code of ['gem_attribute_shortfall','gem_requirements_unknown','gem_attributes_unknown','gem_plan_unverified',
+    'net_swap_worse','gear_unverified','passives_unverified','unstructured_advice']) {
+    const html=render(checks,[{code}]);
+    assert.match(html,/⚠ Local PoB2 found issues/);
+    assert.doesNotMatch(html,/✓ Verified in local PoB2/);
+  }
+});
+
+test('RC6-07 direct and Local Agent replies use safe verification copy in the notification preview',async t=>{
+  const advice='Raise Elemental Weakness to level 18. '+privateFixture;
+  const own={...build,stats:{...build.stats,int:65}};
+  const hub=await makeHub(t,{response:{answer:advice,recommendationSummary:'Upgrade now. '+privateFixture}});
+  const direct=await hub.ask({build:own,question:'Is this an upgrade?'});
+  assert.match(direct.verificationPreview,/90 Intelligence needed; 65 available/);
+  assert.equal(direct.recommendationSummary,direct.verificationPreview);
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const inbox=new AgentInboxManager({inboxDir:agentFolder(t),dataDir:agentFolder(t)});
+  const {id}=inbox.createQuestion({feature:'buildCoach',question:'Question: Should I raise the curse?',characterName:own.characterName,
+    coachVerification:captureCoachVerification({build:own})});
+  const agent=inbox.recordAnswer(id,{answer:advice,tldr:'Upgrade now. '+privateFixture});
+  assert.match(agent.tldr,/90 Intelligence needed; 65 available/);
+  assert.equal(agent.tldr,agent.verificationPreview);
+  assert.doesNotMatch(direct.verificationPreview+agent.tldr,/Elemental Weakness|DO_NOT_SEND_TEST_TEXT|Upgrade now/);
+  const ui=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
+  assert.match(ui,/preview: result\.verificationPreview \|\| result\.recommendationSummary/);
+  assert.match(ui,/preview: coachWarningPreview\(rec\.verificationPreview, coachBugBundle\?\.checks\)/);
+  const start=ui.indexOf('    function coachWarningPreview(');
+  const stop=ui.indexOf('\n    }',start);
+  assert.ok(start>=0&&stop>start);
+  const preview=require('node:vm').runInNewContext(ui.slice(start,stop+6)+'\ncoachWarningPreview');
+  assert.equal(preview(privateFixture,[{code:'gem_attribute_shortfall'}]),'Check Build Coach before making these changes.');
+  assert.equal(preview(agent.verificationPreview,[{code:'gem_attribute_shortfall'}]),agent.verificationPreview);
+});
+
+test('RC6-09 the desktop snapshot preserves mirrored changes in both directions',async t=>{
+  const armor={name:'Fixture Crown',baseType:'Iron Crown',mods:['+20 to maximum Life'],mirrored:false};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{
+    build:{parserVersion:1,rawXml:'<private-test-xml/>',equipped:{Helmet:armor}},
+  })]});
+  const older=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.equal(older.equipped.Helmet.mirrored,false);
+  const current={...older,equipped:{Helmet:{...armor,mirrored:true}}};
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  assert.match(diffBuildsForCoach(current,older,savedName).text,/not mirrored → mirrored/);
+  assert.match(diffBuildsForCoach(older,current,savedName).text,/mirrored → not mirrored/);
+});
+
+test('RC6-10 ward, deflection and net Mana losses survive the matched Hub receipt and block the upgrade',async t=>{
+  const proof=positiveRingProof();
+  const stable={...proof.before,ward:500,deflectChance:35,netManaRegen:10};
+  const after={...proof.after,ward:0,deflection:0,manaNetRegen:-50};
+  delete after.deflectChance;
+  delete after.netManaRegen;
+  const {result}=await askWithSims(t,{...ringPlan,simulationResults:[{...proof,before:stable,after,manaDelta:500}]});
+  assert.deepEqual(codesOf(result),['net_swap_worse']);
+  for(const label of ['Ward','Deflection','Net Mana regeneration']) assert.ok(result.answer.includes(label),label);
+});

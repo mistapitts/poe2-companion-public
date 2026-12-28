@@ -556,3 +556,21 @@ test('RC5-08 identical old untyped and newly typed flasks compare as unchanged, 
   assert.match(result.flasks.unchanged[0],/Lavianga's Spirits \(active state unknown\)/);
   assert.match(result.text,/Unchanged from[\s\S]*Lavianga's Spirits/);
 });
+
+test('RC6-02 compact recognized slots normalize without accepting arbitrary labels',()=>{
+  const {normalizeSlot}=require('../hub/coach-action-verifier');
+  for (const [compact,shown] of Object.entries({Ring1:'ring 1',Ring2:'ring 2',Ring3:'ring 3',Weapon1:'weapon 1',
+    Weapon2:'weapon 2',Flask1:'flask 1',Charm1:'charm 1'})) assert.equal(normalizeSlot(compact),shown);
+  assert.equal(normalizeSlot('Ring2ish'),'');
+});
+
+test('RC6-05 both punctuated arrow spellings use the exact gem requirement',()=>{
+  const build=buildFixture();
+  build.stats.int=65;
+  for (const answer of ['Elemental Weakness: 9 → 18','Upgrade Elemental Weakness (9 → 18).',
+    'Elemental Weakness (Lv. 9 -> Lv. 18)','Elemental Weakness:9→18']) {
+    const result=verifyCoachRecommendations({build,answer});
+    assert.deepEqual(codes(result),['gem_attribute_shortfall'],answer);
+    assert.deepEqual([result.warnings[0].available,result.warnings[0].required],[65,70]);
+  }
+});

@@ -1,6 +1,6 @@
 const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromHabitPatch } = require('../hub/coach-habit-command');
-const { normalizeSavedBuildKey } = require('../hub/coach-saved-diff');
+const { normalizeSavedBuildKey, normalizeCoachWeaponSetNodes } = require('../hub/coach-saved-diff');
 
 const fs = require('fs');
 const path = require('path');
@@ -252,6 +252,7 @@ function projectCoachSavedSnapshot(saved,label) {
     if (typeof active==='boolean') result.active=active;
     if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;
     if (typeof row.corrupted==='boolean') result.corrupted=row.corrupted;
+    if (typeof row.mirrored==='boolean') result.mirrored=row.mirrored;
     if (Number.isSafeInteger(row.openSlots) && row.openSlots>=0 && row.openSlots<=12) result.openSlots=row.openSlots;
     for (const key of ['quality','itemLevel','sockets']) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
@@ -358,9 +359,11 @@ function projectCoachSavedSnapshot(saved,label) {
     }
   }
   if (ids.size>1500) treeTruncated=true;
+  const weaponSetNodes=!treeTruncated && normalizeCoachWeaponSetNodes(saved.weaponSetNodes ?? tree.weaponSetNodes,ids);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
-      nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated}};
+      nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated,
+      ...(weaponSetNodes ? {weaponSetNodes} : {})}};
   return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=COACH_SNAPSHOT_BYTES?snapshot:null;
 }
 

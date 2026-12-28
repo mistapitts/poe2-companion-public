@@ -88,6 +88,7 @@ function itemShape(item) {
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,
     active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
+    mirrored:item?.mirrored===true,
      openSlots:Number.isSafeInteger(item?.openSlots)&&item.openSlots>=0&&item.openSlots<=12?item.openSlots:null,
      traits:['quality','itemLevel','rarity','sockets','weaponSetActive'].map(k=>typeof item?.[k]==='string'?quote(item[k]) || null:item?.[k] ?? null),
     // Two of the same rune are not one.
@@ -121,6 +122,10 @@ function diffGear(active, saved) {
     const corruption=row=>row.corrupted===true?'corrupted':row.corrupted===false?'not corrupted':'corruption not reported';
     if (previous && current && previous.corrupted!==current.corrupted)
       details.push(corruption(previous)+' → '+corruption(current));
+    if (previous && current && previous.mirrored!==current.mirrored) {
+      const mirror=(row,source)=>row.mirrored?'mirrored':source?.mirrored===false?'not mirrored':'mirror status not reported';
+      details.push(mirror(previous,b.item)+' → '+mirror(current,a.item));
+    }
     if (previous && current && previous.openSlots!==current.openSlots)
       details.push('open crafting slots: '+(previous.openSlots ?? 'not reported')+' → '+(current.openSlots ?? 'not reported'));
     const mods=listDiff(current?.lines || [],previous?.lines || []);
@@ -199,9 +204,21 @@ function diffSkills(active,saved) {
   return out;
 }
 
+// An absent or partial list does not mean every passive is shared. Keep only bounded IDs already in the selected tree.
+function normalizeCoachWeaponSetNodes(value, ids) {
+  if (!record(value) || ![1,2,3].every(set=>Object.hasOwn(value,set) && Array.isArray(value[set]) && value[set].length<=260)) return null;
+  const normalized={};
+  for (const set of [1,2,3]) {
+    const rows=value[set].map(row=>typeof row==='string' || Number.isSafeInteger(row)?String(row):'');
+    if (rows.some(row=>!/^\d{1,16}$/.test(row) || !ids.has(row) && !UNCOUNTED_PASSIVE_NODES.has(Number(row)))) return null;
+    normalized[set]=[...new Set(rows.filter(row=>!UNCOUNTED_PASSIVE_NODES.has(Number(row))))].sort(compare);
+  }
+  return normalized;
+}
+
 function passiveShape(build) {
   const receipt=record(build?.passives)?build.passives:{};
-  const ids=new Set(), names=new Set();
+  const ids=new Set(), names=new Set(), namesById=new Map();
   // Class starts and other free nodes are not in the saved point count, so they are left out of the IDs as well.
   const id = value => {
     if (/^\d{1,16}$/.test(String(value ?? '')) && !UNCOUNTED_PASSIVE_NODES.has(Number(value))) ids.add(String(value));
@@ -209,7 +226,9 @@ function passiveShape(build) {
   const node = v => {
     if (record(v)) {
       if (v.allocated===false) return;
-      id(v.id ?? v.nodeId);
+      const nodeId=v.id ?? v.nodeId;
+      id(nodeId);
+      if (nameOf(v) && ids.has(String(nodeId))) namesById.set(String(nodeId),nameOf(v));
       if (/notable|keystone/i.test(v.type || '') || v.notable===true || !v.type) { const label=nameOf(v); if (label) names.add(label); }
     } else id(v);
   };
@@ -225,7 +244,8 @@ function passiveShape(build) {
   }
   const labels = [...slotted(build).rows].filter(([key])=>listKind(key)!=='jewel').flatMap(([,v])=>itemShape(v.item).anoints);
   const count = [receipt.allocatedCount,receipt.totalAllocated,build?.passiveNodeCount].find(n=>Number.isSafeInteger(n)&&n>=0);
-  return {ids:[...ids].sort(compare),notables:sorted(names),anoints:sorted(labels),
+  const weaponSetNodes=normalizeCoachWeaponSetNodes(build?.weaponSetNodes ?? receipt.weaponSetNodes,ids);
+  return {ids:[...ids].sort(compare),notables:sorted(names),anoints:sorted(labels),weaponSetNodes,namesById,
     count:count ?? (ids.size || null),
     complete:(count!==undefined ? count===ids.size : ids.size>0) && !receipt.truncated && !receipt.localSizeLimit && !build?.localSizeLimit?.omittedNodeIds?.length};
 }
@@ -236,8 +256,25 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const active=passiveShape(activeBuild), saved=passiveShape(savedBuild);
   const ids=listDiff(active.ids,saved.ids), notables=listDiff(active.notables,saved.notables), anoints=listDiff(active.anoints,saved.anoints);
   const complete=active.complete&&saved.complete;
+  const weaponSetsKnown=complete && Boolean(active.weaponSetNodes && saved.weaponSetNodes);
+  const setLabel=sets=>sets.length ? (sets.length>1?'Weapon Sets ':'Weapon Set ')+sets.map(set=>['','I','II','III'][set]).join(' and ') : 'all weapon sets';
+  const assignments = side => {
+    const rows=new Map();
+    for (const set of [1,2,3]) for (const id of side.weaponSetNodes[set]) {
+      if (!rows.has(id)) rows.set(id,[]);
+      rows.get(id).push(set);
+    }
+    return rows;
+  };
+  const oldSets=weaponSetsKnown?assignments(saved):null, newSets=weaponSetsKnown?assignments(active):null;
+  const weaponSetChanges=weaponSetsKnown?ids.shared.flatMap(id=>{
+    const before=oldSets.get(id)||[], after=newSets.get(id)||[];
+    if (before.join()===after.join()) return [];
+    const name=active.namesById.get(id)||saved.namesById.get(id);
+    return [ {id,name:name || null,before,after,label:(name?name+' ('+id+')':'Passive '+id)+': '+setLabel(before)+' → '+setLabel(after)} ];
+  }):[];
   const passives={activeCount:active.count,savedCount:saved.count,sharedCount:ids.shared.length,
-    addedCount:complete?ids.added.length:null,removedCount:complete?ids.removed.length:null,complete,notables,anoints};
+    addedCount:complete?ids.added.length:null,removedCount:complete?ids.removed.length:null,complete,notables,anoints,weaponSetsKnown,weaponSetChanges};
   const unchanged=[gear.unchanged.length?'gear: '+display(gear.unchanged,6):'',flasks.unchanged.length?'flasks: '+display(flasks.unchanged,6):'',
     skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',ids.shared.length?ids.shared.length+' shared allocated passives':'',
     notables.shared.length?'notables: '+display(notables.shared):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
@@ -257,6 +294,9 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     }
     if (record.unknown.length) extras.push(section+' not fully reported: '+display(record.unknown,4)+'.');
   }
+  if (weaponSetChanges.length) lines.push(fit('Weapon-set passive changes: '+display(weaponSetChanges.map(row=>row.label),4)+'.',300));
+  else if (!weaponSetsKnown && (active.weaponSetNodes || saved.weaponSetNodes))
+    extras.push('Weapon-set passive assignments were not reported in both builds.');
   lines.push('Allocated passives: '+(saved.count ?? 'unknown')+' → '+(active.count ?? 'unknown')+'; '+ids.shared.length+' shared'+
     (complete?' ('+ids.added.length+' added, '+ids.removed.length+' removed).':'; missing rows are not treated as removed.'));
   for (const [title,delta] of [['Notables',notables],['Anoints',anoints]]) {
@@ -271,4 +311,4 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach };
+module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes };

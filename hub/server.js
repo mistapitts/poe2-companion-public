@@ -18,7 +18,7 @@ const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbidde
   councilNeedsNuance, requestsCoachWebSearch, refusesCoachWebSearch } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
-const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, isSpiritShortageWarning } = require('./coach-action-verifier');
+const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
 const { coachLabAttributes } = require('./pob-parser');
@@ -3527,14 +3527,16 @@ function createLocalHubServer({
         });
         return result.every(Boolean)?result:null;
       };
-      const readStats = value => {
+      const readStats = (value, netMana) => {
         const source=isRecord(value?.stats?.stats)?value.stats.stats:isRecord(value?.stats)?value.stats:value;
-        return Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
+        const result=Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
           'life','energyShield','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
-          'averageDamage','totalDps','totalDotDps','totalEhp','ehp','armour','evasion','blockChance','deflectChance','ward','mana','manaRegen',
+          'averageDamage','totalDps','totalDotDps','totalEhp','ehp','armour','evasion','blockChance','deflectChance','deflection','ward','mana','manaRegen',
           'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
-          'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','hitChance','stunThreshold','ailmentThreshold']
+          'esRecharge','esRechargeDelay','speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
+        if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(netMana)) result.netManaRegen=netMana;
+        return result;
       };
       const anointments={before:names(row.anointments.before),after:names(row.anointments.after)};
       const skills={before:readSkills(row.skills.before),after:readSkills(row.skills.after)};
@@ -3550,15 +3552,25 @@ function createLocalHubServer({
       if (!changes.every(Boolean)) return [];
       const delta = Object.fromEntries(['freeBefore','freeAfter','freeChange'].flatMap(key=>
         Number.isFinite(row.spiritDelta?.[key]) ? [[key,row.spiritDelta[key]]] : []));
-      // Keep the verified loss signals, not arbitrary worker text in retained receipts.
-      const warningRows = (Array.isArray(row.warnings) ? row.warnings : []).slice(0,30);
+      // Retain bounded in-context worker warnings; never carry paths, links, or secrets even if embedded in an item name.
+      const warningRows = (Array.isArray(row.warnings) ? row.warnings : []).slice(0,30).flatMap(value=>{
+        if (typeof value!=='string') return [];
+        const clean=value.slice(0,280).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069<>]/g,' ').trim();
+        if (!clean) return [];
+        if (/(?:\b\w+:\/\/|[A-Za-z]:[\\/]|(?:^|\s)[\\/](?=\S)|\S+@\S+\.\S+|\b(?:token|password|secret|authorization|api[ _-]?key)\s*[:=])/i.test(clean)) {
+          return isSpiritShortageWarning(clean)?['Breaks Spirit reservation.']:
+            isEquipmentRequirementWarning(clean)?['Cannot equip: a requirement is not met.']:[];
+        }
+        return [clean];
+      });
       const flaggedLoss = key=>Array.isArray(row[key]) && row[key].slice(0,24).some(value=>typeof value==='string' && value.trim());
       return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
-        changes,anointments,skills,before:readStats(row.before),after:readStats(row.after),
+        changes,anointments,skills,before:readStats(row.before,row.manaSustainDelta?.netBefore),
+         after:readStats(row.after,row.manaSustainDelta?.netAfter),
         source:'pob2',measurementType:row.measurementType,
         ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
         ...(Object.keys(delta).length ? {spiritDelta:delta} : {}),
-        ...(warningRows.some(isSpiritShortageWarning) ? {warnings:['Breaks Spirit reservation.']} : {}),
+        ...(warningRows.length ? {warnings:warningRows} : {}),
         ...(flaggedLoss('lostSkills') ? {lostSkills:['A dependent skill was lost.']} : {}),
         ...(flaggedLoss('lostTriggers') ? {lostTriggers:['A trigger link was lost.']} : {})}}];
     });
@@ -4172,6 +4184,7 @@ Return STRICT JSON ONLY (no markdown fences):
         actualExecutionMode,
         nuanceDetected,
         verificationWarnings: writtenAnswer ? verification.warnings.slice(0,24) : [],
+        ...(writtenAnswer && verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         ...(coachBugBundle ? {coachBugBundle} : {}),
         ...(staleCharacterGoal ? {staleCharacterGoal} : {}),
         councilStages: councilMeta?.stages || [],
@@ -4190,7 +4203,8 @@ Return STRICT JSON ONLY (no markdown fences):
         recommendedMainSkills: normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
-        recommendationSummary: typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
+        recommendationSummary: writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
+          : typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
           ? parsed.recommendationSummary.trim().slice(0, 220)
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
         appFeedback: normalizedFeedback,
