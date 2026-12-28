@@ -660,8 +660,11 @@ const reportWarnings=rows=>!Array.isArray(rows)?[]:rows.length<=16?rows:require(
 
 /** Allowlist only small enums and bounded numbers. No names, supplied prose, IDs, paths, or raw records. */
 function buildRedactedCoachBugBundle({ build, verification, lookups, changes, actualExecutionMode }={}) {
-  const rawStats=build?.stats?.stats ?? build?.stats;
-  const level=reportNum(build?.level ?? build?.character?.level,1,100);
+  // Use the trusted baseline resolved for verification, never raw Lab
+  // metadata or projected post-change numbers. Missing values stay absent.
+  const baseline=verification?.characterBaseline;
+  const rawStats=baseline ?? build?.stats?.stats ?? build?.stats;
+  const level=reportNum(baseline ? baseline.level : build?.level ?? build?.character?.level,1,100);
   const character=Object.fromEntries([['level',level],...['str','dex','int'].map(k=>[k,reportNum(rawStats?.[k],0,10000)])]
     .filter(([,value])=>value!==undefined));
   const checks=reportWarnings(verification?.warnings).slice(0,16).flatMap(w=>{

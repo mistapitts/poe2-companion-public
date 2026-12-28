@@ -594,6 +594,10 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
           scannedMelee.length?scannedMelee.slice(0,3).join('; ')+': enabled melee attack source found by the restored PoB2 scan. Live hits and uptime are not measured.':
           'No enabled, self-used melee attack was identified in the provided skill details.';
       } else if (/\b(?:use|used|using|use of|active)\b[^.]{0,70}\bflask\b|\bflask\b[^.]{0,55}\b(?:use|used|active)\b/i.test(text)) {
+        // "Charges used" names the cost of a use, not a condition that
+        // activates when the player uses a flask.
+        if (/\b(?:flasks?\s+)?charges?\s+(?:(?:are|is|being)\s+)?(?:used|consumed|spent|required|costs?)\b/i.test(text) &&
+            !/\b(?:when(?:ever)?|after|if|while|once|on)\s+(?:(?:you|your character)\s+(?:have\s+)?)?(?:use[ds]?|using)\b[^.!;]{0,45}\bflasks?\b/i.test(text)) continue;
         kind='flask';
         const scope=gamePack.wordingRules.flaskScope(text);
         if (!scope) continue;

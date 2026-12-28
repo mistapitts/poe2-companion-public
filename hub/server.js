@@ -2700,7 +2700,7 @@ function createLocalHubServer({
         'Check the trade-offs before treating this as an upgrade') : written;
       const answer = [checkedText,formatVerificationWarnings(verification)].filter(Boolean).join('\n\n');
       const coachBugBundle=buildRedactedCoachBugBundle({build,verification,changes:parsed?.changes,actualExecutionMode:'solo'});
-      res.json({ ok: true, coachBugBundle, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
+      res.json({ ok: true, coachBugBundle, recommendationBlocked:verification.blockRecommendations, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer, verificationWarnings: verification.warnings.slice(0,24),
         tldr: verification.warnings.length ? 'Review the Build Coach warnings before making changes.' : written.split('\n')[0].slice(0,160),
         ...(verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
@@ -4180,11 +4180,11 @@ Return STRICT JSON ONLY (no markdown fences):
       const verification=verifyCoachRecommendations({build,lookups:gemLookups,answer:writtenAnswer,summaries,
         changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
-      const baseAnswer=proof.blocked ? [writtenAnswer,proof.caveat].filter(Boolean).join('\n\n') : verification.warnings.some(row=>
-        ['net_swap_worse','net_swap_not_better','gear_unverified','passives_unverified','unstructured_advice'].includes(row.code))
+      const checkedAnswer=proof.blocked || verification.blockRecommendations
         ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
           'Check the trade-offs before treating this as an upgrade')
         : writtenAnswer;
+      const baseAnswer=proof.blocked ? [checkedAnswer,proof.caveat].filter(Boolean).join('\n\n') : checkedAnswer;
       const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n');
       const actualExecutionMode = !writtenAnswer ? 'pending_checks' :
         councilMeta?.councilUsed===true ? 'council' : councilMeta ? 'solo_council_fallback' :

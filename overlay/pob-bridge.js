@@ -305,6 +305,8 @@ function projectCoachSavedSnapshot(saved,label) {
     if (!name) return null;
     return {name, level:coachNumber(value?.level,1,100),quality:coachNumber(value?.quality,0,100),
       ...(typeof value?.enabled==='boolean'?{enabled:value.enabled}:{}),
+      ...(Array.isArray(value?.weaponSets)?{weaponSets:[...new Set(value.weaponSets.slice(0,3).filter(set=>[1,2,3].includes(set)))]}:
+        [1,2,3].includes(value?.weaponSet)?{weaponSets:[value.weaponSet]}:{}),
       ...(typeof value?.isSupport==='boolean'?{isSupport:value.isSupport}:{})};
   };
   const groups=Array.isArray(saved.skills)?saved.skills:coachRows(saved.skills?.skills);

@@ -1,5 +1,5 @@
 'use strict';
-const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
+const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, coachWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
 const { coachItemModLines } = require('./coach-action-verifier');
 
 // Read-only projections. A current question may identify a saved label but
@@ -222,7 +222,7 @@ function diffGear(active, saved) {
   return {gear, flasks};
 }
 
-function skillShape(build, normalizeLegacySets) {
+function skillShape(build, hasThirdSet) {
   const section = record(build?.skills) ? build.skills : build;
   const list = [section?.skills,section?.skillGroups,section?.headlessSkills].find(Array.isArray);
   const rows = new Map();
@@ -231,18 +231,33 @@ function skillShape(build, normalizeLegacySets) {
     const main = group?.activeSkill || array(group?.gems).find(g=>g?.isSupport!==true);
     const label = nameOf(main) || nameOf(group);
     if (!label) continue;
-    const gem = row => ({name:nameOf(row),level:Number.isInteger(row?.level)?row.level:null,
-      quality:Number.isFinite(row?.quality)?row.quality:null,enabled:row?.enabled!==false});
-    const merge = rows => [...new Map(rows.filter(v=>nameOf(v)).map(v=>[norm(nameOf(v)),gem(v)])).values()]
-      .sort((a,b)=>compare(a.name,b.name));
+    const gem = row => {
+      let sets=Array.isArray(row?.weaponSets)?sorted(row.weaponSets.filter(set=>[1,2,3].includes(set))):
+        [1,2,3].includes(row?.weaponSet)?[row.weaponSet]:null;
+      if (!hasThirdSet && sets) sets=sets.filter(set=>set!==3);
+      return {name:nameOf(row),level:Number.isInteger(row?.level)?row.level:null,
+        quality:Number.isFinite(row?.quality)?row.quality:null,enabled:row?.enabled!==false,sets};
+    };
+    const merge = values => {
+      const byName=new Map();
+      for (const raw of values) {
+        if (!nameOf(raw)) continue;
+        const next=gem(raw), id=norm(next.name), prior=byName.get(id);
+        byName.set(id,prior?{...next,level:next.level ?? prior.level,quality:next.quality ?? prior.quality,
+          enabled:typeof raw?.enabled==='boolean'?next.enabled:prior.enabled,sets:next.sets ?? prior.sets}:next);
+      }
+      return [...byName.values()].sort((a,b)=>compare(a.name,b.name));
+    };
     const supports = merge([...array(group.gems).filter(g=>g?.isSupport===true),...array(group.supports)]);
     const otherGems = merge([...array(group.gems).filter(g=>g?.isSupport!==true && norm(nameOf(g))!==norm(label)),
       ...array(group.otherActiveGems)]);
-    let sets = sorted(array(group.weaponSets).filter(i=>[1,2,3].includes(i)));
-    // Old imports treated all three checkboxes as present by default, even without
-    // Manifold Master. A genuinely set-restricted skill must still compare as written.
-    if (normalizeLegacySets && sets.join() === '1,2,3') sets=[1,2];
-    const row = {label,main:gem(main || label), supports, otherGems, slot:quote(group.slot),sets,enabled:group.enabled!==false};
+    // Normalize each build separately. Set III alone is unavailable without
+    // Manifold Master, not an unrestricted or moved skill.
+    const socket=quote(group.slot);
+    const unavailableSocket=!hasThirdSet && coachWeaponSet(socket)===3;
+    const sets=unavailableSocket?[]:Array.isArray(group.weaponSets)?sorted(group.weaponSets.filter(set=>
+      [1,2,3].includes(set) && (set!==3 || hasThirdSet))):null;
+    const row = {label,main:gem(main || label), supports, otherGems, slot:unavailableSocket?'':socket,sets,enabled:group.enabled!==false};
     const key = norm(label);
     const groupRows = rows.get(key) || [];
     groupRows.push(row);
@@ -263,8 +278,8 @@ function skillShape(build, normalizeLegacySets) {
   return {rows,complete,main:(name||index!==null)?{name,index,subName,subIndex}:null};
 }
 
-function diffSkills(active,saved,normalizeLegacySets) {
-  const a=skillShape(active,normalizeLegacySets),b=skillShape(saved,normalizeLegacySets);
+function diffSkills(active,saved,activeHasThird,savedHasThird) {
+  const a=skillShape(active,activeHasThird),b=skillShape(saved,savedHasThird);
   const out={changed:[],unchanged:[],unknown:[],mainSkillChange:null};
   if (a.main && b.main) {
     const knownNames=a.main.name && b.main.name;
@@ -282,11 +297,12 @@ function diffSkills(active,saved,normalizeLegacySets) {
         (a.main.name?a.main.name+' ':'')+'(group '+a.main.index+')';
     }
   }
+  const gemSets=sets=>sets===null?'':sets.length?' [weapon set '+sets.join('/')+']':' [disabled on every weapon set]';
   const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
-    (g.enabled?'':' (disabled)'));
+    (g.enabled?'':' (disabled)')+gemSets(g.sets));
   const core=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
-    (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)');
-  const links=row=>row ? (row.slot?' in '+row.slot:'')+(row.sets.length?' [weapon set '+row.sets.join('/')+']':'')+
+    (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)')+gemSets(row.main.sets);
+  const links=row=>row ? (row.slot?' in '+row.slot:'')+gemSets(row.sets)+
     (row.supports.length?' with '+display(gems(row.supports)):'')+(row.otherGems.length?' plus '+display(gems(row.otherGems)):'') : '';
   const desc=row=>core(row)+links(row);
   for (const key of sorted([...a.rows.keys(),...b.rows.keys()])) {
@@ -361,7 +377,7 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const {gear,flasks}=diffGear(activeBuild,savedBuild);
   const active=passiveShape(activeBuild), saved=passiveShape(savedBuild);
   const hasThird=(build,passives)=>hasThirdWeaponSet({...build,passiveNodes:passives.ids});
-  const skills=diffSkills(activeBuild,savedBuild,!hasThird(activeBuild,active) && !hasThird(savedBuild,saved));
+  const skills=diffSkills(activeBuild,savedBuild,hasThird(activeBuild,active),hasThird(savedBuild,saved));
   const ids=listDiff(active.ids,saved.ids), notables=listDiff(active.notables,saved.notables), anoints=listDiff(active.anoints,saved.anoints);
   const complete=active.complete&&saved.complete;
   const weaponSetsKnown=complete && Boolean(active.weaponSetNodes && saved.weaponSetNodes);
