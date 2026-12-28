@@ -135,16 +135,23 @@ function itemTraitText(field,value) {
 }
 
 const MOD_STATUS_LABELS={craftedMods:'crafted',fracturedMods:'fractured',desecratedMods:'desecrated',
-  sanctifiedMods:'sanctified',bloodmarkedMods:'bloodmarked'};
+  sanctifiedMods:'sanctified',bloodmarkedMods:'bloodmarked',mutatedMods:'mutated'};
+// These fields first became part of the XML projection in parser 18.
+const DETAIL_PARSER_VERSION=18;
+const detailVersion=build=>Number.isSafeInteger(build?.parserVersion) && build.parserVersion>0 ?
+  build.parserVersion>=DETAIL_PARSER_VERSION : null;
+const modStatusReported=item=>Object.keys(MOD_STATUS_LABELS).some(field=>Array.isArray(item?.[field]));
 const modStatusShape=item=>Object.fromEntries(Object.keys(MOD_STATUS_LABELS).map(field=>
   [field,array(item?.[field]).slice(0,30).map(quote).filter(Boolean).sort(compare)]));
 
-function itemShape(item) {
+function itemShape(item,withStatus=true,withMutation=true) {
   const lines = coachItemModLines(item,quote,30).sort(compare);
   const active = item?.flaskActive ?? item?.active;
   const anoints = sorted([...lines.map(v=>/^allocates (.+)$/i.exec(v)?.[1]), ...array(item?.anointments),
     item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
-  return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,modStatus:modStatusShape(item),
+  const modStatus=modStatusShape(withStatus?item:null);
+  if (!withMutation) modStatus.mutatedMods=[];
+  return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,modStatus,
     active:typeof active==='boolean'?active:null, flaskType:inferFlaskType(item),
     corrupted:typeof item?.corrupted==='boolean'?item.corrupted:null,
     mirrored:item?.mirrored===true,sanctified:item?.sanctified===true,unmodifiable:item?.unmodifiable===true,
@@ -160,6 +167,8 @@ const physical = lines => lines.find(row=>/^\s*[+]?\d+(?:\.\d+)?% increased phys
 function diffGear(active, saved) {
   const now=slotted(active), old=slotted(saved);
   const gear={changed:[],unchanged:[],unknown:[]}, flasks={changed:[],unchanged:[],unknown:[]};
+  const activeVersion=detailVersion(active), savedVersion=detailVersion(saved);
+  let statusIncomplete=false, mutationIncomplete=false;
   // Weapons first: only the first few changes are written out, and a weapon matters most.
   const isWeapon=key=>/^(?:weapon|main hand|off hand)\b/.test(key);
   const keys=sorted([...now.rows.keys(),...old.rows.keys()]);
@@ -169,11 +178,23 @@ function diffGear(active, saved) {
     const kind=listKind(key);
     const known=side=>side.complete && (!kind || side.known[kind]);
     if ((!a && !known(now)) || (!b && !known(old))) { out.unknown.push(slot); continue; }
-    const current=a && itemShape(a.item), previous=b && itemShape(b.item);
+    const aReported=modStatusReported(a?.item), bReported=modStatusReported(b?.item);
+    const statusComparable=activeVersion!==false && savedVersion!==false &&
+      !(activeVersion===null && !aReported && (savedVersion===true || bReported) ||
+        savedVersion===null && !bReported && (activeVersion===true || aReported));
+    const aMutation=active?.coachMutationEvidence===1 || Array.isArray(a?.item?.mutatedMods);
+    const bMutation=saved?.coachMutationEvidence===1 || Array.isArray(b?.item?.mutatedMods);
+    const mutationComparable=aMutation===bMutation ||
+      !(a?.item?.mutatedMods?.length || b?.item?.mutatedMods?.length || activeVersion===true && savedVersion===true);
+    if (a && b && !statusComparable) statusIncomplete=true;
+    if (a && b && statusComparable && !mutationComparable) mutationIncomplete=true;
+    const current=a && itemShape(a.item,statusComparable,mutationComparable), previous=b && itemShape(b.item,statusComparable,mutationComparable);
     const name = row => row ? row.name || row.base || 'unnamed item' : 'empty';
     const activeText = row => row?.active===true?'active':row?.active===false?'inactive':'active state unknown';
     if (a && b && JSON.stringify(current)===JSON.stringify(previous)) {
-      out.unchanged.push(slot+': '+name(current)+(out===flasks?' ('+activeText(current)+')':''));
+      if (!statusComparable) out.unknown.push(slot+' (modifier status not recorded on both builds)');
+      else if (!mutationComparable) out.unknown.push(slot+' (mutation status not recorded on both builds)');
+      else out.unchanged.push(slot+': '+name(current)+(out===flasks?' ('+activeText(current)+')':''));
       continue;
     }
     const itemChange=slot+': '+name(previous)+' → '+name(current);
@@ -229,7 +250,7 @@ function diffGear(active, saved) {
     if (out===flasks) details.push(activeText(previous)+' → '+activeText(current));
     out.changed.push(itemChange+(details.length?' ('+details.join('; ')+')':' (equipped details changed)'));
   }
-  return {gear, flasks};
+  return {gear, flasks, statusIncomplete, mutationIncomplete};
 }
 
 function skillShape(build, hasThirdSet) {
@@ -290,7 +311,20 @@ function skillShape(build, hasThirdSet) {
 
 function diffSkills(active,saved,activeHasThird,savedHasThird) {
   const a=skillShape(active,activeHasThird),b=skillShape(saved,savedHasThird);
-  const out={changed:[],unchanged:[],unknown:[],mainSkillChange:null};
+  const reportsSets=side=>[...side.rows.values()].some(groups=>groups.some(row=>
+    [row.main,...row.supports,...row.otherGems].some(gem=>gem.sets!==null)));
+  const activeVersion=detailVersion(active), savedVersion=detailVersion(saved);
+  const bothHaveSets=activeVersion!==false && savedVersion!==false &&
+    !(activeVersion===null && !reportsSets(a) && (savedVersion===true || reportsSets(b)) ||
+      savedVersion===null && !reportsSets(b) && (activeVersion===true || reportsSets(a)));
+  if (!bothHaveSets) for (const side of [a,b]) {
+    for (const [key,groups] of side.rows) {
+      const strip=gem=>({...gem,sets:null});
+      side.rows.set(key,groups.map(row=>({...row,main:strip(row.main),supports:row.supports.map(strip),otherGems:row.otherGems.map(strip)})
+        ).sort((first,second)=>compare(JSON.stringify(first),JSON.stringify(second))));
+    }
+  }
+  const out={changed:[],unchanged:[],unknown:[],mainSkillChange:null,gemSetsIncomplete:!bothHaveSets};
   if (a.main && b.main) {
     const knownNames=a.main.name && b.main.name;
     const knownIndices=a.main.index!==null && b.main.index!==null;
@@ -320,7 +354,9 @@ function diffSkills(active,saved,activeHasThird,savedHasThird) {
     for (let i=now.length-1;i>=0;i-=1) {
       const exact=old.findIndex(row=>JSON.stringify(row)===JSON.stringify(now[i]));
       if (exact<0) continue;
-      out.unchanged.unshift(desc(now.splice(i,1)[0]));
+      const same=now.splice(i,1)[0];
+      if (bothHaveSets) out.unchanged.unshift(desc(same));
+      else out.unknown.push(same.label+' (individual gem assignments not recorded on both builds)');
       old.splice(exact,1);
     }
     for (let i=0;i<Math.max(now.length,old.length);i+=1) {
@@ -384,7 +420,7 @@ function passiveShape(build) {
 
 function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const label=quote(safeLabel(savedName) || safeLabel(savedBuild?.characterName) || 'the saved build');
-  const {gear,flasks}=diffGear(activeBuild,savedBuild);
+  const {gear,flasks,statusIncomplete,mutationIncomplete}=diffGear(activeBuild,savedBuild);
   const active=passiveShape(activeBuild), saved=passiveShape(savedBuild);
   const hasThird=(build,passives)=>hasThirdWeaponSet({...build,passiveNodes:passives.ids});
   const skills=diffSkills(activeBuild,savedBuild,hasThird(activeBuild,active),hasThird(savedBuild,saved));
@@ -418,6 +454,10 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',sharedWithoutMoves?sharedWithoutMoves+' allocated passives with the same assignments':'',
     unchangedNotables.length?'notables: '+display(unchangedNotables):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
   const lines=['Compared with '+label+' (saved → current, using the reported details).'];
+  if (statusIncomplete || mutationIncomplete || skills.gemSetsIncomplete)
+    lines.push('Re-import the older build to compare '+[statusIncomplete?'modifier status':'',
+      mutationIncomplete?'mutation status':'',
+      skills.gemSetsIncomplete?'individual gem weapon-set assignments':''].filter(Boolean).join(' and ')+'.');
   if (skills.mainSkillChange) lines.push('Main skill: '+skills.mainSkillChange+'.');
   const extras=[];
   const fit=(line,budget)=>line.length<=budget?line:line.slice(0,Math.max(0,budget-1)).replace(/[\ud800-\udbff]$/,'')+'…';

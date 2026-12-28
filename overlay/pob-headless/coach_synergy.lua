@@ -334,6 +334,13 @@ local function equippedAppliers(build, activeSet, expired)
   -- The saved selection can disagree with the set used for this calculation.
   if activeSet ~= 1 and activeSet ~= 2 and activeSet ~= 3 then return out end
   local itemTab = build.itemsTab or {}
+  local function gemActiveOnWeaponSet(gem)
+    if gem.enabled == false or gem.enabled == "false" then return false end
+    local sets = M.projectWeaponSets(gem)
+    if not sets then return true end
+    for _, set in ipairs(sets) do if set == activeSet then return true end end
+    return false
+  end
   local function add(key, kind, name)
     if not out[key] and type(name) == "string" and name ~= "" then
       out[key] = { kind=kind, name=name:sub(1,100) }
@@ -359,13 +366,12 @@ local function equippedAppliers(build, activeSet, expired)
     if expired() then return out end
     local hand = tostring(group.slot or "")
     local slotSet = tonumber(hand:match("Set ([23])$")) or (hand:match(" Swap$") and 2) or (hand:match("^Weapon [12]$") and 1)
-    if group.enabled ~= false and (not slotSet or slotSet == activeSet) and
-      group["set" .. activeSet] ~= false and group["weaponSet" .. activeSet] ~= false then
+    if gemActiveOnWeaponSet(group) and (not slotSet or slotSet == activeSet) then
       local usable, attack = false, false
       for _, gem in ipairs(group.gemList or {}) do
         local gd = gem.gemData
         local effect = gd and gd.grantedEffect
-        if gem.enabled ~= false and effect and not effect.support and not effect.triggered and not effect.minion then
+        if gemActiveOnWeaponSet(gem) and effect and not effect.support and not effect.triggered and not effect.minion then
           local tags = gd.tags or {}
           if not tags.meta and not tags.Meta and not tags.trigger and not tags.Trigger and
               not tags.minion and not tags.Minion and not tags.totem and not tags.Totem then
@@ -382,7 +388,7 @@ local function equippedAppliers(build, activeSet, expired)
         for _, gem in ipairs(group.gemList or {}) do
           local gd = gem.gemData
           local effect = gd and gd.grantedEffect
-          if gem.enabled ~= false and effect and effect.support then
+          if gemActiveOnWeaponSet(gem) and effect and effect.support then
             -- Support evidence is just a candidate until PoB2 verifies that it affects the active skill.
             if attack and tostring(gd.name or ""):match("^Rage") then add("multiplierRage","linked support",gd.name) end
           end

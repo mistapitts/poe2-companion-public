@@ -238,6 +238,21 @@ const sameCoachDirectory = (a,b) => a.isDirectory() && b.isDirectory() && a.dev=
   a.mtimeMs===b.mtimeMs && a.ctimeMs===b.ctimeMs;
 const coachWithin = (a,b) => path.relative(a,b)==='';
 
+function coachComparisonBuild(saved,label) {
+  const version=Number.isSafeInteger(saved.parserVersion)?saved.parserVersion:0;
+  if (version>=POB_PARSER_VERSION && saved.coachMutationEvidence===1) return saved;
+  const xml=[saved.rawXml,saved.xml,saved.pobXml].find(value=>typeof value==='string' &&
+    value.length>0 && Buffer.byteLength(value,'utf8')<=COACH_SAVE_LIMIT);
+  if (!xml) return saved;
+  try {
+    // This is a comparison view only, not the ordinary saved-build migration.
+    const parsed=parsePobXml(xml,{characterNameHint:label,overrideCharacterName:label});
+    if (!parsed || parsed.characterName!==label || parsed.parserVersion!==POB_PARSER_VERSION) return saved;
+    const edits=applyPendingQuickEdits(parsed,{gear:pendingQuickGear(saved,parsed),skills:pendingQuickSkills(saved)});
+    return {...saved,...parsed,equipped:edits.equipped,skills:edits.skills,characterName:label};
+  } catch {return saved;}
+}
+
 function projectCoachSavedSnapshot(saved,label) {
   const strings=(rows,max,length)=>coachRows(rows).slice(0,max).map(value=>coachLine(typeof value==='string'?value:value?.name,length)).filter(Boolean);
   // The item as far as the comparison needs it, or null when a part of it cannot be kept.
@@ -261,7 +276,7 @@ function projectCoachSavedSnapshot(saved,label) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
       if (value!=='') result[key]=value; // No sockets reads the same as sockets that were never saved.
     }
-    for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','anointments','runes']) {
+    for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','mutatedMods','anointments','runes']) {
       const raw=coachRows(row[key]);
       const lines=strings(raw,30,150);
       if (lines.length) result[key]=lines;
@@ -375,7 +390,9 @@ function projectCoachSavedSnapshot(saved,label) {
   const rawChoice=selected?.mainActiveSkill ?? saved.mainActiveSkill;
   const mainActiveSkill=Number.isSafeInteger(rawChoice)?coachNumber(rawChoice,1,100):undefined;
   const mainActiveSkillName=coachLine(selected?.mainActiveSkillName || saved.mainActiveSkillName,100);
+  const version=coachNumber(saved.parserVersion,1,1000);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+    ...(version===undefined?{}:{parserVersion:version}),...(saved.coachMutationEvidence===1?{coachMutationEvidence:1}:{}),
     ...(mainSocketGroup===undefined?{}:{mainSocketGroup}),...(mainSkillName?{mainSkillName}:{}),
     ...(mainActiveSkill===undefined?{}:{mainActiveSkill}),...(mainActiveSkillName?{mainActiveSkillName}:{}),
     ...(weaponSetCount===null?{}:{weaponSetCount}),
@@ -463,7 +480,7 @@ function createCoachSavedBuildReader(buildsDir) {
         if (matches.length!==1 || matches[0].label!==name) return null;
         const {filename,stat}=matches[0];
         const result=readFile(filename,stat,COACH_SAVE_LIMIT);
-        return result?.label===name?projectCoachSavedSnapshot(result.saved,name):null;
+        return result?.label===name?projectCoachSavedSnapshot(coachComparisonBuild(result.saved,name),name):null;
       } catch {return null;}
     },
   };
@@ -854,7 +871,7 @@ function pendingQuickSkills(saved) {
   const logged = Array.isArray(saved.pendingQuickEdits?.skills) ? saved.pendingQuickEdits.skills : [];
   const loggedNames = new Set(logged.map(quickSkillKey));
   const unlogged = (Array.isArray(saved.skills) ? saved.skills : []).filter((skill) => (
-    quickSkillKey(skill) && !loggedNames.has(quickSkillKey(skill)) && !skill.gems?.some((gem) => 'skillId' in gem)
+    quickSkillKey(skill) && !loggedNames.has(quickSkillKey(skill)) && !coachRows(skill.gems).some((gem) => coachRecord(gem) && 'skillId' in gem)
   ));
   return [...unlogged, ...logged];
 }

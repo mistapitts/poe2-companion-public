@@ -20,7 +20,7 @@ const assignedSets = row => {
   const sets=[...new Set(array(row?.weaponSets).slice(0,3).filter(isSet))];
   return {...(Array.isArray(row?.weaponSets) ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
 };
-const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'anointments'];
+const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'mutatedMods', 'anointments'];
 const SOCKET_MODS=['runes','runeMods','enchantMods'];
 
 const REQUIREMENTS = ['level', 'reqLevel', 'reqStr', 'reqDex', 'reqInt'];

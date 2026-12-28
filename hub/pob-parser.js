@@ -1181,7 +1181,7 @@ function countHybridLines(lines, hasRecords) {
 
 const POB_MOD_STATUS_FIELDS=Object.freeze({
   crafted:'craftedMods', fractured:'fracturedMods', desecrated:'desecratedMods',
-  sanctified:'sanctifiedMods', bloodmarked:'bloodmarkedMods',
+  sanctified:'sanctifiedMods', bloodmarked:'bloodmarkedMods', mutated:'mutatedMods', cultivated:'mutatedMods',
 });
 
 function parsePobItemBlock(rawBody = '') {
@@ -1303,8 +1303,8 @@ function parsePobItemBlock(rawBody = '') {
       continue;
     }
     // Store each selected roll's status separately from its numerical text.
-    for (const tag of new Set([...line.matchAll(/\{(crafted|fractured|desecrated|sanctified|bloodmarked)\}/gi)].map(match=>match[1].toLowerCase()))) {
-      const field=POB_MOD_STATUS_FIELDS[tag];
+    for (const field of new Set([...line.matchAll(/\{(crafted|fractured|desecrated|sanctified|bloodmarked|mutated|cultivated)\}/gi)]
+      .map(match=>POB_MOD_STATUS_FIELDS[match[1].toLowerCase()]))) {
       (modStatuses[field] ||= []).push(cleaned);
     }
     if (isImplicit) implicits.push(cleaned);
@@ -1475,7 +1475,7 @@ function activeRuneItem(item, enabled, { weaponSetActive = true } = {}) {
   const permitted = new Set(names.filter(name => name !== 'fox idol').flatMap(name =>
     Object.hasOwn(IDOL_BONDED, name) ? IDOL_BONDED[name].map(bondKey) : []));
   const inactive = new Set(Array.isArray(item.inactiveRunes) ? item.inactiveRunes : []);
-  for (const field of ['runes', 'mods', 'implicits', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'runeMods', 'enchantMods']) {
+  for (const field of ['runes', 'mods', 'implicits', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'mutatedMods', 'runeMods', 'enchantMods']) {
     if (!Array.isArray(item[field])) continue;
     clean[field] = item[field].flatMap(line => {
       if (typeof line !== 'string' || /\{disabled(?:[:}])/i.test(line)) return [];
@@ -1842,6 +1842,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
 
   return {
     parserVersion: POB_PARSER_VERSION,
+    coachMutationEvidence: 1,
     importedAt: new Date().toISOString(),
     source: 'pob2',
     characterName: resolvedCharName,

@@ -89,3 +89,36 @@ for _, fixture in ipairs({ {true,1750,1800,3000}, {false,2400,3850,6000} }) do
   assert(receipt.truncated and receipt.budgetMsUsed>fixture[4] and receipt.error:match("too long"))
 end
 print("RC3 synthetic Lua fixture passed (8 cases)")
+
+-- RC18: the calculator's selected set, not the saved item-set, governs each gem.
+local function meleeSource(gemFlags, measured)
+  local key = "conditionHitMeleeRecently"
+  local gem = {enabled=true, gemData={name="Mace Strike", tags={melee=true, attack=true}, grantedEffect={}}}
+  for field,value in pairs(gemFlags) do gem[field]=value end
+  local fixture = {
+    configTab={input={},varControls={[key]={IsShown=function() return true end}}},
+    spec={allocNodes={},nodes={}},
+    skillsTab={socketGroupList={{enabled=true,weaponSets={1,2},gemList={gem}}}},
+    mainSocketGroup=1, itemsTab={activeItemSet={weaponSet=2}}, calcsTab={mainEnv={weaponSet=measured}},
+  }
+  local pack = {stateGraph={[key]={}},switches={[key]={"bool",0,0,{},{true},{}}},stacks={}}
+  local receipt=scanner.scan(pack,fixture,{
+    saveSelection=function() return fixture.mainSocketGroup end,
+    restoreSelection=function(value) fixture.mainSocketGroup=value end,
+    calculator=function() return function() return { CombinedDPS=10 } end,{ CombinedDPS=10 } end,
+    rebuild=function() end,
+  })
+  assert(receipt.ok and receipt.stateRestored and receipt.measuredWeaponSet==measured)
+  assert(fixture.itemsTab.activeItemSet.weaponSet==2)
+  return assert(receipt.states[1])
+end
+for _, flags in ipairs({{set1=false,set2=true},{set1=false,set2=false},{weaponSets={2}},{weaponSets={}},{enabled=false}}) do
+  local state=meleeSource(flags,1)
+  assert(state.sourceName==nil and state.status=="scenario_only")
+end
+for _, set in ipairs({1,2}) do
+  local flags={set1=set==1,set2=set==2}
+  local state=meleeSource(flags,set)
+  assert(state.sourceName=="Mace Strike" and state.status=="build_attainable")
+end
+print("RC18 synthetic Lua melee eligibility fixture passed (7 cases)")

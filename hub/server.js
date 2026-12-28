@@ -3648,7 +3648,9 @@ function createLocalHubServer({
   function arrayCoachSimRows(results) {
     return (Array.isArray(results)?results:[]).filter(row=>!(row?.kind==='query' &&
       normalizeQueryType(row.queryType)==='stats' &&
-      (row.measuredWeaponSet!==undefined || row.weaponSetApplied!==undefined || row.fallback===true || row.measured===false)));
+      (row.measuredWeaponSet!=null || row.weaponSet!=null || row.activeWeaponSet!=null ||
+        row.stats?.weaponSet!=null || row.stats?.measuredWeaponSet!=null || row.weaponSetApplied!==undefined ||
+        row.fallback===true || row.measured===false)));
   }
 
   /** The gem, skill and stats lookups the Hub asked for in this turn: what the verifier may count as measured. */
@@ -3664,12 +3666,14 @@ function createLocalHubServer({
           (row.characterName && String(row.characterName).trim().toLowerCase()!==String(build.characterName).trim().toLowerCase())) return [];
       if (type==='stats') {
         const requested=request.weaponSet;
-        const reported=row.measuredWeaponSet;
+        const tags=[row.measuredWeaponSet,row.weaponSet,row.activeWeaponSet,row.stats?.weaponSet,row.stats?.measuredWeaponSet]
+          .filter(tag=>tag!==undefined && tag!==null).map(tag=>typeof tag==='string' && /^[123]$/.test(tag)?Number(tag):tag);
+        const reported=tags[0];
         if (row.fallback===true || row.measured===false || row.weaponSetApplied===false ||
-            reported!==undefined && (![1,2,3].includes(reported) || row.stats?.weaponSet!==undefined && row.stats.weaponSet!==reported) ||
+            reported!==undefined && (![1,2,3].includes(reported) || !tags.every(tag=>tag===reported)) ||
             requested!==undefined && (![1,2,3].includes(requested) || row.weaponSetApplied!==true || reported!==requested || !row.characterName) ||
             requested===undefined && reported!==undefined && reported!==effectiveSet &&
-              !(row.characterName && row.stats?.weaponSet===reported)) return [];
+              !(row.characterName && (row.stats?.weaponSet!=null || row.stats?.measuredWeaponSet!=null))) return [];
         const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
           .filter(([key,value])=>key!=='characterLevel' && typeof value==='number' && Number.isFinite(value)).slice(0,200);
         const level=row.calculatedFor?.level ?? row.characterLevel ?? row.stats?.characterLevel;

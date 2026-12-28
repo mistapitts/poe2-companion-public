@@ -926,6 +926,25 @@ const LOOKUP_PREREQUISITE=/\b(?:only\s+(?:after|if|when|once|unless)|unless|prov
 const RELATIVE_LOOKUP_DELAY=/\b(?:in|after|wait\s+(?:for\s+)?|hold\s+off\s+for)\s+(?:(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|a\s+few|a\s+couple\s+of|couple\s+of|half\s+an?)\s+(?:minutes?|hours?|days?|weeks?|months?)|an?\s+(?:minute|hour|day|week|month))(?:\s+(?:from\s+now|later))?\b/i;
 const NO_LOOKUP_CHARGE=/\b(?:if|unless|provided\s+that|as\s+long\s+as)\s+(?:(?:i|we)\s+(?:(?:will|would|do|can|could)\s+not|never)\s+(?:get|be)\s+(?:charged|billed|debited)|(?:there(?:'s|\s+(?:is|would\s+be|will\s+be))|it(?:'s|\s+is))\s+(?:no|zero)\s+(?:extra\s+)?(?:charge|fee|cost))\b/i;
 const LOCAL_NO_LOOKUP=/\b(?:do\s+not|never|avoid|without)\s+(?:look(?:ing)?\s+(?:up\b|(?:any(?:thing)?|something|everything|it|that|this|external\s+(?:info(?:rmation)?|sources?))\s+up\b)|search(?:ing)?\s+(?:for\s+)?(?:anything|externally|elsewhere)\b|(?:external|online|web)\s+lookups?\b)/i;
+// Calendar labels describe scheduling, except when possessive ("next Friday's notes").
+const LOOKUP_CALENDAR=String.raw`(?:next\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week(?:end)?|month|year|season|league|session|turn|time)|this\s+(?:weekend|evening|afternoon)|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow|tonight|later|afterwards)`;
+const LOOKUP_CALENDAR_TAIL=new RegExp('\\b'+LOOKUP_CALENDAR+'\\b(?![\\x27’])(?=\\s*(?:[,;.!?]|$|(?:morning|afternoon|evening|night|instead|please|after|before|when|at\\s+\\d)\\b))','i');
+const LOOKUP_CALENDAR_PREFIX=new RegExp('(?:^|[.!?;,:—–]\\s*)'+LOOKUP_CALENDAR+'\\b(?![\\x27’])(?:\\s*[,;:—–]|\\s+(?:please\\s+)?(?:search|browse|look\\s+up|check|verify|use)\\b)','i');
+const LOOKUP_EVENT_GATE=/\b(?:when|once|until|after)\s+(?:the|my|our|next|new|a|this|patch|league|season|update|it|we|you)\b[^.!?;\r\n]{0,65}?\b(?:starts?|launch(?:es)?|drops?|releases?|comes?\s+out|arrives?|(?:is|are|go(?:es)?)\s+live|begins?|opens?|(?:finish(?:es)?|end(?:s)?)\s+(?:the|my|our)\b)/i;
+const LOOKUP_CONDITION_GATE=/\b(?:provided(?:\s+that\b|(?=\s+(?:there|it|this|i|we|you|no|the\s+(?:cost|price|fee|charge|lookup|search))\b))|(?:as|so)\s+long\s+as|on\s+(?:the\s+)?condition(?:\s+that)?|assuming(?:\s+that)?|contingent\s+on|only\s+(?:if|when|after|once|with)|unless)\s+(?=[\p{L}\p{N}])/iu;
+const LOOKUP_PRICE_GATE=/\b(?:if\s+(?:it|there|this|that|i|we)\b[^.!?;\r\n]{0,80}\b(?:costs?|charg\w*|fees?|bill\w*|free|extra|paid|pay|spend\w*|money|credits?|permission|allow\w*|approv\w*|okay|ok)|(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:costs?|charges?|fees?|billing)|(?:with|after)\s+(?:(?:getting|asking(?:\s+for)?|obtaining|receiving)\s+)?(?:my|our)\s+(?:permission|approval|consent)|ask\s+(?:me\s+)?(?:first|before|permission))\b/i;
+
+function defersCoachLookup(text) {
+  if (LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
+      LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(text)) return true;
+  // A time question may be the object: "find out when the league starts."
+  // Mask only a clearly introduced question object, never a trailing condition.
+  const timing=text.replace(/\b(?:for|about|find\s+out|tell\s+me|check)\s+(?=when\b)/gi,'$&the date ');
+  for (const match of timing.matchAll(new RegExp(LOOKUP_EVENT_GATE,'gi'))) {
+    if (!/\bthe date\s*$/i.test(timing.slice(Math.max(0,match.index-20),match.index))) return true;
+  }
+  return /\b(?:not\s+today|wait\s+(?:until|before)|hold\s+off)\b|(?:^|[,;.!?—–]\s*|\bbut\s+)(?:(?:please|actually)\s+)?(?:postpone|delay)(?:\s+(?:it|that|this|(?:the\s+)?(?:web\s+)?(?:search|lookup)))?\s*(?=$|[,;.!?]|\b(?:until|till|for|to)\b)|\b(?:until|till)\s+(?:later|tomorrow|next\s+\w+|i\b|we\b|you\b|(?:the|my|our|this|a)\s+(?:patch|league|season|update|weekend|release|pass|approval|permission)\b)/i.test(text);
+}
 const WEB_ACCEPTANCE_RE = /^\W*(?:yes|sure|okay|ok|please do|go ahead|why not)\s*[.!]*\s*$/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
@@ -955,9 +974,10 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
       WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
+      /(?:^|[.!?;]\s*)(?:please\s+)?(?:not\s+today|postpone|delay)\s*(?=[.!?;]|$)/i.test(raw) ||
       WEB_TOPIC_RE.test(raw) && (WEB_WAIT_RE.test(raw) || INDIRECT_WEB_RE.test(raw) || BEFORE_COACH_LOOKUP.test(raw) ||
         LOOKUP_CONDITIONAL.test(raw) || LOOKUP_TIME_PREFIX.test(raw) || LOOKUP_NO_COST.test(raw) ||
-        CURRENT_TURN_VETO.test(raw) || LOOKUP_PREREQUISITE.test(raw) || RELATIVE_LOOKUP_DELAY.test(raw) || NO_LOOKUP_CHARGE.test(raw) ||
+        CURRENT_TURN_VETO.test(raw) || LOOKUP_PREREQUISITE.test(raw) || RELATIVE_LOOKUP_DELAY.test(raw) || NO_LOOKUP_CHARGE.test(raw) || defersCoachLookup(raw) ||
         webUtterances(raw).some(part=>part.split(WEB_CLAUSE_BOUNDARY).some(clause=>
           LOOKUP_TIMING_ONLY.test(clause) || WEB_TOPIC_RE.test(clause) && FUTURE_LOOKUP.test(clause) ||
           CLAUSE_PERMISSION_OR_DELAY.test(clause.trim()) || CLAUSE_LOCAL_SOURCE.test(clause.trim()))))) return true;

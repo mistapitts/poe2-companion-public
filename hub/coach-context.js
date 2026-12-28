@@ -179,6 +179,8 @@ function activeSourcesForBuild(build) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
         !onWeaponSet(group,activeSet)) continue;
     const members=[group?.activeSkill,...array(group?.gems),...array(group?.supports),...array(group?.otherActiveGems)];
+    const supportNames=new Set([...array(group?.supports),...members.filter(gem=>gem?.isSupport===true)]
+      .map(gem=>nameKey(typeof gem==='string'?gem:gem?.name || gem?.label)).filter(Boolean));
     const rated=new Map();
     for (const gem of members) {
       if (!plain(gem)) continue;
@@ -187,9 +189,14 @@ function activeSourcesForBuild(build) {
       const allowed=gem.enabled!==false && gem.active!==false && gem.weaponSetActive!==false && onWeaponSet(gem,activeSet);
       rated.set(id,allowed && rated.get(id)!==false);
     }
+    const nameOfMember=gem=>nameKey(typeof gem==='string'?gem:gem?.name || gem?.label);
+    const isSupport=gem=>gem?.isSupport!==false && supportNames.has(nameOfMember(gem));
+    const activeGems=[group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)]
+      .filter(gem=>nameOfMember(gem) && !isSupport(gem));
+    const allowed=gem=>Boolean(nameOfMember(gem) && rated.get(nameOfMember(gem))!==false && onWeaponSet(gem,activeSet));
+    const hasActiveLink=!activeGems.length || activeGems.some(allowed);
     for (const gem of members) {
-      const id=nameKey(typeof gem==='string'?gem:gem?.name || gem?.label);
-      if (id && rated.get(id)!==false && onWeaponSet(gem,activeSet)) append(gem);
+      if (allowed(gem) && (!isSupport(gem) || hasActiveLink)) append(gem);
     }
   }
   const passiveIsActive=activePassiveFilter(build);
@@ -360,15 +367,19 @@ function collectSkillGroups(rows, source) {
       const named=previousActive?.name ? previousActive : incomingActive;
       const gems=mergeCoachGems([...array(previous.gems),...array(entry.gems)]);
       const activeSkill=named && mergeCoachGems([named,gems.find(gem=>nameKey(gem.name)===nameKey(named.name))])[0];
+      const before=coachSetList(previous), after=coachSetList(entry);
+      const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
       const merged={...previous,...entry,socketGroupIndex:index,activeSkill,gems,
-        // If the two views disagree about an all-sets disable, don't credit a trigger.
-        ...(Array.isArray(previous.weaponSets) && !previous.weaponSets.length ? {weaponSets:[]} : {}),
+        ...(sets===null?{}:{weaponSets:sets}),
+        ...(previous.enabled===false || entry.enabled===false?{enabled:false}:{}),
         supports:mergeCoachGems([...array(previous.supports),...array(entry.supports)]),
         otherActiveGems:mergeCoachGems([...array(previous.otherActiveGems),...array(entry.otherActiveGems)])};
       if (prior<0) rows.push(merged); else rows[prior]=merged;
     }
   }
 }
+const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets:
+  [1,2,3].includes(value?.weaponSet)?[value.weaponSet]:null;
 function mergeCoachGems(gems) {
   const rows=new Map();
   for (const raw of gems) {
@@ -376,12 +387,12 @@ function mergeCoachGems(gems) {
     const name=nameKey(gem?.name);
     if (name) {
       const prior=rows.get(name);
-      const setList=value=>Array.isArray(value?.weaponSets)?value.weaponSets:
-        [1,2,3].includes(value?.weaponSet)?[value.weaponSet]:null;
-      const before=setList(prior), after=setList(gem);
+      const before=coachSetList(prior), after=coachSetList(gem);
       const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
       rows.set(name,{...prior,...gem,...(sets===null?{}:{weaponSets:sets}),
-        ...(prior?.enabled===false || gem?.enabled===false?{enabled:false}:{})});
+        ...(prior?.enabled===false || gem?.enabled===false?{enabled:false}:{}),
+        ...(prior?.active===false || gem?.active===false?{active:false}:{}),
+        ...(prior?.weaponSetActive===false || gem?.weaponSetActive===false?{weaponSetActive:false}:{})});
     }
   }
   return [...rows.values()];
@@ -498,6 +509,13 @@ function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simu
 }
 // A skill that can perform an action is not evidence that the player did
 // it in the last few seconds. Keep measured, possible, and reported separate.
+function activeLinkedSupports(group,set) {
+  // The flat display names are aliases of the richer gem rows, not a
+  // second unrestricted source. Intersect their recorded eligibility.
+  return mergeCoachGems([...array(group.supports),...array(group.gems).filter(gem=>gem?.isSupport===true)])
+    .filter(gem=>gem.enabled!==false && gem.active!==false && gem.weaponSetActive!==false && onWeaponSet(gem,set));
+}
+
 function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans=[]) {
   if (!plain(build)) return [];
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
@@ -547,6 +565,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
         !onWeaponSet(group,weaponSet)) continue;
     const primary = group.activeSkill;
     const gems = [primary, ...array(group.gems), ...array(group.otherActiveGems)].filter(plain);
+    const supports=activeLinkedSupports(group,weaponSet);
     const triggered = new Set(array(group.triggeredSkills).map(nameKey));
     for (const gem of gems) {
       if (gem.isSupport || gem.enabled === false || !gamePack.wordingRules.isSelfUsed(gem) ||
@@ -556,8 +575,6 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       if (tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
       const name = clean(gem.name);
       if (!name) continue;
-      const supports = [...array(group.supports), ...array(group.gems).filter(candidate => candidate?.isSupport === true)]
-        .filter(item => item?.enabled !== false && onWeaponSet(item,weaponSet));
       if (spendsFrenzy(gem)) frenzySpenders.push(name);
       for (const support of supports) {
         const label=clean(support?.name);
