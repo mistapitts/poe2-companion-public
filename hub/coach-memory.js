@@ -1,5 +1,5 @@
 'use strict';
-const { normalizeHabitNotes, formatHabitBlock } = require('./coach-core/habit-memory-bridge');
+const { normalizeHabitNotes: normalizeLegacyHabitRows } = require('./coach-core/habit-memory-bridge');
 const { createHash } = require('node:crypto');
 
 const DEFAULT_CORE_PROFILE = Object.freeze({
@@ -67,7 +67,7 @@ function normalizeCoreProfile(raw) {
   for (const key of ['plannedGoal', 'playstyleFeel', 'mustKeep', 'avoidThings', 'extraNotes']) {
     result[key] = typeof profile[key] === 'string' ? profile[key] : '';
   }
-  const rawGoal = profile.targetContent === 'all-rounder' ? 'balanced' : profile.targetContent;
+  const rawGoal = profile.targetContent === 'all-rounder' ? 'balanced' : profile.targetContent === 'campaign' ? 'leveling' : profile.targetContent;
   result.targetContent = choice(rawGoal, ['balanced', 'mapping', 'bossing', 'leveling', 'tanky'], result.targetContent);
   result.buildStyle = choice(profile.buildStyle, ['guided', 'diy', 'hybrid'], result.buildStyle);
   result.economyMode = choice(profile.economyMode, ['trade-budget', 'trade-high', 'ssf'], result.economyMode);
@@ -185,8 +185,8 @@ function upsertFeatureAnswer(memory, raw, { now = new Date().toISOString() } = {
   };
 }
 
-function normalizeCharacterMemory(raw, characterName) {
-  const saved = isRecord(raw) ? raw : {};
+function normalizeCharacterMemory(raw, characterName, { includeLocalMechanicNotes=false }={}) {
+  const { mechanicNotes, ...saved } = isRecord(raw) ? raw : {};
   const timestamp = date(saved.updatedAt);
   const legacyNotes = Array.isArray(saved.dreamNotes) ? saved.dreamNotes.map(text).filter(Boolean) : [];
   const decisions = [];
@@ -227,6 +227,7 @@ function normalizeCharacterMemory(raw, characterName) {
     cachedAnointmentsAt: saved.cachedAnointmentsAt ?? null,
     memorySchemaVersion: 2,
     habitNotes: normalizeHabitNotes(saved.habitNotes),
+    ...(includeLocalMechanicNotes===true?{mechanicNotes:normalizeLocalMechanicNotes(mechanicNotes)}:{}),
     coreProfile: normalizeCoreProfile(saved.coreProfile),
     decisions,
   };
@@ -488,7 +489,194 @@ function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
   return formatMandatoryMemoryBlock(normalized, { maxChars });
 }
 
+
+const HABIT_LIMIT = 100;
+const MECHANIC_LIMIT = 40;
+const HABIT_TAGS = ['skill','notable','condition'];
+const noteKey = value => text(value).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+const noteAge = row => (row.updatedAt || row.createdAt || '');
+const newerNote = (row, older) => !older || noteAge(row) >= noteAge(older);
+
+function normalizeHabitTags(raw) {
+  if (!isRecord(raw)) return {};
+  return Object.fromEntries(HABIT_TAGS.flatMap(key => {
+    const values = Array.isArray(raw[key]) ? raw[key] : [raw[key]];
+    const seen = new Set();
+    const tags = values.slice(0,12).map(value => text(value).slice(0,90)).filter(value => {
+      const id = noteKey(value);
+      if (!id || seen.has(id) || /[\r\n<>]|:\/\/|[\\/]/.test(value)) return false;
+      seen.add(id);
+      return true;
+    }).slice(0,8);
+    return tags.length ? [[key,tags]] : [];
+  }));
+}
+
+function mergeCoachHabitRows(...sources) {
+  const notes = new Map(), ids = new Map();
+  for (const source of sources) for (const raw of (Array.isArray(source) ? source : []).slice(0,HABIT_LIMIT)) {
+    const [row] = normalizeLegacyHabitRows([raw]);
+    if (!row) continue;
+    const entity = row.entityKind+':'+noteKey(row.entityName);
+    const oldEntity = ids.get(row.id);
+    const prior = notes.get(oldEntity || entity);
+    const sameEntity = notes.get(entity);
+    if (!newerNote(row,prior) || !newerNote(row,sameEntity)) continue;
+    if (oldEntity && oldEntity!==entity) notes.delete(oldEntity);
+    const tags=normalizeHabitTags(raw.tags);
+    const next = {...row,...(Object.keys(tags).length?{tags}:{})};
+    if (sameEntity?.id && sameEntity.id!==row.id) ids.delete(sameEntity.id);
+    ids.set(row.id,entity);
+    notes.set(entity,next);
+  }
+  const rows=[...notes.values()];
+  return rows.length>HABIT_LIMIT ? rows.sort((a,b)=>noteAge(b).localeCompare(noteAge(a))).slice(0,HABIT_LIMIT) : rows;
+}
+
+const normalizeHabitNotes = raw => mergeCoachHabitRows(raw);
+const mergeHabitNotes = (older,newer) => mergeCoachHabitRows(older,newer);
+
+function formatHabitBlock(memory, limit=500) {
+  const rows=normalizeHabitNotes(memory?.habitNotes).filter(row=>row.status==='active');
+  const max=Math.max(0,Math.min(500,limit));
+  if (!rows.length||max<2) return '';
+  const heading='[PLAYER HABITS & KEPT PICKS — THIS CHARACTER ONLY]';
+  if (max<=heading.length) return '';
+  const lines=[heading];
+  let remaining=max-heading.length;
+  for (const row of rows) {
+    const tags=HABIT_TAGS.flatMap(kind=>(row.tags?.[kind] || []).slice(0,3));
+    const line='- '+row.entityName+': '+row.rationale+(tags.length?' (Related: '+tags.join(', ')+')':'');
+    if (line.length+1>remaining) {
+      if (lines.length===1) lines.push(line.slice(0,remaining-2).replace(/[\ud800-\udbff]$/,'')+'…');
+      break;
+    }
+    lines.push(line);
+    remaining-=line.length+1;
+  }
+  return lines.join('\n');
+}
+
+/** Pure edit helper. The caller must prove the player confirmed for this character, then save locally. */
+function applyCoachHabitCorrection(memory, action, { playerConfirmed=false, characterId, now }={}) {
+  const owner=memory?.memoryId || memory?.characterName;
+  if (playerConfirmed!==true || !owner || owner!==characterId || !['add','update','remove','retire'].includes(action?.op)) return memory;
+  const current=normalizeHabitNotes(memory.habitNotes);
+  const prior=action.id
+    ? current.find(row=>row.id===action.id)
+    : current.find(row=>row.entityKind===action.entityKind && noteKey(row.entityName)===noteKey(action.entityName));
+  const ts=date(now,null) || new Date().toISOString();
+  if (prior && noteAge(prior)>ts) return memory;
+  if (action.op==='remove'||action.op==='retire') {
+    if (!prior || prior.status==='retired') return memory;
+    return {...memory,habitNotes:current.map(row=>row===prior?{...row,status:'retired',updatedAt:ts}:row)};
+  }
+  if ((action.op==='update'&&!prior) || (!prior&&current.length>=HABIT_LIMIT)) return memory;
+  const candidate={
+    entityKind:action.entityKind ?? prior?.entityKind,entityName:action.entityName ?? prior?.entityName,
+    rationale:action.rationale ?? prior?.rationale,tags:action.tags ?? prior?.tags,
+    id:prior?.id,scope:'character_only',status:'active',createdAt:prior?.createdAt || ts,updatedAt:ts,
+  };
+  const [validated]=normalizeHabitNotes([candidate]);
+  if (!validated) return memory;
+  return {...memory,habitNotes:mergeHabitNotes(current,[validated])};
+}
+
+// These observations belong to a PC-local store. They are deliberately excluded
+// from ordinary memory normalization and all connected/prompt summaries.
+function normalizeLocalMechanicNotes(input) {
+  const byTopic=new Map();
+  const ids=new Map();
+  for (const raw of (Array.isArray(input)?input:[]).slice(0,MECHANIC_LIMIT)) {
+    if (!isRecord(raw)||raw.verifiedScope!=='local_player_note') continue;
+    const topic=text(raw.topic).slice(0,90), observation=text(raw.observation).slice(0,360);
+    if (!topic || !observation) continue;
+    const topicKey=noteKey(topic);
+    const id=typeof raw.id==='string'&&/^mechanic_[0-9a-f]{16}$/.test(raw.id)?raw.id:
+      'mechanic_'+createHash('sha256').update(topicKey).digest('hex').slice(0,16);
+    const createdAt=date(raw.createdAt,null);
+    const entry={id,topic,observation,verifiedScope:'local_player_note',createdAt,updatedAt:date(raw.updatedAt,createdAt),
+      status:raw.status==='retired'?'retired':'active'};
+    const oldKey=ids.get(id);
+    if (!newerNote(entry,byTopic.get(oldKey))||!newerNote(entry,byTopic.get(topicKey))) continue;
+    if (oldKey&&oldKey!==topicKey) byTopic.delete(oldKey);
+    const duplicate=byTopic.get(topicKey);
+    if (duplicate?.id&&duplicate.id!==id) ids.delete(duplicate.id);
+    byTopic.set(topicKey,entry);
+    ids.set(id,topicKey);
+  }
+  return [...byTopic.values()];
+}
+
+function applyLocalMechanicCorrection(mechanicNotes, action, { playerConfirmed=false, localOnly=false, now }={}) {
+  if (localOnly!==true || playerConfirmed!==true || !['add','update','remove','retire'].includes(action?.op)) return mechanicNotes;
+  const rows=normalizeLocalMechanicNotes(mechanicNotes);
+  const prior=action.id?rows.find(r=>r.id===action.id):rows.find(r=>noteKey(r.topic)===noteKey(action.topic));
+  const ts=date(now,null) || new Date().toISOString();
+  if (prior && noteAge(prior)>ts) return mechanicNotes;
+  if (action.op==='remove'||action.op==='retire') return prior?rows.map(r=>r===prior?{...r,status:'retired',updatedAt:ts}:r):mechanicNotes;
+  if ((action.op==='update'&&!prior) || (!prior&&rows.length>=MECHANIC_LIMIT)) return mechanicNotes;
+  const [next]=normalizeLocalMechanicNotes([{id:prior?.id,topic:action.topic ?? prior?.topic,observation:action.observation ?? prior?.observation,
+    verifiedScope:'local_player_note',status:'active',createdAt:prior?.createdAt || ts,updatedAt:ts}]);
+  return next?normalizeLocalMechanicNotes([...rows.filter(r=>r!==prior),next]):mechanicNotes;
+}
+
+function formatLocalMechanicNotes(mechanicNotes, { localOnly=false, maxChars=900 }={}) {
+  if (localOnly!==true) return '';
+  const max=Number.isSafeInteger(maxChars)?Math.min(900,Math.max(0,maxChars)):900;
+  const header='[PLAYER OBSERVATIONS — THIS PC ONLY; NOT GLOBAL GAME RULES]';
+  const active=normalizeLocalMechanicNotes(mechanicNotes).filter(row=>row.status==='active');
+  if (!active.length||max<header.length+4) return '';
+  return [header,...active.map(row=>'- '+row.topic+': '+row.observation)].join('\n').slice(0,max);
+}
+
+function detectStaleCharacterGoal(coreProfile, build) {
+  const level=build?.level ?? build?.character?.level;
+  const goal=noteKey(coreProfile?.targetContent ?? coreProfile?.goal);
+  if (!Number.isSafeInteger(level)||level<70||level>100||!['campaign','leveling'].includes(goal)) return null;
+  return {code:'STALE_CHARACTER_GOAL',level,currentGoal:goal,
+    message:'This level '+level+' character still has a leveling goal. What should the Coach plan for now?',
+    options:[{value:'balanced',label:'Endgame in general'},{value:'mapping',label:'Maps'},{value:'bossing',label:'Bosses'}]};
+}
+
+const REPORT_MODES = new Set(['direct_simple','moderate_build','nuanced_council','solo','council']);
+const REPORT_CHECKS = new Set(['unstructured_advice','gear_unverified','passives_unverified','net_swap_worse',
+  'net_swap_not_better','gem_requirements_unknown','gem_attributes_unknown','gem_attribute_shortfall','gem_plan_unverified']);
+const REPORT_TOOLS = new Set(['get_character_stats','get_equipped_gear','get_skills_and_spirit','get_allocated_passives',
+  'get_saved_build_section','run_pob_query','run_pob_whatif','run_synergy_scan']);
+const REPORT_CHANGE_KINDS = new Set(['gem_level','gear_swap','passive_add','passive_remove']);
+const reportNum=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max?v:undefined;
+
+/** Allowlist only small enums and bounded numbers. No names, supplied prose, IDs, paths, or raw records. */
+function buildRedactedCoachBugBundle({ build, verification, lookups, changes, actualExecutionMode }={}) {
+  const rawStats=build?.stats?.stats ?? build?.stats;
+  const level=reportNum(build?.level ?? build?.character?.level,1,100);
+  const character=Object.fromEntries([['level',level],...['str','dex','int'].map(k=>[k,reportNum(rawStats?.[k],0,10000)])]
+    .filter(([,value])=>value!==undefined));
+  const checks=(Array.isArray(verification?.warnings)?verification.warnings:[]).slice(0,16).flatMap(w=>{
+    if (!REPORT_CHECKS.has(w?.code)) return [];
+    const warning={code:w.code};
+    if (['str','dex','int'].includes(w.attribute)) warning.attribute=w.attribute;
+    for (const [field,min,max] of [['targetLevel',1,40],['required',0,10000],['available',0,10000]]) {
+      const v=reportNum(w[field],min,max);
+      if (v!==undefined) warning[field]=v;
+    }
+    return [warning];
+  });
+  const lookupSummary=(Array.isArray(lookups)?lookups:[]).slice(0,12).flatMap(row=>REPORT_TOOLS.has(row?.tool)
+    ?[{tool:row.tool,status:row.ok===true?'returned':row.ok===false?'unavailable':'unknown'}]:[]);
+  const changeSummary=(Array.isArray(changes)?changes:[]).slice(0,24).flatMap(row=>{
+    if (!REPORT_CHANGE_KINDS.has(row?.kind)) return [];
+    const level=reportNum(row.targetLevel ?? row.level,1,40);
+    return [{kind:row.kind,...(row.kind==='gem_level'&&level!==undefined?{level}:{})}];
+  });
+  return {schemaVersion:1,kind:'build_coach_bug_report',character,checks,lookups:lookupSummary,changes:changeSummary,
+    ...(REPORT_MODES.has(actualExecutionMode)?{actualExecutionMode}:{})};
+}
+
 module.exports = {
+  applyCoachHabitCorrection, normalizeLocalMechanicNotes, applyLocalMechanicCorrection,
+  formatLocalMechanicNotes, buildRedactedCoachBugBundle, detectStaleCharacterGoal,
   normalizeCharacterMemory, applyMemoryOps, isGoalRecord, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
   sanitizeCoreProfilePatch, applyCoreProfilePatch, upsertFeatureAnswer,
