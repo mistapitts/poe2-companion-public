@@ -4002,7 +4002,7 @@ function appendAskChatMessage(msg, { force = false, wasNearBottom } = {}) {
   return isSaved;
 }
 
-function removeAskChatMessageByOptimisticId(optimisticId) {
+function removeAskChatMessageByOptimisticId(optimisticId, { wasNearBottom } = {}) {
   if (!optimisticId) return;
   const store = loadAskChatStore();
   const prevLen = store.active.length + store.archived.length;
@@ -4010,7 +4010,7 @@ function removeAskChatMessageByOptimisticId(optimisticId) {
   store.archived = store.archived.filter((m) => m?.optimisticId !== optimisticId);
   if (store.active.length + store.archived.length !== prevLen) {
     saveAskChatStore(store);
-    renderAskChatThread();
+    renderAskChatThread({ wasNearBottom });
   }
 }
 
@@ -4631,11 +4631,12 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     // An unanswered question goes back into the composer, or stays readable in the chat when the next one is
     // already being written there.
     const reportUnanswered = (title, message) => {
+      const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
       thinkingEl?.remove();
       if (!taken || giveBackAskComposer(taken)) {
-        removeAskChatMessageByOptimisticId(optimisticAskId);
+        removeAskChatMessageByOptimisticId(optimisticAskId, { wasNearBottom });
       } else {
-        appendAskChatMessage({ role: 'assistant', badge: 'Not Answered', text: `${question ? `"${question}"` : 'Your last question'} was not answered: ${message}` });
+        appendAskChatMessage({ role: 'assistant', badge: 'Not Answered', text: `${question ? `"${question}"` : 'Your last question'} was not answered: ${message}` }, { force: wasNearBottom, wasNearBottom });
       }
       setAskStatus(message);
       showToast(title, message);
@@ -4917,12 +4918,27 @@ function syncEffortLimit(select, model, modelFieldId = '') {
 
 function syncAiEffortLimits() {
   const model = selectedAiModel();
+  const curProv = $('ai-provider-select')?.value || '';
   syncEffortLimit($('ai-default-effort'), model, 'ai-model-select');
   for (const key of AI_FEATURES) {
     const ovInput = $('ai-ov-' + key + '-model');
     const ovVal = String(ovInput?.value || '').trim();
     if (!ovVal && typeof document !== 'undefined' && document.activeElement === ovInput) continue;
     syncEffortLimit($('ai-ov-' + key + '-effort'), ovVal || model, 'ai-ov-' + key + '-model');
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const pSel = $(`ai-council-slot-${i}-provider`);
+    const mSel = $(`ai-council-slot-${i}-model`);
+    const mCust = $(`ai-council-slot-${i}-model-custom`);
+    const eSel = $(`ai-council-slot-${i}-effort`);
+    if (!pSel || !mSel || !eSel) continue;
+    const slotModel = mSel.value === '__custom__' ? (mCust?.value.trim() || '') : mSel.value.trim();
+    const effective = slotModel || (pSel.value === curProv && model)
+      || state.hubSettings?.aiModels?.[pSel.value]
+      || state.hubSettings?.keyStatus?.[pSel.value]?.model
+      || state.providers.find((p) => p.id === pSel.value)?.defaultModel || '';
+    syncEffortLimit(eSel, effective);
+    if (state._draftCouncilSlots?.[i]) state._draftCouncilSlots[i].effort = eSel.value;
   }
 }
 
@@ -5232,6 +5248,10 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         { id: 'ollama', name: 'Ollama Local', defaultModel: 'llama3.2' },
       ];
   const defaultModelForProvider = (pid) => {
+    if ($('ai-provider-select')?.value === pid) {
+      const unsaved = $('ai-model-select')?.value;
+      if (unsaved) return unsaved;
+    }
     const saved = state.hubSettings?.aiModels?.[pid] || state.hubSettings?.keyStatus?.[pid]?.model;
     if (saved) return saved;
     return providersList.find((p) => p.id === pid)?.defaultModel || '';

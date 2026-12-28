@@ -973,6 +973,7 @@ function closeWhenGameAlreadyFocused(generation, verifiedGame) {
 }
 
 let backdropPending = false;
+let externalAppSeenGen = 0;
 async function dismissOverlayBackdrop(clickPoint = null) {
   const win = mainWindow;
   if (backdropPending || externalAppBackgrounded || overlayInputYielded || !modalOrEditInteractive || !win ||
@@ -980,6 +981,8 @@ async function dismissOverlayBackdrop(clickPoint = null) {
   const session = focusCheckGen;
   const startBlur = overlayBlurGen;
   const startFocus = typeof overlayFocusGen === 'number' ? overlayFocusGen : 0;
+  const startFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
+  const startExtGen = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
   // Not the blur count alone: handing over to the game blurs the panel away (win.isFocused() === false),
   // whereas any intervening refocus (overlayFocusGen) or blur+refocus invalidates a pending backdrop check.
   const currentSession = () => mainWindow === win && !win.isDestroyed() && session === focusCheckGen &&
@@ -1032,16 +1035,23 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         keepModalForOtherApp(true);
         return { ok: false };
       }
-      const stillOwnClick = win.isFocused() && overlayBlurGen === startBlur &&
-        (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
-      const liveFront = { checkOwner: true };
       const liveTitle = typeof winInput?.getActiveWindowTitle === 'function'
-        ? String(await winInput.getActiveWindowTitle(liveFront).catch(() => '')).trim()
+        ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
         : title;
+      const liveOwner = typeof winInput?.getForegroundOwner === 'function'
+        ? String(await winInput.getForegroundOwner().catch(() => '') || '').trim()
+        : '';
       if (!currentSession()) return { ok: false };
+      const stillOwnClick = win.isFocused() && overlayBlurGen === startBlur &&
+        (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus) &&
+        (typeof foregroundTransitionGen !== 'number' || foregroundTransitionGen === startFgGen) &&
+        !(typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen);
       const liveIsPoe2 = typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(liveTitle);
-      const liveOtherApp = Boolean(liveTitle) && !liveIsPoe2 && !isTransientWindowsShellTitle(liveTitle) &&
-        !/poe2 companion/i.test(liveTitle) && liveFront.pid !== process.pid;
+      const liveIsOwn = liveOwner === String(process.pid);
+      const liveOtherApp = !liveIsPoe2 && (
+        Boolean(liveOwner && liveOwner !== 'game' && liveOwner !== 'shell' && !liveIsOwn) ||
+        (!liveOwner && Boolean(liveTitle) && !isTransientWindowsShellTitle(liveTitle))
+      );
       if (liveOtherApp || (!stillOwnClick && !liveIsPoe2)) {
         if (!win.isFocused() || liveOtherApp) await stepBack();
         return { ok: false };
@@ -1067,9 +1077,13 @@ async function dismissOverlayBackdrop(clickPoint = null) {
           : '';
         const otherAppInFront = Boolean(frontBeforeWait) &&
           frontBeforeWait !== 'shell' && frontBeforeWait !== 'game' && frontBeforeWait !== String(process.pid);
+        const waitStartFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
-        const shellInFront = !otherAppInFront && await winInput.getForegroundOwner() === 'shell';
+        const fgChangedDuringWait = typeof foregroundTransitionGen === 'number' && foregroundTransitionGen !== waitStartFgGen;
+        const extAppSeen = typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
+        const shellInFront = !otherAppInFront && !fgChangedDuringWait && !extAppSeen &&
+          await winInput.getForegroundOwner() === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
         inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
       }
@@ -2111,9 +2125,13 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
     if (inOverlay && mainWindow.isFocused()) restoreFocusedModal();
     else if (inPoe2 && closeWhenGameAlreadyFocused(observedGeneration, verifiedGame === true)) return;
     else if (inPoe2 && externalAppBackgrounded && !backdropPending && !mainWindow.isFocused()) raisePanelAboveGame();
-    else if (!inPoe2 && !inOverlay && !inTradeWin && !backdropPending && !mainWindow.isFocused() && otherAppForeground) {
-      keepModalForOtherApp();
-      return;
+    else if (!inPoe2 && !inOverlay && !inTradeWin && !mainWindow.isFocused() && otherAppForeground) {
+      if (backdropPending) {
+        if (typeof externalAppSeenGen === 'number') externalAppSeenGen += 1;
+      } else {
+        keepModalForOtherApp();
+        return;
+      }
     }
     if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;

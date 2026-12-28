@@ -844,4 +844,27 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   releaseSnipCheck(false);
   assert.equal((await pendingElevMid).ok, false);
   assert.equal(elevMidSwitch.sandbox.modalOrEditInteractive, true, 'must re-check live title after IS_SNIP_ACTIVE');
+
+  // 22. Intervening Chrome -> Program Manager foreground transition during 60ms wait aborts second FOCUS_POE
+  const fgRace = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
+  fgRace.sandbox.foregroundTransitionGen = 5;
+  fgRace.sandbox.setTimeout = (fn, ms) => {
+    fgRace.waits.push(ms);
+    fgRace.sandbox.foregroundTransitionGen += 2; // Chrome at 12ms, Program Manager at 40ms
+    setImmediate(fn);
+  };
+  assert.equal((await fgRace.run()).ok, true);
+  assert.deepEqual(fgRace.focusRequests, [handoff], 'intervening foreground transitions during 60ms wait must skip second FOCUS_POE');
+
+  // 23. Elevated-game backdrop rejects untitled external app AND "PoE2 Companion - Google Chrome" via OS owner PID
+  for (const [liveTitle, liveOwner] of [['', '9999'], ['PoE2 Companion - Google Chrome', '8888']]) {
+    const elevExt = mockBackdrop({ under: 'elevated', front: liveOwner });
+    elevExt.sandbox.foregroundTransitionGen = 0;
+    elevExt.sandbox.isPoe2GameTitle = (t) => /^path of exile 2$/i.test(String(t || '').trim());
+    let titleCalls = 0;
+    elevExt.sandbox.winInput.getActiveWindowTitle = async () => (++titleCalls === 1 ? 'Path of Exile 2' : liveTitle);
+    elevExt.sandbox.winInput.getForegroundOwner = async () => liveOwner;
+    assert.equal((await elevExt.run()).ok, false);
+    assert.equal(elevExt.sandbox.modalOrEditInteractive, true, `must not close over ${liveTitle || 'untitled app'}`);
+  }
 });
