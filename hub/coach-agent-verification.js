@@ -14,11 +14,16 @@ const nameOf = value => text(typeof value === 'string' ? value : value?.name, 10
 const pick = (row, keys, fits) => Object.fromEntries(keys.flatMap(key => fits(row?.[key]) ? [[key, row[key]]] : []));
 const isNumber = value => typeof value === 'number' && Number.isFinite(value);
 const isFlag = value => typeof value === 'boolean';
+const isSet = value => [1, 2, 3].includes(value);
+const assignedSets = row => {
+  const sets=[...new Set(array(row?.weaponSets).slice(0,3).filter(isSet))];
+  return {...(sets.length ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
+};
 const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'anointments'];
 
 const REQUIREMENTS = ['level', 'reqLevel', 'reqStr', 'reqDex', 'reqInt'];
 const safeGem = gem => typeof gem === 'string' ? nameOf(gem) : record(gem) && nameOf(gem) ? {
-  name: nameOf(gem), ...pick(gem, [...REQUIREMENTS, 'quality'], isNumber), ...pick(gem, ['enabled', 'isSupport'], isFlag),
+  name: nameOf(gem), ...pick(gem, [...REQUIREMENTS, 'quality'], isNumber), ...pick(gem, ['enabled', 'isSupport'], isFlag), ...assignedSets(gem),
   ...(Array.isArray(gem.requirementsByLevel) ? { requirementsByLevel: gem.requirementsByLevel.slice(0, 42).map(row => pick(row, REQUIREMENTS, isNumber)) } : {}),
 } : null;
 const safeGems = rows => array(rows).slice(0, 30).map(safeGem).filter(Boolean);
@@ -37,11 +42,16 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
     characterName: text(build.characterName, 100),
     importedAt: Number.isFinite(Date.parse(build.importedAt)) ? String(build.importedAt).slice(0, 40) : null,
     ...pick(build, ['level'], isNumber),
+    ...pick(build, ['activeWeaponSet','measuredWeaponSet'], isSet),
+    ...pick(build, ['useSecondWeaponSet'], isFlag),
+    ...([2,3].includes(build.weaponSetCount) ? {weaponSetCount:build.weaponSetCount} :
+      Array.isArray(build.passiveNodes) ? {weaponSetCount:build.passiveNodes.some(id=>String(id)==='50042')?3:2} : {}),
     ...(typeof build.measurementKey === 'string' ? { measurementKey: build.measurementKey.slice(0, 200) } : {}),
     stats: record(stats) ? pick(stats, Object.keys(stats).slice(0, 200), isNumber) : {},
     equipped: Object.fromEntries(Object.entries(gear).filter(([, item]) => record(item)).slice(0, 80).map(([slot, item]) => [text(slot, 45), safeItem(item)])),
     skills: groups.slice(0, 100).filter(record).map(group => ({
       ...pick(group, ['socketGroupIndex', 'index'], isNumber), ...pick(group, ['enabled', 'weaponSetActive'], isFlag),
+      ...assignedSets(group), ...(text(group.slot,45) ? {slot:text(group.slot,45)} : {}),
       activeSkill: safeGem(group.activeSkill), gems: safeGems(group.gems), supports: safeGems(group.supports),
       otherActiveGems: safeGems(group.otherActiveGems), triggeredSkills: array(group.triggeredSkills).slice(0, 12).map(nameOf).filter(Boolean),
     })),

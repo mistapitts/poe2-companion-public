@@ -400,11 +400,11 @@ test('RC3-02 a stats lookup of this character outranks the import, one of anothe
 
 test('RC3-03 only a request to look something up starts a web search',()=>{
   for (const question of ['Can I use this build online?','I use the web version of Path of Building. Why did my damage fall?','Can I play online with this?',
-    'Check if I can play this build online.','Verify that my online build is fine.','Why did my damage fall after the latest patch?','Should I trade online for a ring?']) {
+    'Check if I can play this build online.','Verify that my online build is fine.','Why did my damage fall after the latest patch?','What changed in the latest patch?','Should I trade online for a ring?']) {
     assert.equal(requestsCoachWebSearch(question),false,question);
     assert.equal(refusesCoachWebSearch(question,{webOnly:true}),false,question);
   }
-  for (const question of ['Search the web for this boss.','Look up online how curses work','Check patch notes','Verify this online.','What changed in the latest patch?',
+  for (const question of ['Search the web for this boss.','Look up online how curses work','Check patch notes','Verify this online.',
     'I play online a lot. Search the web for this boss.','I use the web version of PoB. Look it up online please.','Do a web search for this unique.']) {
     assert.equal(requestsCoachWebSearch(question),true,question);
   }
@@ -700,4 +700,31 @@ test('R6 parity 08 compact level notation still checks exact gem requirements',(
     const result=verifyCoachRecommendations({build,answer:'Upgrade Elemental Weakness to '+level+'.'});
     assert.deepEqual(result.warnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,137]],level);
   }
+});
+
+
+test('RC10-06 full shipped and measured passive names win over grammar, but do not validate other nodes',()=>{
+  const own=buildFixture();
+  for (const nodeName of ['Pin and Run','Stand and Deliver','Eye for Trouble','Hard to Kill','Fixture Flow and Focus']) {
+    const change={kind:'passive_add',nodeName};
+    const proof=measurement([change],{measurementType:'passives'});
+    const verify=answer=>verifyCoachRecommendations({build:own,answer,changes:[change],whatIfResults:[proof]});
+    assert.deepEqual(verify('Allocate '+nodeName+'.').warnings,[],nodeName);
+    assert.ok(verify('Allocate '+nodeName+' and the Short Temper notable.').warnings.some(w=>w.code==='passives_unverified'),nodeName);
+    assert.ok(verify('Refund '+nodeName+'.').warnings.some(w=>w.code==='passives_unverified'),nodeName);
+  }
+});
+
+
+test('R7 parity 05 saved comparison recognizes all equipped slot families without accepting arbitrary tokens',()=>{
+  const {normalizeCoachSavedSlot}=require('../hub/coach-saved-diff');
+  const catalog=['Weapon 1','Weapon 2','Weapon 1 Swap','Weapon 2 Swap','Weapon 1 Set 3','Weapon 2 Set 3',
+    'Main Hand','Off Hand','Shield','Focus','Quiver','Helmet','Body Armour','Gloves','Boots','Amulet','Ring 1','Ring 2','Ring 3','Belt',
+    'Flask 1','Flask 2','Charm 1','Charm 2','Charm 3','Tree Jewel 12345','Arm 1','Arm 2','Leg 1','Leg 2',"Prospero's Coin 1","Prospero's Coin 2"];
+  assert.deepEqual(catalog.map(normalizeCoachSavedSlot),catalog);
+  assert.equal(normalizeCoachSavedSlot('Prospero’s Coin 2'),"Prospero's Coin 2");
+  assert.equal(normalizeCoachSavedSlot('Transcendent Limb 1'),'Arm 1');
+  assert.equal(normalizeCoachSavedSlot('Tree Jewel 000012'),'Tree Jewel 12');
+  assert.equal(normalizeCoachSavedSlot('Ring 1 ../private.json'),'');
+  assert.equal(normalizeCoachSavedSlot('Coin 3'),'');
 });

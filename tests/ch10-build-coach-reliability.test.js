@@ -361,3 +361,55 @@ test('R6 parity 02 the existing PoB2 query rejects a set it did not actually cal
   const ui=read('overlay/renderer/build-advisor.js');
   assert.match(ui,/qType==='stats' && \[1,2,3\]\.includes\(sr\.weaponSet\) \? \{weaponSet:sr\.weaponSet\}/);
 });
+
+
+test('RC10-05 whole-item output labels both snapshots with the sets actually measured',()=>{
+  const worker=read('overlay/pob-headless/pob_worker.lua');
+  assert.match(worker,/m\.weaponSet = m\.weaponSet or build\.calcsTab\.mainEnv\.weaponSet/);
+  assert.match(worker,/b\.weaponSet = tonumber\(before\.weaponSet\)\s+a\.weaponSet = tonumber\(after\.weaponSet\)[\s\S]{0,6000}before = b,\s+after = a,/);
+});
+
+test('RC10-08 an ordinary two-set import never requests attributes for a third weapon set',()=>{
+  const {parsePobXml,hasThirdWeaponSet}=require('../hub/pob-parser');
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const xml=nodes=>'<PathOfBuilding2><Build level="82" className="Witch"/><Tree><Spec nodes="'+nodes+'"/></Tree>'+
+    '<Skills><Skill enabled="true"><Gem nameSpec="Spark" skillId="Spark" level="9" enabled="true"/></Skill></Skills></PathOfBuilding2>';
+  const parse=nodes=>parsePobXml(xml(nodes),{overrideCharacterName:'Fixture Witch'});
+  const build=parse('9928'), unlocked=parse('9928,50042');
+  assert.equal(hasThirdWeaponSet(build),false);
+  assert.equal(hasThirdWeaponSet(unlocked),true);
+  assert.deepEqual(build.skills[0].weaponSets,[1,2]);
+  assert.deepEqual(unlocked.skills[0].weaponSets,[1,2,3]);
+  const lookups=[{ok:true,tool:'run_pob_query',data:{queryType:'skills',characterName:build.characterName,skills:[{
+    socketGroupIndex:1,weaponSets:[1,2,3],activeSkill:{name:'Spark',level:9,
+      requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]}}]}}];
+  for (const [own,third] of [[build,false],[unlocked,true]]) {
+    const result=verifyCoachRecommendations({build:own,lookups,answer:'Raise Spark to level 18.'});
+    assert.equal(result.warnings.some(w=>/Weapon Set 3/.test(w.message)),third);
+  }
+});
+
+
+test('R7 parity 06 a Frenzy spender cannot activate Short Temper assigned only to a different set',()=>{
+  const passive={id:10201,name:'Short Temper',stats:['Gain attack speed if you spent a Frenzy Charge Recently.']};
+  const skill={socketGroupIndex:1,activeSkill:{name:'Lightning Spear',description:'Consumes a Frenzy Charge.'},weaponSets:[1,2]};
+  const base={...fixture(),passiveNodes:[10201],allocatedPassives:[passive],skills:[skill]};
+  for (const shape of [{passiveWeaponSets:{10201:[2]}},{passives:{passiveWeaponSets:{10201:[2]}}},
+      {weaponSetNodes:{1:[],2:['10201'],3:[]}}]) {
+    for (const measuredWeaponSet of [1,2]) {
+      const build=normalizeBuildEvidence({...base,...shape,activeWeaponSet:1,measuredWeaponSet});
+      const result=buildConditionSatisfactionSummary(build).find(row=>row.passive==='Short Temper');
+      const sources=activeSourcesForBuild(build);
+      if (measuredWeaponSet===1) {
+        assert.equal(result,undefined);
+        assert.ok(!sources.includes('Short Temper'));
+      } else {
+        assert.equal(result.status,'met_by_build_source');
+        assert.match(result.detail,/Lightning Spear/);
+        assert.ok(sources.includes('Short Temper'));
+      }
+    }
+  }
+  const conflicting={...base,activeWeaponSet:1,weaponSetNodes:{1:[10201]},passiveWeaponSets:{10201:[2]}};
+  assert.ok(!buildConditionSatisfactionSummary(conflicting).some(row=>row.passive==='Short Temper'));
+});

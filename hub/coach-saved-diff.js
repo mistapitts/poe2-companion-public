@@ -60,27 +60,34 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
 // Which list of its own an import keeps this slot in, or ''.
 const listKind = key => /^flask\b/.test(key) ? 'flask' : /^charm\b/.test(key) ? 'charm' : /^(?:tree )?jewel\b/.test(key) ? 'jewel' : '';
 
-function slotAlias(slot) {
-  const arm=/^(?:arm|(?:transcendent\s+)?limb)\s*([12])$/i.exec(slot);
-  const jewel=/^(?:tree\s+)?jewel\s+(\d{1,16})$/i.exec(slot);
-  return arm?'Arm '+arm[1]:jewel?'Tree Jewel '+jewel[1].replace(/^0+(?=\d)/,''):slot;
+// Match only known equipment slot families. Use the same rule when taking a saved snapshot.
+function normalizeCoachSavedSlot(value) {
+  if (typeof value!=='string' || value.length>45 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) return '';
+  const slot=value.trim().replace(/\s+/g,' ').replace(/’/g,"'");
+  const arm=/^(?:arm|(?:transcendent )?limb)\s*([12])$/i.exec(slot);
+  if (arm) return 'Arm '+arm[1];
+  const leg=/^(?:transcendent )?leg\s*([12])$/i.exec(slot);
+  if (leg) return 'Leg '+leg[1];
+  const coin=/^prospero'?s coin\s*([12])$/i.exec(slot);
+  if (coin) return "Prospero's Coin "+coin[1];
+  const jewel=/^(?:tree )?jewel\s+(\d{1,16})$/i.exec(slot);
+  if (jewel) return 'Tree Jewel '+jewel[1].replace(/^0+(?=\d)/,'');
+  return /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree )?jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot) ? slot : '';
 }
 
 function slotted(build) {
   const worn = [build?.equipped, build?.gear?.gear, build?.gear].find(record);
   const rows = new Map();
   for (const [slot,item] of Object.entries(worn || {}).slice(0,80)) {
-    if (record(item) && /^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree\s+)?jewel|(?:arm|(?:transcendent\s+)?limb)\s*[12])\b/i.test(slot)) {
-      const label=slotAlias(slot);
-      rows.set(norm(label), {slot:quote(label),item});
-    }
+    const label=normalizeCoachSavedSlot(slot);
+    if (record(item) && label) rows.set(norm(label), {slot:quote(label),item});
   }
   // Saves without a list of flasks, charms or jewels say nothing about them. That is not the same as empty slots.
   const known = {};
   for (const [kind,max] of [['flask',12],['charm',12],['jewel',30]]) {
     const list = build?.[kind+'s'];
     for (const item of array(list).slice(0,max)) {
-      const slot = slotAlias(clean(item?.slot));
+      const slot = normalizeCoachSavedSlot(item?.slot);
       if (listKind(norm(slot)) !== kind) continue;
       const old = rows.get(norm(slot));
       if (!old || norm(nameOf(old.item)) === norm(nameOf(item))) rows.set(norm(slot), {slot:quote(slot),item:{...old?.item,...item}});
@@ -341,4 +348,4 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes };
+module.exports = { normalizeSavedBuildKey, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

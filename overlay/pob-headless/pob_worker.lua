@@ -3511,6 +3511,9 @@ local function describeChange(before, after, test)
   local rawBefore, rawAfter = before.rawOut, after.rawOut
   local b = extractOutput(rawBefore, before.snaps[1] and before.snaps[1].showAverage)
   local a = extractOutput(rawAfter, after.snaps[1] and after.snaps[1].showAverage)
+  -- The two outputs belong to the sets measured when each snapshot was taken.
+  b.weaponSet = tonumber(before.weaponSet)
+  a.weaponSet = tonumber(after.weaponSet)
   local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(before.snaps, after.snaps)
   local warnings, seen = {}, {}
   local function warn(text)

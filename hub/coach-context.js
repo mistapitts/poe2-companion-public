@@ -110,10 +110,22 @@ function activePassiveFilter(build) {
     if (!assignments.has(id)) assignments.set(id,new Set());
     assignments.get(id).add(n);
   }
+  // Some receipts index by node rather than by weapon set. Neither shape may
+  // override a conflicting assignment in the other: an uncertain node is not an active source.
+  for (const byNode of [build?.passiveWeaponSets,build?.passives?.passiveWeaponSets]) {
+    if (!plain(byNode)) continue;
+    for (const [rawId,rawSets] of Object.entries(byNode).slice(0,1500)) {
+      const id=nodeKey(rawId);
+      const reported=new Set((Array.isArray(rawSets)?rawSets.slice(0,3):[rawSets]).map(Number).filter(n=>[1,2,3].includes(n)));
+      if (!id || !reported.size) continue;
+      const prior=assignments.get(id);
+      assignments.set(id,prior ? new Set([...prior].filter(n=>reported.has(n))) : reported);
+    }
+  }
   const isActive=row=>{
     if (row?.allocated===false || row?.weaponSetActive===false || row?.active===false) return false;
     const bound=assignments.get(nodeKey(row));
-    if (bound?.size) return bound.has(set);
+    if (bound) return bound.has(set);
     if (Array.isArray(row?.weaponSets)) {
       const sets=row.weaponSets.map(Number).filter(n=>[1,2,3].includes(n));
       if (sets.length) return sets.includes(set);
@@ -381,7 +393,7 @@ function withVerifiedQueries(build, requests, submitted) {
     if (type==='stats') {
       const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;
       const active=Number(build.measuredWeaponSet ?? build.activeWeaponSet ?? 1);
-      if (result?.weaponSetApplied===false || set!==undefined && set!==active ||
+      if (result?.fallback===true || result?.measured===false || result?.weaponSetApplied===false || set!==undefined && set!==active ||
           request.weaponSet!==undefined && (request.weaponSet!==active || set!==active || result?.weaponSetApplied!==true)) return [];
     }
     return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&

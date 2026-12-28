@@ -1,6 +1,6 @@
 const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromHabitPatch } = require('../hub/coach-habit-command');
-const { normalizeSavedBuildKey, normalizeCoachWeaponSetNodes } = require('../hub/coach-saved-diff');
+const { normalizeSavedBuildKey, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot } = require('../hub/coach-saved-diff');
 
 const fs = require('fs');
 const path = require('path');
@@ -275,12 +275,13 @@ function projectCoachSavedSnapshot(saved,label) {
   for (const slot of slots.slice(0,80)) {
     const row=equipment[slot];
     if (row==null) continue;
-    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|(?:tree )?jewel|(?:arm|(?:transcendent )?limb)\s*[12])(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
+    const label=normalizeCoachSavedSlot(slot);
+    if (!coachRecord(row) || !label) {
       gearComplete=false;
       continue;
     }
     const result=projectItem(row);
-    if (result) equipped[slot]=result;
+    if (result && !Object.hasOwn(equipped,label)) equipped[label]=result;
     else gearComplete=false; // A partially recorded item is not proof that the slot was unchanged.
   }
   // Imports keep flasks, charms and jewels in lists of their own. A save without such a list says nothing about it.

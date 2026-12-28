@@ -1432,3 +1432,200 @@ test('R6 parity 06 saved desktop weapon-set moves remain visible without contrad
   assert.match(text,/Embracing Frost \(9928\): Weapon Set I → Weapon Set II/);
   assert.doesNotMatch(text,/Unchanged from[^\n]*Embracing Frost/);
 });
+
+
+test('RC10-01 only a positive addressed request or explicit checkbox choice permits search, and refusals always win',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const samples=[
+    ["Search the web? Please don't.",false,false],["Search the web? Please don't.",true,false],
+    ['Search the web? I would prefer you not to.',false,false],['Search the web? I would prefer you not to.',true,false],
+    ['Search the web?',false,false],['The guide says to check the web.',false,false],
+    ['Search online only after I approve.',true,false],
+    ["I'll probably check online after dinner.",false,false],['What changed in the latest patch?',false,false],
+    ['Search the web for the official notes.',false,true],['Check online for the official notes.',false,true],
+    ['Could you search the web for the official notes?',false,true],['Search the web? Yes.',false,true],
+    ['Compare my builds.',true,true],
+  ];
+  for (const endpoint of ['/api/build/ask','/api/build/chat']) for (const [question,webSearch,allowed] of samples) {
+    const response=await hub.post(endpoint,{build,question,webSearch});
+    assert.equal(response.status,200,endpoint+': '+question);
+    assert.deepEqual(hub.calls.at(-1).tools,allowed?[{google_search:{}}]:undefined,endpoint+': '+question);
+  }
+});
+
+test('RC10-02 matching actual-set stats reach the answer as combat and attribute evidence together',async t=>{
+  const stats={str:112,dex:165,int:65,weaponSet:1,combinedDps:765432,totalEhp:98765,life:3456,energyShield:850,
+    mana:400,fireRes:75,fireResMax:80,coldRes:60,lightningRes:76,chaosRes:-12,ward:0,physMaxHit:3904};
+  const request={kind:'query',queryType:'stats',label:'Stats for the current weapon set',weaponSet:1};
+  const receipt={...request,ok:true,characterName:build.characterName,measuredWeaponSet:1,weaponSetApplied:true,weaponSetCount:2,stats};
+  const run=row=>askWithSims(t,{own:{...build,activeWeaponSet:1},simRequests:[request],simulationResults:[row],answer:'Keep this build.'});
+  const {prompt}=await run(receipt);
+  assert.match(prompt,/Weapon Set 1: Str 112 \/ Dex 165 \/ Int 65/);
+  for (const value of ['DPS=765432','EHP=98765','Life=3456','ES=850','Mana=400','Fire resistance=75',
+    'Fire resistance cap=80','Cold resistance=60','Lightning resistance=76','Chaos resistance=-12','Ward=0','Physical max hit=3904']) {
+    assert.ok(prompt.includes(value),value);
+  }
+  const mismatch=await run({...receipt,measuredWeaponSet:2});
+  assert.doesNotMatch(mismatch.prompt,/765432|98765/);
+});
+
+test('RC10-03 an unmeasured second equipment object cannot borrow a measured ring claim',async t=>{
+  const proof=positiveRingProof();
+  for (const [join,second] of [[' and ','a new spear'],[' plus ','a new spear'],[', another ','spear'],[' and ','Black Sun Crest']]) {
+    const answer='Equip Better Band in Ring 1'+join+second+'. This is a straight upgrade.';
+    const {result}=await askWithSims(t,{...ringPlan,answer,simulationResults:[proof]});
+    assert.ok(codesOf(result).some(code=>['unstructured_advice','gear_unverified'].includes(code)),answer);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+  const {result}=await askWithSims(t,{...ringPlan,simulationResults:[proof]});
+  assert.deepEqual(result.verificationWarnings,[]);
+});
+
+test('RC10-04 both Coach routes check bought, socketed and listed gems against their actual requirements',async t=>{
+  const own={...build,level:75,skills:[{socketGroupIndex:1,activeSkill:{...build.skills[0].activeSkill,
+    requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:90}]}}]};
+  for (const answer of ['Socket a level 18 Elemental Weakness.','Buy a level 18 Elemental Weakness.',
+    'Slot a level 18 Elemental Weakness.','- Elemental Weakness (Lv18)',
+    'Gem upgrades:\n- **Elemental Weakness (level 18)**']) {
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:own,question:'What should I change?'});
+      assert.equal(response.status,200);
+      const result=await response.json();
+      assert.ok(codesOf(result).includes('gem_level_shortfall'),answer);
+      assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===75&&w.required===90),answer);
+      assert.notEqual(result.tldr||result.recommendationSummary,answer);
+    }
+  }
+});
+
+test('RC10-05 a whole-ring result proves the combined gem plan only for its actual measurement set',async t=>{
+  const original=positiveRingProof();
+  const receipt={...original,before:{...original.before,weaponSet:1},after:{...original.after,int:95,weaponSet:1}};
+  const own={...workerBuild,activeWeaponSet:1,
+    skills:workerBuild.skills.map(group=>group.socketGroupIndex===1?{...group,weaponSets:[1],
+      activeSkill:{...group.activeSkill,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:90}]}}:group)};
+  const gem={kind:'gem_level',gemName:'Spark',targetLevel:18,socketGroupIndex:1};
+  const setup={...ringPlan,own,changes:[...ringPlan.changes,gem],answer:'Equip Better Band in Ring 1. Raise Spark to level 18.'};
+  const {result}=await askWithSims(t,{...setup,simulationResults:[receipt]});
+  assert.deepEqual(result.verificationWarnings,[]);
+  for (const after of [{...receipt.after,weaponSet:2},{...receipt.after,weaponSet:undefined}]) {
+    const held=await askWithSims(t,{...setup,simulationResults:[{...receipt,after}]});
+    assert.ok(codesOf(held.result).includes('gem_plan_unverified'));
+    assert.ok(codesOf(held.result).includes('gear_unverified'));
+  }
+});
+
+test('RC10-07 a Local Agent summary checks the second set after the captured build is saved and read',t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const own={...build,passiveNodes:[],activeWeaponSet:1,stats:{...build.stats,int:150},skills:[{
+    ...build.skills[0],weaponSets:[1,2],activeSkill:{...build.skills[0].activeSkill,weaponSets:[1,2]}}]};
+  const gemLookups=[1,2].map(measuredWeaponSet=>({tool:'get_character_stats',ok:true,data:{
+    characterName:own.characterName,measuredWeaponSet,weaponSetCount:2,weaponSetMatched:true,
+    stats:{...own.stats,int:measuredWeaponSet===1?150:70}}}));
+  const captured=captureCoachVerification({build:own,gemLookups});
+  assert.deepEqual(captured.skills[0].weaponSets,[1,2]);
+  assert.deepEqual(captured.skills[0].activeSkill.weaponSets,[1,2]);
+  const inbox=new AgentInboxManager({inboxDir:agentFolder(t),dataDir:agentFolder(t)});
+  const {id}=inbox.createQuestion({feature:'buildCoach',question:'Question: Can I level my curse?',characterName:own.characterName,
+    coachVerification:captured});
+  const record=inbox.recordAnswer(id,{answer:'Use your current gear.',tldr:'Raise Elemental Weakness to level 18.'});
+  assert.match(record.answer,/70 is available after the checked plan\.\s*on Weapon Set 2/);
+  assert.equal(record.tldr,'Check before changing this gem: 90 Intelligence needed; 70 available.');
+  assert.equal(record.verificationPreview,record.tldr);
+});
+
+
+test('R7 parity 01 neither route treats a waiting condition or the player’s later search as consent',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+    for (const question of ["Search the web for Spark but don't do it yet.",'Search the web for Spark only if I say yes.',
+      'Check my gear before I search the web.','Search online for the patch, but wait.',
+      'Check online for the patch only after I approve.']) {
+      for (const webSearch of [false,true]) {
+        const response=await hub.post(endpoint,{build,question,webSearch});
+        assert.equal(response.status,200,endpoint+': '+question);
+        assert.equal(hub.calls.at(-1).tools,undefined,endpoint+': '+question);
+      }
+    }
+    await hub.post(endpoint,{build,question:'Please check online for the latest Spark patch notes.'});
+    assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+  }
+});
+
+test('R7 parity 02 gem swap prose blocks an unaffordable replacement on both Coach routes',async t=>{
+  const own={...build,skills:[{...build.skills[0],activeSkill:{...build.skills[0].activeSkill,
+    requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]}}]};
+  for (const verb of ['Swap to','Switch to','Change over to']) {
+    const answer=verb+' a level 18 Elemental Weakness.';
+    const hub=await makeHub(t,{response:{answer,tldr:answer,recommendationSummary:answer}});
+    for (const endpoint of ['/api/build/ask','/api/build/chat']) {
+      const response=await hub.post(endpoint,{build:own,question:'Can I use a higher curse gem?'});
+      assert.equal(response.status,200);
+      const result=await response.json();
+      assert.deepEqual(result.verificationWarnings.map(row=>[row.code,row.available,row.required]),[['gem_attribute_shortfall',75,137]]);
+      assert.notEqual(result.recommendationSummary||result.tldr,answer);
+    }
+  }
+});
+
+test('R7 parity 03 a saved Set I stat fallback never replaces a matched Set II measurement',async t=>{
+  const gem={name:'Elemental Weakness',level:9,requirementsByLevel:[{level:18,reqStr:0,reqDex:0,reqInt:137}]};
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,stats:{...build.stats,int:150},
+    skills:[{socketGroupIndex:1,activeSkill:gem,weaponSets:[2]}]};
+  const requests=[{kind:'query',queryType:'stats',label:'General stats'},
+    {kind:'query',queryType:'stats',label:'Measured second set',weaponSet:2}];
+  const snapshot={kind:'query',queryType:'stats',label:requests[0].label,ok:true,fallback:true,
+    characterName:own.characterName,measuredWeaponSet:1,stats:{...own.stats,weaponSet:1,dps:123456}};
+  const real={kind:'query',queryType:'stats',label:requests[1].label,ok:true,weaponSetApplied:true,
+    characterName:own.characterName,measuredWeaponSet:2,weaponSetCount:2,
+    stats:{...own.stats,weaponSet:2,int:70,dps:789123}};
+  const answer='Upgrade Elemental Weakness to level 18.';
+  for (const [simRequests,simulationResults] of [
+    [requests,[snapshot,real]],
+    [requests,[{...snapshot,measuredWeaponSet:undefined},real]],
+    [requests,[{...snapshot,ok:false,error:'Local live stat check did not finish'},real]],
+    [[...requests].reverse(),[real,snapshot]],
+    [[requests[1]],[real]],
+  ]) {
+    const {result,prompt}=await askWithSims(t,{own,simRequests,simulationResults,answer});
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',70,137]]);
+    assert.match(result.verificationWarnings[0].message,/Weapon Set 2/);
+    assert.match(prompt,/Weapon Set 2: Str 112 \/ Dex 165 \/ Int 70/);
+    assert.doesNotMatch(prompt,/DPS=123456/);
+  }
+});
+
+test('R7 parity 05 the real desktop saved-build adapter preserves Leg and Prospero’s Coin slots',async t=>{
+  const slots=['Leg 1','Leg 2',"Prospero’s Coin 1","Prospero's Coin 2"];
+  const names=['Stride','Pace','Fortune','Fate'];
+  const wear=prefix=>Object.fromEntries(slots.map((slot,i)=>[slot,{name:prefix+' '+names[i]}]));
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{
+    build:{parserVersion:1,equipped:wear('Old')},
+  })]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  assert.equal(saved.equipmentComplete,true);
+  assert.equal(saved.equipped["Prospero's Coin 1"].name,'Old Fortune');
+  const result=diffBuildsForCoach({equipped:wear('New')},saved,savedName);
+  assert.deepEqual(result.gear.changed.sort(),slots.map((slot,i)=>slot.replace(/’/g,"'")+': Old '+names[i]+' → New '+names[i]+' (equipped details changed)').sort());
+  assert.ok(!result.gear.unknown.length);
+});
+
+test('R7 parity 08 the next real Coach prompt gives fresh playstyle prose priority without local labels',async t=>{
+  const {operationFromHabitPatch}=require('../hub/coach-habit-command');
+  const {applyCoachHabitCorrection}=require('../hub/coach-memory');
+  const latest='I use Lightning Spear only for bosses.';
+  const olderA='I tend to keep my distance. '.repeat(10), olderB='I play very slowly on packs. '.repeat(10);
+  const memory=[olderA,olderB,latest].reduce((saved,rationale,i)=>applyCoachHabitCorrection(saved,
+    operationFromHabitPatch({playerNote:{entityKind:'playstyle',untagged:true,rationale}}),
+    {playerConfirmed:true,characterId:build.characterName,now:'2026-12-27T0'+(i+1)+':00:00Z'}),{characterName:build.characterName});
+  assert.equal(memory.habitNotes.length,3);
+  const hub=await makeHub(t);
+  await hub.ask({build,question:'How should I spend my next point?',characterMemory:memory});
+  const prompt=promptOf(hub.calls.at(-1));
+  assert.match(prompt,/PLAYER HABITS[^\n]*\n- I use Lightning Spear only for bosses\./);
+  assert.equal(prompt.split(latest).length-1,1);
+  assert.doesNotMatch(prompt,/#(?:[a-f0-9]{16})\b|hab_playstyle_/);
+});

@@ -630,7 +630,7 @@ function weaponNeededBySkill(text) {
 }
 
 function hasThirdWeaponSet(build) {
-  return build?.passiveNodes?.some((id) => String(id) === '50042');
+  return build?.weaponSetCount===3 || Array.isArray(build?.passiveNodes) && build.passiveNodes.some((id) => String(id) === '50042');
 }
 
 function availableGear(build) {
@@ -1617,7 +1617,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         displayLabel,
         slot: sa.slot || '',
         enabled: enabled && primaryActive.enabled !== false,
-        weaponSets: [1, 2, 3].filter((set) => sa[`set${set}`] !== 'false'),
+        weaponSets: (hasThirdWeaponSet({passiveNodes}) ? [1, 2, 3] : [1, 2]).filter((set) => sa[`set${set}`] !== 'false'),
         mainActiveSkill,
         isMetaGroup,
         triggeredSkills: triggeredNames,
@@ -1719,7 +1719,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const activeWeaponSet = [1, 2, 3].includes(savedWeaponSet) ? savedWeaponSet : legacySwap === 'true' ? 2 : 1;
   // PoB selects the active set even if both hands are empty, unless the
   // measured group explicitly excludes it. Shopping can infer a weapon separately.
-  const available = (set) => set !== 3 || passiveSet.has('50042'); // Manifold Master
+  const available = (set) => set !== 3 || hasThirdWeaponSet({passiveNodes});
   const allowedSets = (mainSkillGroup?.weaponSets || []).filter(available);
   const selected = available(activeWeaponSet) ? activeWeaponSet : 1;
   const measuredSet = allowedSets.includes(selected) ? selected : allowedSets[0] || selected;
@@ -1825,7 +1825,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
-    activeWeaponSet, measuredWeaponSet: measuredSet, bondedRunesChecked: true, bondedRunesActive: bonded, bondedRunesBySet,
+    activeWeaponSet, measuredWeaponSet: measuredSet, weaponSetCount: available(3) ? 3 : 2,
+    bondedRunesChecked: true, bondedRunesActive: bonded, bondedRunesBySet,
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
@@ -4369,9 +4370,33 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
       const type=normalizeQueryType(s?.queryType);
       if (s?.ok!==true || s.kind!=='query') return '';
       if (type==='stats') {
-        const values=[['str','Str'],['dex','Dex'],['int','Int']].flatMap(([key,label])=>
-          Number.isFinite(s.stats?.[key]) ? [label+' '+s.stats[key]] : []);
-        return values.length?'- PoB2 Full Stats Snapshot (measured): '+values.join(' / '):'';
+        const st=s.stats || {}, finiteRows=(fields,separator)=>fields.flatMap(([key,label])=>
+          Number.isFinite(st[key]) ? [label+separator+st[key]] : []);
+        const attrs=finiteRows([['str','Str'],['dex','Dex'],['int','Int']],' ').join(' / ');
+        const combat=finiteRows([
+          ['combinedDps',s.primaryMetricLabel==='Avg Hit'?'Average hit':'DPS'],['dps','DPS'],['totalDps','Total DPS'],
+          ['fullDps','Full DPS'],['totalDotDps','Damage over time'],['averageDamage','Average damage'],['averageHit','Average hit'],
+          ['totalEhp','EHP'],['ehp','EHP'],['life','Life'],['energyShield','ES'],['mana','Mana'],['spirit','Spirit'],
+          ['spiritUnreserved','Unreserved Spirit'],['ward','Ward'],['armour','Armour'],['evasion','Evasion'],
+          ['blockChance','Block chance'],['deflectChance','Deflection chance'],['deflectEffect','Deflection effect'],
+          ['critChance','Crit chance'],['critMulti','Crit multiplier'],['speed','Attacks or casts per second'],
+          ['accuracy','Accuracy'],['hitChance','Hit chance'],['moveSpeedPct','Movement speed %'],
+          ['fireRes','Fire resistance'],['coldRes','Cold resistance'],['lightningRes','Lightning resistance'],['chaosRes','Chaos resistance'],
+          ['fireResMax','Fire resistance cap'],['coldResMax','Cold resistance cap'],
+          ['lightningResMax','Lightning resistance cap'],['chaosResMax','Chaos resistance cap'],
+          ['physMaxHit','Physical max hit'],['fireMaxHit','Fire max hit'],['coldMaxHit','Cold max hit'],
+          ['lightningMaxHit','Lightning max hit'],['chaosMaxHit','Chaos max hit'],
+          ['manaCost','Mana cost'],['manaCostPerSec','Mana cost per second'],['manaRegen','Mana recovery'],
+          ['manaLeech','Mana leech'],['netManaRegen','Net mana regeneration'],['lifeRegen','Life regeneration'],
+          ['lifeLeech','Life leech'],['esRegen','ES regeneration'],['esLeech','ES leech'],['esRecharge','ES recharge'],
+          ['esRechargeDelay','ES recharge delay'],['wardRegen','Ward regeneration'],['armourToEle','Armour applies to elemental'],
+          ['evadeChance','Evade chance'],['projectileEvadeChance','Projectile evade chance'],
+          ['stunThreshold','Stun threshold'],['ailmentThreshold','Ailment threshold'],
+        ],'=');
+        if (st.chaosImmune===true || s.chaosImmune===true) combat.push('Immune to chaos damage');
+        if (st.chaosInoculation===true || s.chaosInoculation===true) combat.push('Chaos Inoculation active');
+        const set=[1,2,3].includes(s.measuredWeaponSet)?' — Weapon Set '+s.measuredWeaponSet:'';
+        return attrs || combat.length ? '- PoB2 Full Stats Snapshot (measured)'+set+': '+[attrs,combat.join(' / ')].filter(Boolean).join(' | '):'';
       }
       const gems=type==='gems' ? (Array.isArray(s.results)?s.results:[]).slice(0,15) :
         type==='skills' ? (Array.isArray(s.skills)?s.skills:[]).slice(0,24).flatMap(group=>

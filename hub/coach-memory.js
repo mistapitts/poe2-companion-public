@@ -455,7 +455,6 @@ function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   // The record of a goal change repeats the goals, which already stand in the first section.
   const active = newest(normalized.decisions.filter(decision => decision.status === 'active' && !(core.length && isGoalRecord(decision))));
   const retired = newest(normalized.decisions.filter(decision => decision.status === 'superseded'));
-  const habits = formatHabitBlock(normalized);
   const headers = [
     '[CORE CHARACTER GOALS & HARD CONSTRAINTS — MANDATORY]',
     '[ACTIVE BUILD DECISIONS — SUPERSEDED DECISIONS RETIRED]',
@@ -464,7 +463,7 @@ function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 6000;
   const fixed = headers.join('\n\n').length + READER_RULE.length + 5;
   if (limit < fixed) return (headers[2] + '\n' + READER_RULE).slice(0, limit);
-  const habitBlock = habits && formatHabitBlock(normalized, Math.max(0, limit - fixed - 300));
+  const habitBlock = formatHabitBlock(normalized, Math.max(0, limit - fixed - 300));
   const available = limit - fixed - (habitBlock ? habitBlock.length + 2 : 0);
   const retiredLabel = 'Recent retired decisions (do not restore): ';
   const retiredText = retired.length ? retiredLabel + retired.slice(0, 4).map(d => '[' + d.topic + '] ' + d.statement).join('; ') : '';
@@ -547,12 +546,19 @@ function formatHabitBlock(memory, limit=1200) {
   if (max<=heading.length) return '';
   const lines=[heading];
   let remaining=max-heading.length;
+  const seen=new Set();
   for (const row of rows) {
+    // Playstyle prose already names the habit. Its generated label exists for local edits,
+    // not for the model, and often repeats much of the note.
+    const label=row.entityKind==='playstyle'?'':row.entityName+': ';
+    const body=label+row.rationale;
+    if (seen.has(body)) continue;
+    seen.add(body);
     const tags=HABIT_TAGS.flatMap(kind=>(row.tags?.[kind] || []).slice(0,3));
-    const line='- '+row.entityName+': '+row.rationale+(tags.length?' (Related: '+tags.join(', ')+')':'');
+    const line='- '+body+(tags.length?' (Related: '+tags.join(', ')+')':'');
     const budget=Math.min(260,remaining-1);
-    // Keep whole labels so a truncated tail never becomes a misleading note.
-    if (budget<row.entityName.length+12) break;
+    // Prefer the full newest note over beginning a misleading, unusably short older one.
+    if (budget<Math.min(line.length,label.length+12)) break;
     const fitted=line.length<=budget ? line : line.slice(0,budget-1).replace(/[\ud800-\udbff]$/,'')+'…';
     lines.push(fitted);
     remaining-=fitted.length+1;

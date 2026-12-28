@@ -869,6 +869,12 @@ const WEB_CONVERSATIONAL_NO_RE = /(?:^|[.!?;]\s*)(?:please\s+)?(?:(?:absolutely|
 const WEB_TOPIC_RE = /\b(?:web|internet|online|search(?:ing)?|browsing|look\s+up|patch\s+notes)\b/i;
 const SHORT_WEB_NO_RE = /^\s*["'“”]*(?:(?:actually|well|please)\s*,?\s+)?(?:no|nope|nah|never|not\s+(?:now|today|this\s+time))(?=\s*[,.:;!?—–\-]|$)/i;
 const webUtterances = value=>value.match(/[^.!?;\r\n]+[.!?;]?/g) || [];
+// A terse reply takes its subject from the preceding lookup, rather than from its own wording.
+const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d)?\s+(?:(?:would|really|strongly|much)\s+)*(?:prefer|rather|wish|want)\b[^.!?;]{0,80}\b(?:not|never)\b(?:\s+to)?|(?:(?:you|we)\s+)?(?:do|did|will|should|would|could|can|must)\s+not(?:\s+(?:to|do\s+(?:it|that|so)))?|(?:absolutely|definitely|certainly)\s+not|skip\s+(?:it|that|this))\s*[.!?;]*\s*$/i;
+// A search left pending on a future approval is not permission now.
+const WEB_CONSENT_PENDING_RE = /\b(?:only\s+(?:if|when|after)|not\s+until|unless|wait\s+until|after)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b/i;
+const WEB_WAIT_RE = /\b(?:do\s+not|never)\s+(?:do\s+(?:it|that|so)|start|begin|go\s+ahead|use\s+it|run\s+it|look\s+it\s+up)(?:\s+(?:just\s+yet|yet|now|until\b[^.!?;]{0,80}))?\s*(?=[.!?;]|$)|\b(?:wait|hold\s+off|not\s+(?:just\s+)?yet)\s*(?:for\s+now)?\s*(?=[.!?;]|$)/i;
+const WEB_ACCEPTANCE_RE = /^\W*(?:yes|sure|okay|ok|please do|go ahead|why not)\s*[.!]*\s*$/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
   "wasn't":'was not',"weren't":'were not'});
@@ -890,14 +896,16 @@ const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:k
  */
 function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   if (typeof question==='string' && question.length>16000) return true; // A refusal may be in the tail.
-  const q=(typeof question==='string'?question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'"):'')
+  const raw=(typeof question==='string'?question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'"):'')
     .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|wasn't|weren't)\b/gi,
-      word=>WEB_NEGATIONS[word.toLowerCase()])
-    .replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ');
+      word=>WEB_NEGATIONS[word.toLowerCase()]);
+  // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
+  if (WEB_TOPIC_RE.test(raw) && (WEB_CONSENT_PENDING_RE.test(raw) || WEB_WAIT_RE.test(raw))) return true;
+  const q=raw.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ');
   const utterances=webUtterances(q);
   const refusedReply=WEB_CONVERSATIONAL_NO_RE.test(q) && WEB_TOPIC_RE.test(q) ||
-    utterances.some((part,i)=>i>0 && SHORT_WEB_NO_RE.test(part) && /\?\s*$/.test(utterances[i-1]) &&
-      WEB_TOPIC_RE.test(utterances[i-1]));
+    utterances.some((part,i)=>(SHORT_WEB_NO_RE.test(part) || WEB_ELLIPTIC_NO_RE.test(part)) &&
+      (i>0 && WEB_TOPIC_RE.test(utterances[i-1]) || WEB_ELLIPTIC_NO_RE.test(part) && WEB_TOPIC_RE.test(q)));
   return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
     SELF_SEARCH_RE.test(q) || SKIP_THIS_SEARCH_RE.test(q) || REFUSED_VERIFY_RE.test(q) ||
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
@@ -910,22 +918,24 @@ const LOOKUP_VERB = "\\b(?:search|browse|check|look(?:\\s+(?:it|this|that|them))
 const ASKS_FOR_WEB_RE = [
   new RegExp(LOOKUP_VERB + "[^.!?\\r\\n]{0,60}?\\b" + WEB_PLACE, 'i'),
   new RegExp(LOOKUP_VERB + "[^.!?\\r\\n]{0,60}\\b(?:patch (?:notes|news)|(?:latest|newest|current|new|recent) patch|official announcements?)\\b", 'i'),
-  /\bwhat(?:'s| is| was| has| have| did| does| do)?\b[^.!?\r\n]{0,40}\b(?:new|chang\w*|differ\w*|say)\b[^.!?\r\n]{0,30}\b(?:patch (?:notes|news)|(?:latest|newest) patch)\b/i,
-  /\bwhat(?:'s| is| was| has| have| did| does| do)?\b[^.!?\r\n]{0,30}\b(?:patch (?:notes|news)|(?:latest|newest) patch)\b[^.!?\r\n]{0,30}\b(?:new|chang\w*|say)\b/i,
   /\b(?:do|run|perform|make|start|use|try)\s+(?:a |an |the )?(?:quick )?(?:web|internet|online|google) (?:search|lookup)\b/i,
   /\buse\s+(?:the\s+(?:web|internet)|google|online\s+(?:sources?|guides?|info\w*|results?|data))\s+to\s+(?:check|look\s+up|search|find|verify|confirm|browse)\b/i,
-  /(?:^|[.!?,;]\s*|\b(?:please|you|and|to|just)\s+)google\s+(?:it|this|that|for|the|how|what|whether|if)\b/i,
+  /\bgoogle\s+(?:it|this|that|for|the|how|what|whether|if)\b/i,
 ];
 // "Check if I can use this build online" asks about playing, not for a search.
 const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?:ged|ging)?(?:\s+in)?|stay(?:ing)?|am|is|are|be|being|i'm|it's|they're)\b(?:(?!\b(?:search|look|check|verify|brows|googl|find)\w*\b)[^.!?,;\r\n]){0,40}?\bonline\b(?!\s+(?:sources?|search|guides?|info\w*|results?|data)\b)/gi;
 
 /** Attribute the lookup to the speaker or the Coach before interpreting it as permission. */
 function coachSearchDirection(question) {
-  const direction = {coach:false,player:false};
+  const direction = {coach:false,player:false,unacceptedOffer:false};
   if (typeof question!=='string' || question.length>16000) return direction;
   const q=question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'");
   const asked=q.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
-  for (const sentence of webUtterances(asked)) {
+  const utterances=webUtterances(asked);
+  // An imperative, a direct question to the Coach, or an explicit handoff can consent.
+  // A description, quotation, conditional, or first-person plan cannot.
+  const directive=/^\s*(?:(?:then|and|so|also|but|please|kindly|just|now|first|next|quickly|go ahead and|hey coach|coach)\b[\s,:-]*)*(?:(?:can|could|would|will|may)\s+you\s+(?:(?:please|quickly|also|just)\s+)*|you\s+(?:can|may|should)\s+(?:(?:please|quickly|also|just)\s+)*|(?:please\s+)?(?:make sure|be sure|feel free)\s+to\s+)?$/i;
+  for (const [i,sentence] of utterances.entries()) {
     const clause=sentence.trim().replace(EXPLICIT_HANDOFF,'').replace(UNCERTAIN_PREFACE,'');
     if (WEB_HISTORY_RE.test(clause) || SEARCH_META_RE.test(clause)) continue;
     for (const marker of ASKS_FOR_WEB_RE) {
@@ -934,8 +944,12 @@ function coachSearchDirection(question) {
       // Look at the subject of this lookup, not just the first word in the sentence.
       // A first-person modal, adverb, timestamp or aside does not change who is doing it.
       const subject=clause.slice(0,match.index);
-      if (FIRST_PERSON.test(subject) || /\b(?:if|whether|when|how|why|that)\s+(?:i|we)\b/i.test(match[0])) direction.player=true;
-      else if (marker.test(clause.replace(PAST_COACH_WEB_RE,' '))) direction.coach=true;
+      if (FIRST_PERSON.test(subject) || /\b(?:if|whether|when|how|why|that|before|after|until|once|while)\s+(?:i|we)\b/i.test(match[0])) direction.player=true;
+      else if (directive.test(subject) && marker.test(clause.replace(PAST_COACH_WEB_RE,' '))) {
+        const offered=/\?\s*$/.test(clause) && !/\byou\b/i.test(subject);
+        if (offered && !WEB_ACCEPTANCE_RE.test(utterances[i+1] || '')) direction.unacceptedOffer=true;
+        else direction.coach=true;
+      }
     }
   }
   return direction;
@@ -947,8 +961,8 @@ function requestsCoachWebSearch(question) {
 
 function coachWebConsent(question,requested) {
   if (typeof question!=='string' || refusesCoachWebSearch(question,{webOnly:true})) return false;
-  const {coach,player}=coachSearchDirection(question);
-  return (coach && !refusesCoachWebSearch(question)) || (requested===true && (!player || coach));
+  const {coach,player,unacceptedOffer}=coachSearchDirection(question);
+  return (coach && !refusesCoachWebSearch(question)) || (requested===true && !player && !unacceptedOffer);
 }
 
 async function runPublicModelCouncil({

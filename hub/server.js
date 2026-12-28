@@ -3536,6 +3536,14 @@ function createLocalHubServer({
         if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(netMana)) result.netManaRegen=netMana;
         return result;
       };
+      const snapshotSet=value=>{
+        const tags=[value?.weaponSet,value?.stats?.weaponSet,value?.stats?.stats?.weaponSet].filter(set=>set!==undefined);
+        return tags.every(set=>set===tags[0]) ? tags[0] : null;
+      };
+      const beforeSet=snapshotSet(row.before), afterSet=snapshotSet(row.after);
+      if ((beforeSet!==undefined || afterSet!==undefined) && (![1,2,3].includes(beforeSet) || beforeSet!==afterSet) ||
+          row.measuredWeaponSet!==undefined && row.measuredWeaponSet!==beforeSet ||
+          request.weaponSet!==undefined && beforeSet!==request.weaponSet) return [];
       const anointments={before:names(row.anointments.before),after:names(row.anointments.after)};
       const skills={before:readSkills(row.skills.before),after:readSkills(row.skills.after)};
       if (!anointments.before || !anointments.after || !skills.before || !skills.after) return [];
@@ -3565,11 +3573,11 @@ function createLocalHubServer({
       });
       const flaggedLoss = key=>Array.isArray(row[key]) && row[key].slice(0,24).some(value=>typeof value==='string' && value.trim());
       return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
-        changes,anointments,skills,before:readStats(row.before,row.manaSustainDelta?.netBefore),
-         after:readStats(row.after,row.manaSustainDelta?.netAfter),
+        changes,anointments,skills,
+        before:{...readStats(row.before,row.manaSustainDelta?.netBefore),...(beforeSet===undefined?{}:{weaponSet:beforeSet})},
+        after:{...readStats(row.after,row.manaSustainDelta?.netAfter),...(afterSet===undefined?{}:{weaponSet:afterSet})},
         source:'pob2',measurementType:row.measurementType,
-        ...([1,2,3].includes(row.before.weaponSet) && row.before.weaponSet===row.after.weaponSet ?
-          {measuredWeaponSet:row.before.weaponSet}:{}),
+        ...(beforeSet!==undefined ? {measuredWeaponSet:beforeSet} : {}),
         ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
         ...(Object.keys(delta).length ? {spiritDelta:delta} : {}),
         ...(warningRows.length ? {warnings:warningRows} : {}),
@@ -3581,11 +3589,12 @@ function createLocalHubServer({
   // A set-scoped stats receipt is shown only after matching its issued request below.
   function arrayCoachSimRows(results) {
     return (Array.isArray(results)?results:[]).filter(row=>!(row?.kind==='query' &&
-      normalizeQueryType(row.queryType)==='stats' && (row.measuredWeaponSet!==undefined || row.weaponSetApplied!==undefined)));
+      normalizeQueryType(row.queryType)==='stats' &&
+      (row.measuredWeaponSet!==undefined || row.weaponSetApplied!==undefined || row.fallback===true || row.measured===false)));
   }
 
   /** The gem, skill and stats lookups the Hub asked for in this turn: what the verifier may count as measured. */
-  function verifiedCoachGemLookups(results, requests, skipped, build) {
+  function verifiedCoachGemLookups(results, requests, skipped, build, effectiveSet = coachActiveWeaponSet(build)) {
     const used=executedCoachRows(results,requests,skipped,build);
     if (!used.length) return [];
     return requests.flatMap((request,index)=>{
@@ -3598,13 +3607,17 @@ function createLocalHubServer({
       if (type==='stats') {
         const requested=request.weaponSet;
         const reported=row.measuredWeaponSet;
-        const current=coachActiveWeaponSet(build);
-        if (row.weaponSetApplied===false || reported!==undefined && row.stats?.weaponSet!==undefined && row.stats.weaponSet!==reported ||
+        if (row.fallback===true || row.measured===false || row.weaponSetApplied===false ||
+            reported!==undefined && (![1,2,3].includes(reported) || row.stats?.weaponSet!==undefined && row.stats.weaponSet!==reported) ||
             requested!==undefined && (![1,2,3].includes(requested) || row.weaponSetApplied!==true || reported!==requested || !row.characterName) ||
-            requested===undefined && reported!==undefined && reported!==current) return [];
+            requested===undefined && reported!==undefined && reported!==effectiveSet &&
+              !(row.characterName && row.stats?.weaponSet===reported)) return [];
         const measured=Object.entries(row.stats && typeof row.stats==='object' && !Array.isArray(row.stats) ? row.stats : {})
           .filter(([,value])=>typeof value==='number' && Number.isFinite(value)).slice(0,200);
         return measured.length ? [{tool:'get_character_stats',ok:true,data:{characterName:build.characterName,stats:Object.fromEntries(measured),
+          ...(row.stats.primaryMetricLabel==='Avg Hit'?{primaryMetricLabel:'Avg Hit'}:{}),
+          ...(row.stats.chaosImmune===true?{chaosImmune:true}:{}),
+          ...(row.stats.chaosInoculation===true?{chaosInoculation:true}:{}),
           ...([1,2,3].includes(reported)?{measuredWeaponSet:reported,weaponSetMatched:true,
             ...([2,3].includes(row.weaponSetCount) && row.weaponSetCount>=reported ? {weaponSetCount:row.weaponSetCount} : {})}:{})}}] : [];
       }
@@ -3935,13 +3948,10 @@ function createLocalHubServer({
       const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,verifiedSkips,simulationResults,
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
-      const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build);
+      const gemLookups=verifiedCoachGemLookups(simulationResults,verifiedRequests,verifiedSkips,build,activeCoachSet);
       const wholePlanProofs=verifiedCoachWholePlanProofs(simulationResults,verifiedRequests,verifiedSkips,build);
-      const setMeasurements=gemLookups.filter(row=>row.tool==='get_character_stats' && row.data.weaponSetMatched)
-        .map(({data})=>'Weapon Set '+data.measuredWeaponSet+': '+[['str','Str'],['dex','Dex'],['int','Int']]
-          .filter(([key])=>Number.isFinite(data.stats[key])).map(([key,label])=>label+' '+data.stats[key]).join(' / '))
-        .filter(line=>!line.endsWith(': ')).join('\n');
-      const verifiedGemText = formatSimulationResultsForCoach(gemLookups.filter(row=>!row.data.weaponSetMatched || row.data.measuredWeaponSet===activeCoachSet).map(row=>({
+      // Keep the entire matched combat snapshot, but leave each set labelled so the model does not apply it to another set.
+      const verifiedGemText = formatSimulationResultsForCoach(gemLookups.map(row=>({
         kind:'query',ok:true,queryType:row.data.queryType || 'stats',...row.data,
       })),{requirementsOnly:true});
       const boundLabText = [['str','Str'],['dex','Dex'],['int','Int']]
@@ -3949,8 +3959,7 @@ function createLocalHubServer({
         .map(([key,label])=>label+' '+labAttributes[key]).join(', ');
       const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,
         boundLabText && '[PoB2 Lab baseline for this turn — use the latest matched stats below if available]\n'+boundLabText,
-        verifiedGemText && '[Latest matched local checks — prefer these attributes and requirements over the older import]\n'+verifiedGemText,
-        setMeasurements && '[Matched weapon-set attributes — do not use one set to verify another]\n'+setMeasurements,
+        verifiedGemText && '[Latest matched local checks — prefer these measurements and requirements over the older import; each weapon set is separate]\n'+verifiedGemText,
         selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
         ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
