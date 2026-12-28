@@ -151,6 +151,16 @@ test('saved Sol Max migrates on read and is written canonically on save, without
   assert.equal(disk.aiFeatureOverrides.askAi.effort,'xhigh');
   assert.equal(disk.aiFeatureOverrides.goalTriage.effort,'xhigh');
   assert.equal(disk.aiFeatureOverrides.buildCoach.effort,'max');
+
+  // Switching to OpenAI Sol must never overwrite an explicitly saved Claude override's Max effort
+  const claudeFile = path.join(fs.mkdtempSync(path.join(root, 'sol-claude-preserve-')), 'settings.json');
+  saveConfig({
+    aiProvider:'anthropic', modelChoicesSaved:true, aiModels:{ anthropic:'claude-sonnet-4-6' }, aiDefaultEffort:'high',
+    aiFeatureOverrides:{ askAi:{ provider:'anthropic', model:'claude-sonnet-4-6', effort:'max' } },
+  }, claudeFile);
+  saveConfig({ aiProvider:'openai', aiModels:{ openai:'gpt-6.2-sol' } }, claudeFile);
+  const backToClaude = saveConfig({ aiProvider:'anthropic', aiModels:{ anthropic:'claude-sonnet-4-6' } }, claudeFile);
+  assert.equal(backToClaude.aiFeatureOverrides.askAi.effort, 'max');
 });
 
 test('Public Settings wraps the three hotkey controls in the narrow column', () => {

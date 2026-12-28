@@ -5088,6 +5088,9 @@ function updateAgentTypeTip() {
 function fillAiSetup({ reloadModels = true } = {}) {
   const s = state.hubSettings;
   if (!s) return;
+  for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
+    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
+  }
   syncAiModePanels(s.aiMode || 'agent-inbox');
   $('ai-check-kb-first').checked = s.checkLocalKbFirst !== false;
 
@@ -5626,9 +5629,6 @@ async function saveAiSettings() {
       if (slot.provider === 'ollama' && before?.provider === 'ollama' && after
           && ollamaModelKey(slot.model) === ollamaModelKey(before.model)) slot.model = after.model;
     }
-  }
-  for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
-    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
   }
   fillAiSetup({ reloadModels: false });
   const { aiProvider = '', aiModel = '' } = state.hubSettings || {};
@@ -8334,10 +8334,7 @@ async function init() {
     try {
       // Whenever it is asked for the settings, the hub tries a folder again that it could not use.
       await refreshHubSettings();
-      for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
-    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
-  }
-  fillAiSetup({ reloadModels: false });
+      fillAiSetup({ reloadModels: false });
       const isSingle = $('agent-single-inbox-chk').checked;
       const endSentEdits = noteSentEdits('ai-agent-panel');
       const res = await saveHubSettings({
@@ -8350,10 +8347,7 @@ async function init() {
       }, '/api/agent/config');
       state.agentInstructions = res.instructions;
       endSentEdits();
-      for (const el of [$('ai-default-effort'), ...AI_FEATURES.map((fk) => $(`ai-ov-${fk}-effort`))]) {
-    if (el?.dataset?.solClampedFromMax) delete el.dataset.solClampedFromMax;
-  }
-  fillAiSetup({ reloadModels: false });
+      fillAiSetup({ reloadModels: false });
       $('agent-status-line').textContent = isSingle
         ? `✓ Saved! Watching ${res.instructions.answersDir}`
         : '✓ Saved! Watching default + per-feature Agent Inbox folders.';

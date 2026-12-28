@@ -148,9 +148,11 @@ function migratePublicSolEfforts(cfg) {
   for (const [key, value] of Object.entries(aiFeatureOverrides)) {
     if (!value || typeof value !== 'object') continue;
     const rawOverrideModel = String(value.model || '').trim();
-    const explicitProviderBound = Boolean(value.provider && value.provider === provider && value.inferredProvider !== true);
     const overrideProviderMatches = !value.provider || value.provider === provider;
-    const effectiveModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider, { explicitProviderBound })
+    // Never mutate an override explicitly saved for another provider (e.g. Claude Max when switching to OpenAI Sol).
+    if (!overrideProviderMatches) continue;
+    const explicitProviderBound = Boolean(value.provider && value.provider === provider && value.inferredProvider !== true);
+    const effectiveModel = rawOverrideModel && isModelCompatibleWithProvider(rawOverrideModel, provider, { explicitProviderBound })
       ? rawOverrideModel
       : model;
     const effort = normalizePublicModelEffort(effectiveModel, value.effort);

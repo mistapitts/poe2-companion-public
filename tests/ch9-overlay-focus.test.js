@@ -976,4 +976,28 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   await deskPanel.box.lowerOverlayForOtherApp(deskPanel.box.mainWindow);
   assert.equal(deskPanel.box.overlayInputYielded, false, 'panel over desktop shell must remain clickable');
   assert.ok(!deskPanel.calls.includes('click-through'));
+
+  // 32. Screen Snipping -> Program Manager -> PoE 2 keeps externalAppBackgrounded=true so panel NEVER auto-closes
+  const snipDesk = openPanel({
+    focused: false,
+    externalSnipActive: true,
+    externalAppBackgrounded: true,
+    overlayInputYielded: true,
+    functions: ['showOverlayWhereItBelongs'],
+  });
+  snipDesk.box.showOverlayWhereItBelongs('Program Manager', {}, { inPoe2: false, inOverlay: false, inTradeWin: false, snipperActive: false, otherAppForeground: false });
+  assert.equal(snipDesk.box.externalSnipActive, false);
+  assert.equal(snipDesk.box.overlayInputYielded, false, 'panel remains clickable over Program Manager');
+  assert.equal(snipDesk.box.externalAppBackgrounded, true, 'transient desktop after snip must keep externalAppBackgrounded=true so returning to PoE 2 never auto-closes');
+
+  // 33. Elevated-game backdrop rejects unverified 'game' + runs-as-admin (null identity) when expectedElevPid > 0
+  const elevAmbiguous = mockBackdrop({ under: 'elevated', identities: [null], front: 'game' });
+  elevAmbiguous.sandbox.foregroundTransitionGen = 0;
+  elevAmbiguous.sandbox.isPoe2GameTitle = (t) => /^path of exile 2$/i.test(String(t || '').trim());
+  elevAmbiguous.sandbox.winInput._lastPointPoe2Hwnd = 100;
+  elevAmbiguous.sandbox.winInput._lastPointPoe2Pid = 200;
+  elevAmbiguous.sandbox.winInput.getActiveWindowTitle = async () => 'Path of Exile 2';
+  elevAmbiguous.sandbox.winInput.getForegroundOwner = async () => 'game';
+  assert.equal((await elevAmbiguous.run()).ok, false);
+  assert.equal(elevAmbiguous.sandbox.modalOrEditInteractive, true, 'elevated backdrop must reject ambiguous game+null identity when a different elevated client may be active');
 });

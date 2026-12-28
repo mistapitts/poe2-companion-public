@@ -1073,7 +1073,10 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         (typeof foregroundTransitionGen !== 'number' || foregroundTransitionGen === startFgGen) &&
         !(typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen);
       const wrongPoe2Client = (expectedElevHwnd > 0 && Boolean(liveGameId) && Number(String(liveGameId).split(':')[0]) !== expectedElevHwnd) ||
-        (expectedElevPid > 0 && /^\d+$/.test(ownerRecheck) && ownerRecheck !== String(process.pid) && Number(ownerRecheck) !== expectedElevPid);
+        (expectedElevPid > 0 && ownerRecheck !== String(process.pid) && (
+          (/^\d+$/.test(ownerRecheck) && Number(ownerRecheck) !== expectedElevPid) ||
+          (ownerRecheck === 'game' && !liveGameId)
+        ));
       const liveIsPoe2 = !fgChangedDuringCheck && !wrongPoe2Client && ownerRecheck === liveOwner &&
         typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(liveTitle);
       const liveIsOwn = ownerRecheck === String(process.pid);
@@ -2156,7 +2159,7 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin, 
   if (modalOrEditInteractive && externalSnipActive) {
     externalSnipActive = false;
     if (!inPoe2 && (inOverlay || !otherAppForeground)) {
-      externalAppBackgrounded = false;
+      if (inOverlay) externalAppBackgrounded = false;
       overlayInputYielded = false;
       overlayLowered = false;
       mainWindow.setAlwaysOnTop(true, 'screen-saver');

@@ -947,7 +947,7 @@ namespace Poe2WinHelper
                 Native.GetWindowThreadProcessId(Native.GetShellWindow(), out shellPid);
                 if (shellPid == pid) return "shell";
             }
-            if (GetVerifiedPoe2ForegroundWindow() == hwnd || IsVerifiedPoe2Window(hwnd)) return "game";
+            if (GetVerifiedPoe2ForegroundWindow() == hwnd || (!IsOutOfReach((int)pid) && IsVerifiedPoe2Window(hwnd))) return "game";
             return pid.ToString();
         }
 
