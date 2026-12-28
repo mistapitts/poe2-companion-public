@@ -1035,25 +1035,31 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         keepModalForOtherApp(true);
         return { ok: false };
       }
-      const liveTitle = typeof winInput?.getActiveWindowTitle === 'function'
-        ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
-        : title;
+      const fgBeforeCheck = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
       const liveOwner = typeof winInput?.getForegroundOwner === 'function'
         ? String(await winInput.getForegroundOwner().catch(() => '') || '').trim()
         : '';
+      const liveTitle = typeof winInput?.getActiveWindowTitle === 'function'
+        ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
+        : title;
+      const ownerRecheck = typeof winInput?.getForegroundOwner === 'function'
+        ? String(await winInput.getForegroundOwner().catch(() => '') || '').trim()
+        : liveOwner;
       if (!currentSession()) return { ok: false };
+      const fgChangedDuringCheck = typeof foregroundTransitionGen === 'number' && foregroundTransitionGen !== fgBeforeCheck;
       const stillOwnClick = win.isFocused() && overlayBlurGen === startBlur &&
         (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus) &&
         (typeof foregroundTransitionGen !== 'number' || foregroundTransitionGen === startFgGen) &&
         !(typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen);
-      const liveIsPoe2 = typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(liveTitle);
-      const liveIsOwn = liveOwner === String(process.pid);
+      const liveIsPoe2 = !fgChangedDuringCheck && ownerRecheck === liveOwner &&
+        typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(liveTitle);
+      const liveIsOwn = ownerRecheck === String(process.pid);
       const liveOtherApp = !liveIsPoe2 && (
-        Boolean(liveOwner && liveOwner !== 'game' && liveOwner !== 'shell' && !liveIsOwn) ||
-        (!liveOwner && Boolean(liveTitle) && !isTransientWindowsShellTitle(liveTitle))
+        Boolean(ownerRecheck && ownerRecheck !== 'game' && ownerRecheck !== 'shell' && !liveIsOwn) ||
+        (!ownerRecheck && Boolean(liveTitle) && !isTransientWindowsShellTitle(liveTitle))
       );
-      if (liveOtherApp || (!stillOwnClick && !liveIsPoe2)) {
-        if (!win.isFocused() || liveOtherApp) await stepBack();
+      if (fgChangedDuringCheck || liveOtherApp || (!stillOwnClick && !liveIsPoe2)) {
+        if (!win.isFocused() || liveOtherApp || fgChangedDuringCheck) await stepBack();
         return { ok: false };
       }
       // Non-elevated helper cannot SetForegroundWindow on an elevated game, so close cleanly like Esc/X.
@@ -1080,10 +1086,10 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         const waitStartFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
+        const frontAfterWait = !otherAppInFront ? await winInput.getForegroundOwner() : '';
         const fgChangedDuringWait = typeof foregroundTransitionGen === 'number' && foregroundTransitionGen !== waitStartFgGen;
         const extAppSeen = typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
-        const shellInFront = !otherAppInFront && !fgChangedDuringWait && !extAppSeen &&
-          await winInput.getForegroundOwner() === 'shell';
+        const shellInFront = !otherAppInFront && !fgChangedDuringWait && !extAppSeen && frontAfterWait === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
         inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
       }

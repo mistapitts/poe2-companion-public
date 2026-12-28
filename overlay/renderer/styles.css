@@ -3566,5 +3566,5 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
 @media (max-width:850px) { #tab-settings .settings-scope-grid { grid-template-columns:minmax(0,1fr); } }
 
 #tab-settings .settings-ask-hotkeys { flex-wrap: wrap; }
-#tab-settings .settings-ask-hotkey { min-width: min(100%, 8rem); }
+#tab-settings .settings-ask-hotkey { min-width: min(100%, 11.5rem); }
 #tab-settings .settings-ask-hotkey select { width: 100%; min-width: 0; }

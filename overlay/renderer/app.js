@@ -4630,8 +4630,10 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
 
     // An unanswered question goes back into the composer, or stays readable in the chat when the next one is
     // already being written there.
-    const reportUnanswered = (title, message) => {
-      const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
+    const reportUnanswered = (title, message, { wasNearBottom: callerWasNearBottom } = {}) => {
+      const wasNearBottom = typeof callerWasNearBottom === 'boolean'
+        ? callerWasNearBottom
+        : (window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true);
       thinkingEl?.remove();
       if (!taken || giveBackAskComposer(taken)) {
         removeAskChatMessageByOptimisticId(optimisticAskId, { wasNearBottom });
@@ -4671,7 +4673,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         const coachWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
         thinkingEl?.remove();
         if (res && res.ok === false) {
-          reportUnanswered(res.stale ? 'Build Coach Answer Not Used' : 'Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.');
+          reportUnanswered(res.stale ? 'Build Coach Answer Not Used' : 'Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.', { wasNearBottom: coachWasNearBottom });
           return;
         }
         const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
@@ -4745,7 +4747,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
       thinkingEl?.remove();
 
       if (res.needsSetup) {
-        reportUnanswered('AI Not Set Up Yet', 'No API key is saved yet, so your question was not sent. Add one in AI Setup.');
+        reportUnanswered('AI Not Set Up Yet', 'No API key is saved yet, so your question was not sent. Add one in AI Setup.', { wasNearBottom: askWasNearBottom });
         switchTab('aiSetup');
         return;
       }

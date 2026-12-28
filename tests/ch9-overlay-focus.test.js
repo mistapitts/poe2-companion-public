@@ -867,4 +867,31 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
     assert.equal((await elevExt.run()).ok, false);
     assert.equal(elevExt.sandbox.modalOrEditInteractive, true, `must not close over ${liveTitle || 'untitled app'}`);
   }
+
+  // 24. Intervening foreground transition DURING the second FOREGROUND_OWNER lookup still aborts second FOCUS_POE
+  const fgDuringOwner = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
+  fgDuringOwner.sandbox.foregroundTransitionGen = 10;
+  let ownerCalls = 0;
+  fgDuringOwner.sandbox.winInput.getForegroundOwner = async () => {
+    ownerCalls += 1;
+    if (ownerCalls === 2) fgDuringOwner.sandbox.foregroundTransitionGen += 2; // Chrome -> Program Manager during lookup
+    return 'shell';
+  };
+  assert.equal((await fgDuringOwner.run()).ok, true);
+  assert.deepEqual(fgDuringOwner.focusRequests, [handoff], 'foreground transition during second FOREGROUND_OWNER lookup must block second FOCUS_POE');
+
+  // 25. Elevated-game backdrop where Chrome PID 8888 takes foreground between title and owner recheck stays open
+  const elevSwitchOwner = mockBackdrop({ under: 'elevated', front: '8888' });
+  elevSwitchOwner.sandbox.foregroundTransitionGen = 3;
+  elevSwitchOwner.sandbox.isPoe2GameTitle = (t) => /^path of exile 2$/i.test(String(t || '').trim());
+  let elevOwnerCalls = 0;
+  elevSwitchOwner.sandbox.winInput.getActiveWindowTitle = async () => 'Path of Exile 2';
+  elevSwitchOwner.sandbox.winInput.getForegroundOwner = async () => {
+    elevOwnerCalls += 1;
+    if (elevOwnerCalls === 1) return '7777';
+    elevSwitchOwner.sandbox.foregroundTransitionGen += 1;
+    return '8888';
+  };
+  assert.equal((await elevSwitchOwner.run()).ok, false);
+  assert.equal(elevSwitchOwner.sandbox.modalOrEditInteractive, true, 'owner mismatch / foreground transition must override earlier game title');
 });
