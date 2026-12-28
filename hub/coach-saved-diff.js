@@ -1,5 +1,5 @@
 'use strict';
-const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet } = require('./pob-parser');
+const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
 const { coachItemModLines } = require('./coach-action-verifier');
 
 // Read-only projections. A current question may identify a saved label but
@@ -256,7 +256,11 @@ function skillShape(build, normalizeLegacySets) {
   const reported=quote(build?.mainSkillName ?? section?.mainSkillName,100);
   const name=reported && !/^unknown skill$/i.test(reported)?reported:
     nameOf(selected?.activeSkill)||quote(selected?.displayLabel||selected?.label,100);
-  return {rows,complete,main:(name||index!==null)?{name,index}:null};
+  const activeIndex=selected?.mainActiveSkill ?? build?.mainActiveSkill ?? section?.mainActiveSkill;
+  const subIndex=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
+  const subName=quote(selected?.mainActiveSkillName || build?.mainActiveSkillName ||
+    section?.mainActiveSkillName || savedMainActiveSkillName(selected,subIndex),100);
+  return {rows,complete,main:(name||index!==null)?{name,index,subName,subIndex}:null};
 }
 
 function diffSkills(active,saved,normalizeLegacySets) {
@@ -265,8 +269,14 @@ function diffSkills(active,saved,normalizeLegacySets) {
   if (a.main && b.main) {
     const knownNames=a.main.name && b.main.name;
     const knownIndices=a.main.index!==null && b.main.index!==null;
-    if (knownNames && norm(a.main.name)!==norm(b.main.name)) {
+    const sameGroup=knownIndices && a.main.index===b.main.index;
+    const distinctSubNames=a.main.subName && b.main.subName && norm(a.main.subName)!==norm(b.main.subName);
+    if (sameGroup && distinctSubNames) out.mainSkillChange=b.main.subName+' → '+a.main.subName;
+    else if (knownNames && norm(a.main.name)!==norm(b.main.name)) {
       out.mainSkillChange=b.main.name+' → '+a.main.name;
+    } else if (sameGroup && !a.main.subName && !b.main.subName && a.main.subIndex!==null &&
+        b.main.subIndex!==null && a.main.subIndex!==b.main.subIndex) {
+      out.mainSkillChange='selection '+b.main.subIndex+' → '+a.main.subIndex+' within the same socket group (skill names not reported)';
     } else if (knownIndices && a.main.index!==b.main.index) {
       out.mainSkillChange=(b.main.name?b.main.name+' ':'')+'(group '+b.main.index+') → '+
         (a.main.name?a.main.name+' ':'')+'(group '+a.main.index+')';

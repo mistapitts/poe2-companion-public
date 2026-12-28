@@ -1491,6 +1491,17 @@ function inferFlaskType(item) {
   return labels.some(label=>/\bflask\b/i.test(label)) ? 'utility' : '';
 }
 
+// A socket-group choice is an index among enabled active skills, not all
+// sockets. Support gems never take a slot in this ordering. Use saved name
+// metadata when available, and leave choices without a reported name unknown.
+function savedMainActiveSkillName(group, index=group?.mainActiveSkill) {
+  if (!Number.isSafeInteger(index) || index<1 || index>100) return '';
+  const list=Array.isArray(group?.gems)?group.gems:[];
+  const active=list.filter(gem=>gem && gem.isSupport===false && gem.enabled!==false);
+  const selected=active[index-1] ?? (index===1 && !active.length && group?.activeSkill?.enabled!==false ? group?.activeSkill : null);
+  return typeof selected?.name==='string' ? selected.name.trim().slice(0,100) : '';
+}
+
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   const root = readPob2BuildRoot(xmlText);
   if (!root) return null;
@@ -1579,7 +1590,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     if (sa.removed === 'true') continue;
     groupIdx += 1;
     const enabled = sa.enabled !== 'false';
-    const mainActiveSkill = Math.max(1, Number(sa.mainActiveSkill || 1));
+    const activeIndex=Number(sa.mainActiveSkill || 1);
+    const mainActiveSkill=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
     const gems = [];
     for (const { attrs: ga } of xmlChildren(skillNode, 'Gem')) {
       // What an item grants without a gem (Thorns, explosions) has an empty name; PoB2 shows the label of the group.
@@ -1619,6 +1631,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         enabled: enabled && primaryActive.enabled !== false,
         weaponSets: (hasThirdWeaponSet({passiveNodes}) ? [1, 2, 3] : [1, 2]).filter((set) => sa[`set${set}`] !== 'false'),
         mainActiveSkill,
+        mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive},mainActiveSkill),
         isMetaGroup,
         triggeredSkills: triggeredNames,
         activeSkill: primaryActive,
@@ -1825,6 +1838,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
+    mainActiveSkill:mainSkillGroup?.mainActiveSkill ?? null,
+    mainActiveSkillName:mainSkillGroup?.mainActiveSkillName || '',
     activeWeaponSet, measuredWeaponSet: measuredSet, weaponSetCount: available(3) ? 3 : 2,
     bondedRunesChecked: true, bondedRunesActive: bonded, bondedRunesBySet,
     treeVersion,
@@ -4544,7 +4559,7 @@ module.exports = {
   REMOVED_EA_BUFF_NOTE,
   looksLikePobCode,
   resolvePobInputToXml,
-  parsePobXml,
+  parsePobXml, savedMainActiveSkillName,
   extractPobConfigResistancePenalty,
   extractPobQuestRewards,
   detectEquippedWeaponProfile,

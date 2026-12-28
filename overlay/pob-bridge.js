@@ -12,6 +12,7 @@ const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const {
   POB_PARSER_VERSION, looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild,
   hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
+  savedMainActiveSkillName,
 } = require('../hub/pob-parser');
 const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
@@ -322,7 +323,10 @@ function projectCoachSavedSnapshot(saved,label) {
       skillsComplete=false;
       return [];
     }
+    const selectedIndex=Number.isSafeInteger(group.mainActiveSkill)?coachNumber(group.mainActiveSkill,1,100):undefined;
+    const selectedName=coachLine(group.mainActiveSkillName || savedMainActiveSkillName(group,selectedIndex),100);
     return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
+       ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
       ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).filter(value=>[1,2,3].includes(value))}:{}),
       supports:supportRows,otherActiveGems:otherRows,gems:gemRows }];
@@ -365,8 +369,13 @@ function projectCoachSavedSnapshot(saved,label) {
   const weaponSetCount=ids.has('50042') || saved.weaponSetCount===3 ? 3 : saved.weaponSetCount===2 ? 2 : null;
   const mainSocketGroup=Number.isSafeInteger(saved.mainSocketGroup)?coachNumber(saved.mainSocketGroup,1,100):undefined;
   const mainSkillName=coachLine(saved.mainSkillName,100);
+  const selected=mainSocketGroup===undefined?null:skills.find(row=>row.socketGroupIndex===mainSocketGroup);
+  const rawChoice=selected?.mainActiveSkill ?? saved.mainActiveSkill;
+  const mainActiveSkill=Number.isSafeInteger(rawChoice)?coachNumber(rawChoice,1,100):undefined;
+  const mainActiveSkillName=coachLine(selected?.mainActiveSkillName || saved.mainActiveSkillName,100);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     ...(mainSocketGroup===undefined?{}:{mainSocketGroup}),...(mainSkillName?{mainSkillName}:{}),
+    ...(mainActiveSkill===undefined?{}:{mainActiveSkill}),...(mainActiveSkillName?{mainActiveSkillName}:{}),
     ...(weaponSetCount===null?{}:{weaponSetCount}),
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated,

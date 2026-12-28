@@ -885,7 +885,8 @@ const INDIRECT_WEB_RE = /\b(?:tell\s+me|let\s+me\s+know|advise\s+me|explain)\b[^
 // Decide permission on the whole turn before parsing any affirmative lookup.
 // Asking whether the feature exists does not exercise it.
 const WEB_DEFERRED_PERMISSION=/\b(?:before|after|until|unless|once|if|when)\s+(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:say|tell|ask|confirm|approve|agree|authorize|permit|allow|(?:want|need)\s+you\s+to|give\s+(?:(?:you|the\s+coach)\b|(?:my|our|the)\s+(?:consent|approval|permission|go[\s-]*ahead|green\s+light))|let\s+you\s+know)\b/i;
-const WEB_RETRACTION=/\bon\s+(?:a\s+)?second\s+thought\b|(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|actually|then)\s+)(?:please\s+)?(?:do\s+not|hold\s+on|wait|never\s*mind|forget\s+(?:it|that))\s*(?=$|[.!?;,:]|\r?\n)/i;
+const WEB_RETRACTION=/\bon\s+(?:a\s+)?second\s+thought\b|(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|actually|then)\s+)(?:(?:please|actually|just|sorry)\s*[:,]?\s+)*(?:(?:(?:(?:i|we)(?:'ve)?\s+(?:(?:have|just)\s+)*)?chang(?:e|ed|ing)\s+(?:my|our)\s+mind|disregard(?:\s+(?:it|that|this|the\s+(?:lookup|search|request)|what\s+i\s+(?:said|asked)))?|kidding)\b|(?:do\s+not|hold\s+on|wait|never\s*mind|forget\s+(?:it|that))\s*(?=$|[.!?;,:]|\r?\n))/i;
+const CHECK_ABOUT_ONLINE=/^\s*(?:please\s+)?check\s+(?:if|whether|how|why|when|what|where)\b[^.!?;]{0,100}\b(?:web|internet|online)\b/i;
 const POLITE_WEB_SUBJECT=/\b(?:can|could|would|will|may)\s+you\b/i;
 const WEB_REQUEST_QUALIFIER=/\b(?:without|consent|permission|approval|authorization|by\s+default|automatically|enabl(?:e|ing)\s+(?:it|search|web\s+search)|(?:if|when|unless|until|before|after)\s+(?:i|we)|or\s+(?:do|would|should|must)\s+(?:i|we))\b/i;
 // A polite capability question is not a lookup request. Look for a real object
@@ -940,12 +941,15 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
 
-// Where "online" ends a request to look something up ("check this online for me"), and not "an online build" or "online friends".
+// Where "online" ends a lookup, not "an online build" or "online friends".
 const LOOKUP_END = "(?=\\s*(?:$|[.,!?;:)\"']|\\b(?:for|to|about|if|whether|what|how|why|before|and|or|but|first|please|now|again|too|sources?|search|results?|info\\w*|guides?|resources?|data(?:base)?|wiki)\\b))";
 const WEB_PLACE = "(?:(?:the\\s+)?(?:web|internet)" + WEB_PRODUCT + "|online" + LOOKUP_END + ")";
-const LOOKUP_VERB = "\\b(?:search|browse|check|look(?:\\s+(?:it|this|that|them))?\\s+up|look|verify|confirm|research|read|find(?:\\s+out)?)\\b";
+const LOOKUP_VERB = "\\b(?:search|browse|look(?:\\s+(?:it|this|that|them))?\\s+up|look|verify|confirm|research|read|find(?:\\s+out)?)\\b";
 const ASKS_FOR_WEB_RE = [
   new RegExp(LOOKUP_VERB + "[^.!?\\r\\n]{0,60}?\\b" + WEB_PLACE, 'i'),
+  // "Check whether this build works online" and "check if search is enabled"
+  // have a local object; only an adjacent web target is a lookup.
+  new RegExp("\\bcheck\\s+"+WEB_PLACE+"(?=\\s+(?:for|about|how|what|whether|which|where|why|the|sources?|guides?|notes?)\\b)",'i'),
   /\b(?:do|run|perform|make|start|use|try)\s+(?:a |an |the )?(?:quick )?(?:web|internet|online|google) (?:search|lookup)\b/i,
   /\buse\s+(?:the\s+(?:web|internet)|google|online\s+(?:sources?|guides?|info\w*|results?|data))\s+to\s+(?:check|look\s+up|search|find|verify|confirm|browse)\b/i,
   /\bgoogle\s+(?:it|this|that|for|the|how|what|whether|if)\b/i,
@@ -955,25 +959,30 @@ const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?
 
 /** Attribute the lookup to the speaker or the Coach before interpreting it as permission. */
 function coachSearchDirection(question) {
-  const direction = {coach:false,player:false,unacceptedOffer:false,capability:false,postponed:false};
+  const direction = {coach:false,finalCoach:false,player:false,unacceptedOffer:false,capability:false,postponed:false};
   if (typeof question!=='string' || question.length>16000) return direction;
   const full=question.normalize('NFKC');
   let quotedLookup=false;
   const unquoted=full.replace(QUOTED_WEB_TEXT,part=>{
     if (!WEB_TOPIC_RE.test(part)) return ' [quoted words] ';
     quotedLookup=true;
-    return ' ; ';
+    return ' [quoted words] ';
   });
   const q=unquoted.replace(/[\u2018\u2019]/g,"'");
   // A quotation about an online lookup is not consent, including when a previous
   // choice left the box ticked. A separate, direct request may still quote its topic.
-  const asked=q.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ');
-  const utterances=webUtterances(asked);
+  // Count sentences before removing non-search uses of words like "online".
+  // A short or quoted final sentence is still part of the turn.
+  const sentences=q.split(/[\r\n]+|(?<=[.!?\u2026])\s+/).filter(sentence=>/[\p{L}\p{N}]/u.test(sentence));
+  if (sentences.some(sentence=>CHECK_ABOUT_ONLINE.test(sentence))) direction.capability=true;
+  const utterances=sentences.flatMap((sentence,index)=>
+    sentence.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' ')
+      .split(';').filter(text=>/[\p{L}\p{N}]/u.test(text)).map(text=>({text,index})));
   // An imperative, a direct question to the Coach, or an explicit handoff can consent.
   // A description, quotation, conditional, or first-person plan cannot.
-  const directive=/^\s*(?:(?:then|and|so|also|but|please|kindly|just|now|first|next|quickly|go ahead and|hey coach|coach)\b[\s,:-]*)*(?:(?:can|could|would|will|may)\s+you\s+(?:(?:please|quickly|also|just)\s+)*|you\s+(?:can|may|should)\s+(?:(?:please|quickly|also|just)\s+)*|(?:please\s+)?(?:make sure|be sure|feel free)\s+to\s+)?$/i;
+  const directive=/^\s*(?:(?:then|and|so|also|but|please|kindly|just|now|first|next|quickly|yes|sure|okay|go ahead and|hey coach|coach)\b[\s,:-]*)*(?:(?:can|could|would|will|may)\s+you\s+(?:(?:please|quickly|also|just)\s+)*|you\s+(?:can|may|should)\s+(?:(?:please|quickly|also|just)\s+)*|(?:please\s+)?(?:make sure|be sure|feel free)\s+to\s+)?$/i;
   for (const [i,sentence] of utterances.entries()) {
-    const clause=sentence.trim().replace(EXPLICIT_HANDOFF,'').replace(UNCERTAIN_PREFACE,'');
+    const clause=sentence.text.trim().replace(EXPLICIT_HANDOFF,'').replace(UNCERTAIN_PREFACE,'');
     if (WEB_HISTORY_RE.test(clause)) continue;
     if (WEB_TOPIC_RE.test(clause) && (SEARCH_META_RE.test(clause) || WEB_LOOKUP_META.test(clause) || WEB_CAPABILITY.test(clause) || WEB_PERMISSION_QUESTION.test(clause)) ||
         WEB_TOPIC_RE.test(q) && WEB_PERMISSION_QUESTION.test(clause) && /\b(?:it|that|this|the\s+option)(?:\s+on)?\s*\??$/i.test(clause)) {
@@ -1001,8 +1010,13 @@ function coachSearchDirection(question) {
           continue;
         }
         const offered=/\?\s*$/.test(clause) && !/\byou\b/i.test(subject);
-        if (offered && !WEB_ACCEPTANCE_RE.test(utterances[i+1] || '')) direction.unacceptedOffer=true;
-        else direction.coach=true;
+        const accepted=offered && (WEB_ACCEPTANCE_RE.test(utterances[i+1]?.text || '') ||
+          /^\s*(?:yes|sure|okay|ok)\s*,/i.test(clause));
+        if (offered && !accepted) direction.unacceptedOffer=true;
+        else {
+          direction.coach=true;
+          if (sentence.index===sentences.length-1) direction.finalCoach=true;
+        }
       }
     }
   }
@@ -1016,9 +1030,9 @@ function requestsCoachWebSearch(question) {
 
 function coachWebConsent(question,requested) {
   if (typeof question!=='string' || refusesCoachWebSearch(question,{webOnly:true})) return false;
-  const {coach,player,unacceptedOffer,capability,postponed}=coachSearchDirection(question);
+  const {finalCoach,player,unacceptedOffer,capability,postponed}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
-    ((coach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer));
+    ((finalCoach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer));
 }
 
 async function runPublicModelCouncil({
