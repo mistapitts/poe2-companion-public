@@ -1,5 +1,6 @@
 const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromExplicitText } = require('../hub/coach-habit-command');
+const { normalizeSavedBuildKey } = require('../hub/coach-saved-diff');
 
 const fs = require('fs');
 const path = require('path');
@@ -211,6 +212,218 @@ function characterFileStem(name = '') {
   if (slug === clean && !WINDOWS_DEVICE_NAME_RE.test(slug)) return slug;
   const hash = crypto.createHash('sha256').update(clean.normalize('NFC').toLowerCase()).digest('hex').slice(0, 12);
   return `${slug}~${hash}`;
+}
+
+
+// A Coach comparison sees only bounded, app-owned, regular saves. No guide
+// claiming, migration, active character lookup, or ordinary load is used.
+const COACH_SAVE_LIMIT = 2 * 1024 * 1024;
+const COACH_CATALOG_BYTES = 32 * 1024 * 1024;
+const COACH_CATALOG_ENTRIES = 600;
+const COACH_CATALOG_SAVES = 200;
+const COACH_SNAPSHOT_BYTES = 128 * 1024;
+const COACH_BUILD_FILE = /^[A-Za-z0-9_-]{1,48}(?:~[a-f0-9]{12})?\.json$/;
+const coachRows = value => Array.isArray(value) ? value : [];
+const coachRecord = value => value && typeof value==='object' && !Array.isArray(value);
+const coachNumber = (value,min,max) => Number.isFinite(value)&&value>=min&&value<=max ? value : undefined;
+const coachLine = (value,max=150) => typeof value==='string' && value.length<=max &&
+  !/[\u0000-\u001f\u007f-\u009f<>\u202a-\u202e\u2066-\u2069]|(?:\b\w+:\/\/|[A-Za-z]:[\\/]|(?:^|\s)[\\/](?=\S))|\b(?:sessionid|authorization|access[_ -]?token|api[_ -]?key|password|secret)\s*[:=]/i.test(value)
+  ? value.trim() : '';
+const coachLabel = value => typeof value==='string' && value===value.trim() && normalizeSavedBuildKey(value) &&
+  coachLine(value,100) && !/\.(?:json|xml|build)$/i.test(value) && !isUnnamedCharacterLabel(value) ? value : '';
+const sameCoachFile = (a,b) => a.isFile() && b.isFile() && a.nlink===1 && b.nlink===1 &&
+  a.dev===b.dev && a.ino===b.ino && a.size===b.size && a.mtimeMs===b.mtimeMs && a.ctimeMs===b.ctimeMs;
+const sameCoachDirectory = (a,b) => a.isDirectory() && b.isDirectory() && a.dev===b.dev && a.ino===b.ino &&
+  a.mtimeMs===b.mtimeMs && a.ctimeMs===b.ctimeMs;
+const coachWithin = (a,b) => path.relative(a,b)==='';
+
+function projectCoachSavedSnapshot(saved,label) {
+  const strings=(rows,max,length)=>coachRows(rows).slice(0,max).map(value=>coachLine(typeof value==='string'?value:value?.name,length)).filter(Boolean);
+  const equipment=coachRecord(saved.equipped)?saved.equipped:null;
+  const equipped={};
+  const slots=Object.keys(equipment || {});
+  let gearComplete=Boolean(equipment)&&saved.equipmentComplete!==false&&slots.length<=80;
+  for (const slot of slots.slice(0,80)) {
+    const row=equipment[slot];
+    if (row==null) continue;
+    if (!coachRecord(row) || !/^(?:weapon|main hand|off hand|shield|focus|quiver|helmet|body armou?r|gloves|boots|amulet|ring|belt|flask|charm|jewel)(?: [A-Za-z0-9 ()_-]{1,26})?$/i.test(slot)) {
+      gearComplete=false;
+      continue;
+    }
+    const result={};
+    let itemComplete=true;
+    for (const key of ['name','baseType','rarity','type','flaskType','anointment','anoint','anointedPassive']) {
+      const value=coachLine(typeof row[key]==='object'?row[key]?.name:row[key],100);
+      if (value) result[key]=value;
+      else if (row[key]) itemComplete=false;
+    }
+    const active=row.flaskActive ?? row.active;
+    if (typeof active==='boolean') result.active=active;
+    if (typeof row.weaponSetActive==='boolean') result.weaponSetActive=row.weaponSetActive;
+    for (const key of ['quality','itemLevel','sockets']) {
+      const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
+      if (value!=='') result[key]=value;
+    }
+    for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','anointments','runes']) {
+      const raw=coachRows(row[key]);
+      const lines=strings(raw,30,150);
+      if (lines.length) result[key]=lines;
+      if (raw.length!==lines.length) itemComplete=false;
+    }
+    if (itemComplete) equipped[slot]=result;
+    else gearComplete=false; // A partially recorded item is not proof that the slot was unchanged.
+  }
+  const gem=(value)=>{
+    const name=coachLine(typeof value==='string'?value:value?.name,100);
+    if (!name) return null;
+    return {name, level:coachNumber(value?.level,1,100),quality:coachNumber(value?.quality,0,100),
+      ...(typeof value?.enabled==='boolean'?{enabled:value.enabled}:{}),
+      ...(typeof value?.isSupport==='boolean'?{isSupport:value.isSupport}:{})};
+  };
+  const groups=Array.isArray(saved.skills)?saved.skills:coachRows(saved.skills?.skills);
+  let skillsComplete=(Array.isArray(saved.skills)||Array.isArray(saved.skills?.skills))&&groups.length<=100&&
+    saved.skills?.headlessSkillsTruncated!==true;
+  const skills=groups.slice(0,100).flatMap(group=>{
+    if (!coachRecord(group)) {skillsComplete=false;return [];}
+    const root=gem(group.activeSkill);
+    const displayName=coachLine(group.displayLabel || group.label,100);
+    const supports=coachRows(group.supports), activeGems=coachRows(group.otherActiveGems), gems=coachRows(group.gems);
+    const supportRows=supports.slice(0,20).map(gem).filter(Boolean);
+    const otherRows=activeGems.slice(0,20).map(gem).filter(Boolean);
+    const gemRows=gems.slice(0,24).map(gem).filter(Boolean);
+    if (!root&&!displayName || group.activeSkill&&!root || supportRows.length!==supports.length ||
+        otherRows.length!==activeGems.length || gemRows.length!==gems.length) {
+      skillsComplete=false;
+      return [];
+    }
+    return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
+      socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
+      weaponSets:coachRows(group.weaponSets).slice(0,3).filter(value=>[1,2,3].includes(value)),
+      supports:supportRows,otherActiveGems:otherRows,gems:gemRows }];
+  });
+  // An absent weapon-set list is unknown, not an explicit empty set.
+  for (const group of skills) if (!group.weaponSets.length) delete group.weaponSets;
+  const tree=coachRecord(saved.passives)?saved.passives:{};
+  const ids=new Set();
+  const addId=value=>{
+    if (typeof value==='number' && Number.isSafeInteger(value)) value=String(value);
+    if (typeof value==='string' && /^\d{1,16}$/.test(value)) ids.add(value);
+  };
+  const nodes=[];
+  const addNode=row=>{
+    if (coachRecord(row)&&row.allocated===false) return;
+    if (!coachRecord(row)) {addId(row);return;}
+    const id=row.id ?? row.nodeId;
+    addId(id);
+    const name=coachLine(row.name,100),type=coachLine(row.type,25);
+    if (name&&nodes.length<300) nodes.push({id:typeof id==='number'&&Number.isSafeInteger(id)?id:
+      typeof id==='string'&&/^\d{1,16}$/.test(id)?id:undefined,name,type,allocated:true});
+  };
+  let treeTruncated=tree.truncated===true;
+  for (const rows of [Array.isArray(saved.passives)?saved.passives:[],saved.passiveNodes,saved.nodeIds,saved.allocatedPassives,
+    tree.nodeIds,tree.nodes,tree.unmatchedNodeIds]) {
+    if (coachRows(rows).length>1500) treeTruncated=true;
+    for (const row of coachRows(rows).slice(0,1500)) addNode(row);
+  }
+  if (coachRows(tree.nodeRows).length>1500) treeTruncated=true;
+  let treeBudget=2000;
+  for (const row of coachRows(tree.nodeRows).slice(0,1500)) {
+    if (!Array.isArray(row)||!Array.isArray(row[0])||row[4]===false) continue;
+    if (row[0].length>1500) treeTruncated=true;
+    for (const id of row[0].slice(0,1500)) {
+      if (treeBudget--<=0) {treeTruncated=true;break;}
+      addNode({id,name:row[1],type:row[2]});
+    }
+  }
+  if (ids.size>1500) treeTruncated=true;
+  const snapshot={characterName:label,equipped,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+    passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
+      nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated}};
+  return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=COACH_SNAPSHOT_BYTES?snapshot:null;
+}
+
+function createCoachSavedBuildReader(buildsDir) {
+  // buildsDir is supplied by the existing desktop bridge, never by a request.
+  if (!path.isAbsolute(buildsDir)) throw new TypeError('A local saved-build directory is required.');
+  const root=path.resolve(buildsDir);
+  let cache=new Map();
+
+  function readFile(filename, observed, limit) {
+    if (!COACH_BUILD_FILE.test(filename) || !observed.isFile() || observed.nlink!==1 ||
+        observed.size<1 || observed.size>Math.min(limit,COACH_SAVE_LIMIT)) return null;
+    const target=path.join(root,filename);
+    const real=fs.realpathSync(target);
+    if (!coachWithin(root,path.dirname(real)) || path.basename(real)!==filename) return null;
+    const fd=fs.openSync(target,fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const opened=fs.fstatSync(fd);
+      if (!sameCoachFile(observed,opened) || !sameCoachFile(opened,fs.lstatSync(target)) ||
+          !coachWithin(root,path.dirname(fs.realpathSync(target)))) return null;
+      const bytes=Buffer.alloc(opened.size);
+      for (let offset=0;offset<bytes.length;) {
+        const count=fs.readSync(fd,bytes,offset,bytes.length-offset,offset);
+        if (count===0) return null;
+        offset+=count;
+      }
+      if (!sameCoachFile(opened,fs.fstatSync(fd))||!sameCoachFile(opened,fs.lstatSync(target))) return null;
+      let saved;
+      try { saved=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,'')); } catch {return {saved:null};}
+      const label=coachLabel(saved?.characterName);
+      if (!coachRecord(saved) || !label || characterFileStem(label)+'.json'!==filename) return {saved:null};
+      return {saved,label};
+    } finally {fs.closeSync(fd);}
+  }
+
+  function scan() {
+    const rootStat=fs.lstatSync(root);
+    if (!rootStat.isDirectory() || !coachWithin(root,fs.realpathSync(root))) return [];
+    const next=new Map(), entries=[];
+    const dir=fs.opendirSync(root);
+    let bytesLeft=COACH_CATALOG_BYTES, count=0, candidates=0;
+    try {
+      for (let row;(row=dir.readSync());) {
+        if (++count>COACH_CATALOG_ENTRIES) return [];
+        if (!row.isFile()||!COACH_BUILD_FILE.test(row.name)) continue;
+        if (++candidates>COACH_CATALOG_SAVES) return [];
+        const stat=fs.lstatSync(path.join(root,row.name));
+        if (!stat.isFile()||stat.nlink!==1) continue;
+        if (stat.size<1) continue;
+        let label;
+        const prior=cache.get(row.name);
+        if (prior&&sameCoachFile(prior.stat,stat)) label=prior.label;
+        else {
+          if (stat.size>bytesLeft || stat.size>COACH_SAVE_LIMIT) return []; // Incomplete catalog could hide an alias collision.
+          bytesLeft-=stat.size;
+          const result=readFile(row.name,stat,COACH_SAVE_LIMIT);
+          if (!result) return [];
+          label=result.label;
+        }
+        next.set(row.name,{stat,label});
+        if (label) entries.push({filename:row.name,label,stat});
+      }
+    } finally {dir.closeSync();}
+    if (!sameCoachDirectory(rootStat,fs.lstatSync(root)) || !coachWithin(root,fs.realpathSync(root))) return [];
+    cache=next;
+    return entries.sort((a,b)=>a.label<b.label?-1:a.label>b.label?1:0);
+  }
+
+  return {
+    list() {
+      try {return scan().map(row=>row.label);} catch {return [];}
+    },
+    read(canonicalLabel) {
+      const name=coachLabel(canonicalLabel);
+      if (!name) return null;
+      try {
+        const key=normalizeSavedBuildKey(name);
+        const matches=scan().filter(row=>normalizeSavedBuildKey(row.label)===key);
+        if (matches.length!==1 || matches[0].label!==name) return null;
+        const {filename,stat}=matches[0];
+        const result=readFile(filename,stat,COACH_SAVE_LIMIT);
+        return result?.label===name?projectCoachSavedSnapshot(result.saved,name):null;
+      } catch {return null;}
+    },
+  };
 }
 
 function savedBuildOwner(build) {
@@ -683,6 +896,7 @@ function goalStateMatches(memory, snapshot) {
 class Pob2Bridge {
   constructor({ userDataDir, winInput, onBuildImported, onInstallProgress, shouldAutoClosePob }) {
     this.buildsDir = path.join(userDataDir, 'builds');
+    this.coachSavedBuildReader = createCoachSavedBuildReader(path.resolve(this.buildsDir));
     fs.mkdirSync(this.buildsDir, { recursive: true });
     this._returnSharedFilesToOwners();
     this.winInput = winInput;
@@ -1066,6 +1280,9 @@ class Pob2Bridge {
     if (!owner) for (const file of this._savedBuildFiles()) readJsonFile(path.join(this.buildsDir, file));
     return owner?.characterName || characterName;
   }
+
+  listCoachSavedBuilds() { return this.coachSavedBuildReader.list(); }
+  readCoachSavedBuild(canonicalLabel) { return this.coachSavedBuildReader.read(canonicalLabel); }
 
   // Ask's opt-in calculation must not claim an unnamed import or rewrite an older save.
   peekSavedBuild(characterName = '') {
@@ -2725,6 +2942,7 @@ class Pob2Bridge {
 
 module.exports = {
   Pob2Bridge,
+  createCoachSavedBuildReader,
   applyPendingQuickEdits,
   buildGuideSteps,
   findPobExecutable,

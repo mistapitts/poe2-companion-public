@@ -8,7 +8,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {createLocalHubServer}=require('../hub/server');
 const {councilNeedsNuance}=require('../hub/ai');
-const {openHero}=require('./helpers/renderer-page');
+const {openHero,savedBuild,pobXml}=require('./helpers/renderer-page');
 
 const privateFixture='DO_NOT_SEND_TEST_TEXT';
 const savedName='Fixture_Lightning_Spear';
@@ -182,6 +182,9 @@ test('the three correction actions persist one habit, keep mechanics on this PC,
   const notes=JSON.parse(page.storage.get('poe2_coach_local_mechanic_notes_v1'));
   assert.equal(notes[0].verifiedScope,'local_player_note');
   assert.equal(notes[0].observation,privateFixture);
+  assert.match(page.el('build-coach-thread').textContent,/Player-observed mechanic notes.*this PC only/i);
+  assert.ok(page.all('.coach-pc-mechanics li').some(row=>row.textContent.includes(privateFixture)));
+  assert.doesNotMatch(JSON.stringify(page.sent('POST /api/build/chat')),/DO_NOT_SEND_TEST_TEXT/);
   await trusted(page,byText(page,'Flag wrong advice (save redacted report)'));
   await trusted(page,byText(page,'Copy redacted report'));
   assert.match(page.text('build-coach-thread'),/Redacted report copied/);
@@ -192,7 +195,7 @@ test('the three correction actions persist one habit, keep mechanics on this PC,
   await ask(page,'Review my build again.');
   const next=page.sent('POST /api/build/chat').at(-1);
   assert.ok(next.characterMemory.habitNotes.some(row=>row.entityName==='Spark'));
-  assert.doesNotMatch(JSON.stringify(next),/DO_NOT_SEND_TEST_TEXT|mechanicNotes/);
+  assert.doesNotMatch(JSON.stringify(next),/DO_NOT_SEND_TEST_TEXT|mechanicNotes|Player-observed mechanic notes/);
 });
 
 test('a stale goal offers a local choice and waits for an explicit click before the guarded save',async t=>{
@@ -208,4 +211,82 @@ test('a stale goal offers a local choice and waits for an explicit click before 
   await trusted(page,byText(page,'Bossing'));
   assert.equal(page.app.pobBridge.loadCharacterMemory('Hero').coreProfile.targetContent,'bossing');
   assert.equal(page.visible('build-coach-stale-goal'),false);
+});
+
+
+test('the real desktop catalog resolves a natural reference to its canonical save without any saved-build writes',async t=>{
+  const oldName='Fixture_Lightning_Spear';
+  const page=await openHero(t,{subTab:'coach',
+    builds:[savedBuild('Hero'),savedBuild(oldName,{build:{parserVersion:1,rawXml:'<private-test-xml/>',
+      equipped:{'Weapon 1':{name:'Fixture Spear',explicitMods:['212% increased Physical Damage']}},
+      passiveNodes:['1001','1002'],passiveNodeCount:2}})]});
+  const bridge=page.app.pobBridge;
+  const diskSnapshot=()=>fs.readdirSync(bridge.buildsDir).sort().map(name=>{
+    const file=path.join(bridge.buildsDir,name);
+    const stat=fs.lstatSync(file);
+    return [name,stat.mtimeMs,stat.isFile()?fs.readFileSync(file,'utf8'):null];
+  });
+  const before=diskSnapshot();
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const [name]=findMentionedSavedBuilds('Compare this with fixture lightning spear.',bridge.listCoachSavedBuilds());
+  assert.equal(name,oldName);
+  const older=bridge.readCoachSavedBuild(name);
+  assert.equal(older.characterName,oldName);
+  assert.deepEqual(older.equipped['Weapon 1'].explicitMods,['212% increased Physical Damage']);
+  assert.deepEqual(older.passives.nodeIds,['1001','1002']);
+  assert.ok(!Object.hasOwn(older,'rawXml'));
+  assert.doesNotMatch(JSON.stringify(older),/private-test-xml|metadata|token/);
+  assert.equal(bridge.readCoachSavedBuild('fixture lightning spear'),null,'The reader only accepts a canonical label; the matcher owns alias resolution.');
+  for (const value of ['../'+oldName,'C:\\'+oldName,'file:///'+oldName,oldName+'.json','/tmp/'+oldName]) {
+    assert.equal(bridge.readCoachSavedBuild(value),null,value);
+  }
+  assert.deepEqual(diskSnapshot(),before,'Reading an old-format save must not claim, migrate or rewrite it.');
+
+  // Two actual files whose labels normalize alike make either alias unsafe.
+  const variant='Fixture-Lightning-Spear';
+  fs.writeFileSync(path.join(bridge.buildsDir,variant+'.json'),JSON.stringify({characterName:variant,equipped:{},skills:[]}));
+  const ambiguousBefore=diskSnapshot();
+  assert.deepEqual(findMentionedSavedBuilds('Compare fixture lightning spear.',bridge.listCoachSavedBuilds()),[]);
+  assert.equal(bridge.readCoachSavedBuild(oldName),null);
+  assert.equal(bridge.readCoachSavedBuild(variant),null);
+  assert.deepEqual(diskSnapshot(),ambiguousBefore);
+});
+
+test('the desktop Hub can compare a real saved snapshot using the existing Coach route, with no raw XML in the provider fixture',async t=>{
+  const page=await openHero(t,{subTab:'coach',
+    settings:{aiMode:'api',aiProvider:'openrouter',apiKeys:{openrouter:'fixture-provider-key'}},
+    ai:[sampleAnswer],
+    builds:[savedBuild('Hero',{build:{equipped:{'Weapon 1':{name:'Fixture Spear',explicitMods:['108% increased Physical Damage']}}}}),
+      savedBuild(savedName,{build:{rawXml:pobXml({name:savedName}).replace('</PathOfBuilding2>','<!-- DO_NOT_SEND_TEST_TEXT --></PathOfBuilding2>'),equipped:{
+        'Weapon 1':{name:'Fixture Spear',explicitMods:['212% increased Physical Damage']}}}})],
+  });
+  await ask(page,'Compare my current setup with fixture lightning spear.');
+  const prompt=page.prompts.at(-1);
+  assert.ok(prompt,'The actual desktop route must send a mocked answer request.');
+  assert.match(prompt,/\[Saved Build Comparison\]/);
+  assert.match(prompt,/212% increased Physical Damage . 108% increased Physical Damage/);
+  assert.doesNotMatch(prompt,/DO_NOT_SEND_TEST_TEXT|<PathOfBuilding2/);
+});
+
+test('the desktop reader never follows a linked file or accepts a mismatched owner',async t=>{
+  const page=await openHero(t,{subTab:'coach'});
+  const bridge=page.app.pobBridge, folder=bridge.buildsDir;
+  const falseLabel='Fixture_Not_Owner';
+  fs.writeFileSync(path.join(folder,falseLabel+'.json'),JSON.stringify({characterName:'Fixture_Owner',equipped:{},skills:[]}));
+  assert.ok(!bridge.listCoachSavedBuilds().includes(falseLabel));
+  assert.equal(bridge.readCoachSavedBuild(falseLabel),null);
+  await t.test('hard-link guard where supported',sub=>{
+    const linked='Fixture_Linked_Save';
+    const other=path.join(folder,'..','fixture-external-save.json');
+    const candidate=path.join(folder,linked+'.json');
+    fs.writeFileSync(other,JSON.stringify({characterName:linked,equipped:{},skills:[]}));
+    try { fs.linkSync(other,candidate); } catch(error) {
+      if (!['EPERM','ENOSYS','EACCES','EXDEV','ENOTSUP'].includes(error.code)) throw error;
+      sub.skip('This fixture volume does not support links'); return;
+    }
+    const before=fs.readFileSync(other,'utf8');
+    assert.ok(!bridge.listCoachSavedBuilds().includes(linked));
+    assert.equal(bridge.readCoachSavedBuild(linked),null);
+    assert.equal(fs.readFileSync(other,'utf8'),before);
+  });
 });

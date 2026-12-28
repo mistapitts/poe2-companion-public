@@ -200,6 +200,26 @@
       } catch { /* corrupted storage is not displayed or overwritten */ }
     }
 
+    // Deliberately outside chat messages, history, model context and reports.
+    // Loopback is only the Hub address; it is not an on-device model guarantee.
+    function renderLocalCoachMechanics(thread) {
+      if (!thread) return;
+      thread.querySelector?.('.coach-pc-mechanics')?.remove();
+      const list=document.createElement('ul');
+      list.className='small';
+      showCoachMechanicNotesIn(list);
+      if (!list.children.length) return;
+      const details=document.createElement('details');
+      details.className='coach-pc-mechanics coach-stale-goal';
+      const label=document.createElement('summary');
+      label.textContent='Player-observed mechanic notes (this PC only)';
+      const explanation=document.createElement('p');
+      explanation.className='small muted';
+      explanation.textContent='These are your in-game observations, not official rules. They are not sent to AI or included in reports.';
+      details.append(label,explanation,list);
+      thread.prepend(details);
+    }
+
     function saveCoachMechanicOnThisPc(topic,observation) {
       topic=coachText(topic,90); observation=coachText(observation,360);
       if (!topic || !observation) return false;
@@ -284,7 +304,7 @@
         }),
         coachChoice('Note a game mechanic I verified (this PC only)',()=>{
           fields.textContent='';
-          note.textContent='This stays on this PC. It is not sent to AI and does not change the game rules.';
+          note.textContent='This stays on this PC and appears above Build Coach chat. It is not sent to AI and does not change the game rules.';
           const topic=input('What mechanic did you check?', 'input',90);
           const observation=input('What happened in the game?', 'textarea',360);
           const localList=document.createElement('ul');
@@ -294,7 +314,10 @@
             const saved=saveCoachMechanicOnThisPc(topic.value,observation.value);
             note.textContent=saved ? 'Saved on this PC. It was not sent anywhere.' :
               'Enter a mechanic and what you saw. Check that local storage is available.';
-            if (saved) showCoachMechanicNotesIn(localList);
+            if (saved) {
+              showCoachMechanicNotesIn(localList);
+              renderLocalCoachMechanics($('build-coach-thread'));
+            }
           }),localList);
           showCoachMechanicNotesIn(localList);
           topic.focus?.();
@@ -4418,6 +4441,7 @@
             <span style="opacity:0.85;">Full live access to your local Path of Building 2 calculator · Shared seamlessly with Ask AI Coach mode.</span>
           </div>
         `;
+        renderLocalCoachMechanics(thread);
         return;
       }
 
@@ -4490,6 +4514,7 @@
         })
         .join('');
 
+      renderLocalCoachMechanics(thread);
       addMessageCopyButtons?.(thread, msgs);
       thread.querySelectorAll?.('.coach-correct-btn').forEach(btn=>btn.addEventListener('click',event=>{
         if (event.isTrusted===true) showCoachCorrection(btn,msgs[Number(btn.dataset.msgIdx)]);

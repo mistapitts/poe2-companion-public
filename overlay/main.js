@@ -555,6 +555,8 @@ function createLocalPobService(listOpenQuestions) {
 
   return {
     getAvailability: () => pobEngine.getAvailability(),
+    listCoachSavedBuilds: () => pobBridge?.listCoachSavedBuilds?.() || [],
+    readCoachSavedBuild: canonicalLabel => pobBridge?.readCoachSavedBuild?.(canonicalLabel) || null,
     askSnapshot: input => require('./ask-pob').askSnapshot(input, {
       getConfig: loadClientConfig, loadBuild: name => pobBridge?.peekSavedBuild(name), engine: pobEngine,
       getBuildSettings: (name, cfg) => {
