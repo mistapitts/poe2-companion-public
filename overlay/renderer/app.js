@@ -4100,12 +4100,12 @@ function renderAskChatThread({ force = false } = {}) {
     blocks.push('<div class="ask-chat-unsaved">⚠ The app could not save this chat. It stays here until you close PoE2 Companion.</div>');
   }
   el.innerHTML = blocks.join('');
+  addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
   if (scrollAnchor) {
     const elTop = el.getBoundingClientRect().top;
     const target = [...(el.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
     if (target) el.scrollTop = Math.max(0, el.scrollTop + (target.getBoundingClientRect().top - elTop) - scrollAnchor.offset);
   }
-  addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
   el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -5313,7 +5313,9 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     const mSel = $(`ai-council-slot-${i}-model`);
     const mCust = $(`ai-council-slot-${i}-model-custom`);
     const eSel = $(`ai-council-slot-${i}-effort`);
-    syncEffortLimit(eSel, slot.model);
+    const effectiveSlotModel = slot.model || (mSel && mSel.value !== '__custom__' ? mSel.value : '');
+    syncEffortLimit(eSel, effectiveSlotModel);
+    if (eSel && state._draftCouncilSlots?.[i]) state._draftCouncilSlots[i].effort = eSel.value;
     const syncSlotModel = (val) => {
       syncEffortLimit(eSel, val);
       state._draftCouncilSlots[i] = { provider: pSel.value, model: val, effort: eSel ? eSel.value : '' };

@@ -1013,19 +1013,22 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     const underPoe2 = await winInput.isPoe2DirectlyUnderPoint(point, process.pid);
     if (!currentSession()) return { ok: false };
     if (underPoe2 === 'elevated') {
-      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       const title = typeof winInput?.getActiveWindowTitle === 'function'
         ? String(await winInput.getActiveWindowTitle().catch(() => '')).trim()
         : '';
       if (!currentSession()) return { ok: false };
-      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       const snipper = typeof isExternalSnipToolFocused === 'function'
         ? await isExternalSnipToolFocused(title, { allowProcessProbe: true })
         : false;
       if (!currentSession()) return { ok: false };
-      if (overlayBlurGen !== startBlur && win.isFocused()) return { ok: false };
       if (snipper) {
         keepModalForOtherApp(true);
+        return { ok: false };
+      }
+      const stillOwnClick = win.isFocused() && overlayBlurGen === startBlur &&
+        (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
+      if (!stillOwnClick && !(typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(title))) {
+        if (!win.isFocused()) await stepBack();
         return { ok: false };
       }
       // Non-elevated helper cannot SetForegroundWindow on an elevated game, so close cleanly like Esc/X.
@@ -1035,11 +1038,13 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       return { ok: true };
     }
     if (underPoe2 === true) {
-      // Hand over while the panel still owns the foreground, without a blur
-      // of its own, and close only for a game that really is in front.
-      if (win.isFocused()) await winInput.focusPoe2(session);
+      // Hand over only while the panel still owns the unbroken foreground that initiated this click;
+      // never call focusPoe2 (or retry from Windows shell) if the player already switched to another app.
+      const startedFocusHandoff = win.isFocused() && overlayBlurGen === startBlur &&
+        (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
+      if (startedFocusHandoff) await winInput.focusPoe2(session);
       let inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
-      if (!inGame && currentSession()) {
+      if (!inGame && startedFocusHandoff && currentSession()) {
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
         const shellInFront = await winInput.getForegroundOwner() === 'shell';

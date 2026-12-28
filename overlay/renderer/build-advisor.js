@@ -4249,13 +4249,12 @@
         })
         .join('');
 
+      addMessageCopyButtons?.(thread, msgs);
       if (scrollAnchor) {
         const bTop = scrollAnchor.box.getBoundingClientRect().top;
         const target = [...(thread.querySelectorAll?.('[data-msg-key]') || [])].find((n) => n.dataset.msgKey === scrollAnchor.key);
         if (target) scrollAnchor.box.scrollTop = Math.max(0, scrollAnchor.box.scrollTop + (target.getBoundingClientRect().top - bTop) - scrollAnchor.offset);
       }
-
-      addMessageCopyButtons?.(thread, msgs);
       if (shouldAutoScrollCoachThread()) {
         if (window.POE2_SCROLL_CHAT_BOTTOM) window.POE2_SCROLL_CHAT_BOTTOM(thread, { force, wasNearBottom });
         else if (force || wasNearBottom) thread.scrollTop = thread.scrollHeight;

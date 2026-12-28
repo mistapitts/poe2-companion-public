@@ -773,4 +773,29 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   assert.equal(ownSnipExit.externalSnipActive, false);
   assert.equal(ownSnipExit.overlayInputYielded, false);
   assert.ok(ownSnipCalls.includes('clickable'));
+
+  // 17. Delayed POE_UNDER_POINT after switching Chrome -> Windows desktop (shell) NEVER calls focusPoe2 or 60ms shell retry
+  let releaseExternalSwitch;
+  const extSwitch = mockBackdrop({ under: true, front: 'shell', identities: [null, null] });
+  extSwitch.sandbox.winInput.isPoe2DirectlyUnderPoint = () => new Promise((resolve) => { releaseExternalSwitch = resolve; });
+  const pendingExtSwitch = extSwitch.run();
+  await settle();
+  extSwitch.sandbox.overlayBlurGen += 1; // switched to Chrome -> desktop without refocusing Companion
+  extSwitch.sandbox.actualFocus = false;
+  releaseExternalSwitch(true);
+  assert.equal((await pendingExtSwitch).ok, false);
+  assert.deepEqual(extSwitch.focusRequests, [], 'must never call FOCUS_POE from Program Manager after switching away');
+  assert.deepEqual(extSwitch.waits, [], 'must skip 60ms shell retry when Companion did not start focus handoff');
+
+  // 18. Delayed poe2-elevated while Chrome is foreground NEVER closes panel
+  let releaseElevChrome;
+  const elevChrome = mockBackdrop({ under: 'elevated', front: 'Google Chrome' });
+  elevChrome.sandbox.winInput.isPoe2DirectlyUnderPoint = () => new Promise((resolve) => { releaseElevChrome = resolve; });
+  const pendingElevChrome = elevChrome.run();
+  await settle();
+  elevChrome.sandbox.overlayBlurGen += 1;
+  elevChrome.sandbox.actualFocus = false;
+  releaseElevChrome('elevated');
+  assert.equal((await pendingElevChrome).ok, false);
+  assert.equal(elevChrome.sandbox.modalOrEditInteractive, true, 'must not close panel while Chrome is foreground');
 });
