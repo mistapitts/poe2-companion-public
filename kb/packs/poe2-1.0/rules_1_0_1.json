@@ -33,64 +33,106 @@
   "checks": {
     "Q01": {
       "answer": false,
-      "scope": "Current drops only; legacy copies may differ.",
-      "itemNames": [],
+      "scope": "Current drops only; copies from before patch 0.5.0 may differ.",
+      "itemNames": [
+        "Eshtera's Path",
+        "Safrin's Resolve",
+        "Zaida's Longevity"
+      ],
       "keywords": [],
-      "question": "What does Q01 say about current drops?",
-      "pob2Behavior": "The archived answer is no for current drops. This record does not establish which item or PoB2 calculation was measured.",
-      "liveStatus": "source_identity_required",
-      "coachRule": "Do not attach this answer to an item without the original check. Legacy copies may differ."
+      "question": "Do Eshtera's Path, Safrin's Resolve and Zaida's Longevity restore the full area penalty?",
+      "pob2Behavior": "No calculator test is documented for this check.",
+      "liveStatus": "confirmed_current_drops_by_patch_notes",
+      "coachRule": "Current drops do not cancel area penalties: patch 0.5.0 removed that line. Each grants +5–10% to two resistances per equipped item with a modifier for the third. Inspect the exact item; pre-patch copies were not changed.",
+      "sources": [
+        "https://www.pathofexile.com/forum/view-thread/3932540"
+      ]
     },
     "Q02": {
       "answer": true,
       "spiritReservationEfficiencyPct": -20,
+      "minionSpiritReservationEfficiencyPct": 40,
       "costDivisor": 0.8,
       "rounding": "needs_in_game_test",
       "itemNames": [],
       "keywords": [
-        "reduced spirit reservation efficiency",
-        "20% reduced spirit reservation efficiency"
+        "Self Sacrificing",
+        "reduced spirit reservation efficiency"
       ],
-      "question": "How does a 20% reduction in Spirit reservation efficiency affect an applicable reservation?",
-      "pob2Behavior": "The recorded base-cost divisor is 0.8. Exact per-skill rounding has not been established in this record.",
+      "question": "Does Self Sacrificing apply a real Spirit reservation penalty?",
+      "pob2Behavior": "The 1.0.1 tree gives 20% reduced Spirit Reservation Efficiency plus 40% increased efficiency for Minion skills. With only the 20% reduction, a 30 Spirit reservation is 30 / 0.8 = 37.5 before rounding; this is wording-based math, not a recorded calculator result.",
       "liveStatus": "rounding_needs_in_game_test",
-      "coachRule": "Compare the actual Spirit reserved in PoB2; do not assume exact in-game rounding or apply the penalty to an unrelated skill."
+      "coachRule": "Check the reservation for each skill, including the separate Minion bonus. Do not assume how the game rounds the result.",
+      "sources": [
+        "https://github.com/grindinggear/poe2-skilltree-export",
+        "https://repoe-fork.github.io/poe2/"
+      ]
     },
     "Q03": {
       "status": "needs_in_game_test",
       "itemNames": [],
-      "keywords": [],
-      "question": "Which build interaction does Q03 identify?",
-      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "keywords": [
+        "Casting Cascade",
+        "Effervescent",
+        "Emboldening Casts",
+        "Enhancing Attacks"
+      ],
+      "question": "Do instant spells count for Casting Cascade and Effervescent?",
+      "pob2Behavior": "No calculator comparison is documented for this check.",
       "liveStatus": "needs_in_game_test",
-      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
+      "coachRule": "Casting Cascade and Effervescent do not say Non-Instant; Emboldening Casts and Enhancing Attacks do. That suggests instant spells can count for the first pair, but test it in game. Patch 1.0.0 fixed a separate bug where the first pair gave no cast speed.",
+      "sources": [
+        "https://github.com/grindinggear/poe2-skilltree-export",
+        "https://pathofexile2.com/community/post/683"
+      ]
     },
     "Q04": {
       "status": "needs_in_game_test",
       "itemNames": [],
-      "keywords": [],
-      "question": "Which build interaction does Q04 identify?",
-      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "keywords": [
+        "Focused Thrust"
+      ],
+      "question": "For Focused Thrust, does any enemy within 3m break the condition, or only the target?",
+      "pob2Behavior": "No calculator comparison is documented for this check.",
       "liveStatus": "needs_in_game_test",
-      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
+      "coachRule": "The tree says “while there are no Enemies within 3m”. Treat that as likely checking for any nearby enemy, not just your target, until it is verified in game.",
+      "sources": [
+        "https://github.com/grindinggear/poe2-skilltree-export"
+      ]
     },
     "Q05": {
       "status": "needs_in_game_test",
       "itemNames": [],
-      "keywords": [],
-      "question": "Which build interaction does Q05 identify?",
-      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "keywords": [
+        "Viridi's Will",
+        "Lunaris' Despair",
+        "Solaris' Wrath",
+        "Ferocity Support",
+        "Ferocity"
+      ],
+      "question": "Does a Frenzy Charge spent through Ferocity Support count for Viridi's Will, Lunaris' Despair and Solaris' Wrath?",
+      "pob2Behavior": "No calculator comparison is documented for this check.",
       "liveStatus": "needs_in_game_test",
-      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
+      "coachRule": "The passive wording looks for skills that have consumed a Frenzy Charge. If Ferocity makes the supported skill consume it, that wording suggests it qualifies. Do not present the interaction as confirmed without an in-game test.",
+      "sources": [
+        "https://github.com/grindinggear/poe2-skilltree-export"
+      ]
     },
     "Q06": {
       "status": "needs_in_game_test",
       "itemNames": [],
-      "keywords": [],
-      "question": "Which build interaction does Q06 identify?",
-      "pob2Behavior": "No behavior is documented in this version of the check.",
+      "keywords": [
+        "Growing Peril"
+      ],
+      "question": "Does Growing Peril count Chaos Resistance above the cap?",
+      "pob2Behavior": "No calculator comparison is documented for this check.",
       "liveStatus": "needs_in_game_test",
-      "coachRule": "Do not apply this unresolved check to any build until its original question and evidence are identified."
+      "coachRule": "Growing Peril grants 1% increased Chaos Damage over Time per 1% Capped Chaos Resistance. The wording points to stopping at your cap, not counting overcapped resistance. Verify in game before claiming otherwise.",
+      "sources": [
+        "https://pathofexile2.com/community/post/683",
+        "https://github.com/grindinggear/poe2-skilltree-export",
+        "https://repoe-fork.github.io/poe2/"
+      ]
     },
     "Q07": {
       "status": "needs_in_game_test",
