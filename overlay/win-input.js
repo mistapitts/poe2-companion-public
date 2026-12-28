@@ -722,7 +722,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async focusPoe2(generation = this.focusSession || 0, owner = process.pid, popup = null) {
-    if (generation !== (this.focusSession || 0)) return false;
+    this._lastFocusResult = '';
+    if (generation !== (this.focusSession || 0)) {
+      this._lastFocusResult = 'stale';
+      return false;
+    }
     const ticket = this.usingNativeHelper && !this.legacyFocus ? [focusDeadline(), generation, owner, ...(popup ? [popup] : [])].join('|') : focusDeadline();
     let res = await this._send('FOCUS_POE', ticket, 800);
     // Older session-aware helpers reject the fourth field as stale. Only
@@ -732,9 +736,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       if (windows.length !== 1 || windows[0].hwnd !== String(popup)
           || windows[0].title !== await this.getActiveWindowTitle()
           || !TRADE_TITLE_RE.test(windows[0].title) || await this.getForegroundOwner() !== String(owner)
-          || generation !== this.focusSession) return false;
+          || generation !== this.focusSession) {
+        this._lastFocusResult = 'stale';
+        return false;
+      }
       res = await this._send('FOCUS_POE', ticket.split('|').slice(0, 3).join('|'), 800);
     }
+    this._lastFocusResult = res.ok ? String(res.value || '') : '';
     return Boolean(res.ok && res.value === 'focused');
   }
 

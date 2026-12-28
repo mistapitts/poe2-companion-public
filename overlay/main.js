@@ -815,8 +815,8 @@ async function lowerOverlayForOtherApp(win, point = null, { keepLoweredIfFocused
   try { lowered = await winInput.lowerOverlayBehindForeground(win, point) === true; } catch { /* no helper */ }
   if (mainWindow !== win || win.isDestroyed()) return;
   if (!overlayLowered) {
-    // The player came back in the meantime, and the late answer took the place on top away again.
-    if (win.isVisible() && !externalAppBackgrounded) win.setAlwaysOnTop(true, 'screen-saver');
+    // The player came back (or started external snipping) in the meantime, and the late answer took topmost away again.
+    if (win.isVisible() && (!externalAppBackgrounded || externalSnipActive)) win.setAlwaysOnTop(true, 'screen-saver');
     return;
   }
   if (reqGen !== lowerOverlayGen || externalSnipActive) return;
@@ -888,9 +888,16 @@ function keepModalForOtherApp(snipper = false, point = null, opts = {}) {
     } else {
       void lowerOverlayForOtherApp(mainWindow, point, opts);
     }
+  } else if (snipper) {
+    externalAppBackgrounded = true;
+    if (overlayLowered) {
+      overlayLowered = false;
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    }
   } else if (!externalAppBackgrounded) {
     externalAppBackgrounded = true;
-    if (!snipper) mainWindow.setAlwaysOnTop(false);
+    overlayLowered = true;
+    mainWindow.setAlwaysOnTop(false);
   }
 }
 /** Back in the game from another app: the panel that stayed open goes above the game again, not behind it. */
@@ -1027,8 +1034,16 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       }
       const stillOwnClick = win.isFocused() && overlayBlurGen === startBlur &&
         (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
-      if (!stillOwnClick && !(typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(title))) {
-        if (!win.isFocused()) await stepBack();
+      const liveFront = { checkOwner: true };
+      const liveTitle = typeof winInput?.getActiveWindowTitle === 'function'
+        ? String(await winInput.getActiveWindowTitle(liveFront).catch(() => '')).trim()
+        : title;
+      if (!currentSession()) return { ok: false };
+      const liveIsPoe2 = typeof isPoe2GameTitle === 'function' && isPoe2GameTitle(liveTitle);
+      const liveOtherApp = Boolean(liveTitle) && !liveIsPoe2 && !isTransientWindowsShellTitle(liveTitle) &&
+        !/poe2 companion/i.test(liveTitle) && liveFront.pid !== process.pid;
+      if (liveOtherApp || (!stillOwnClick && !liveIsPoe2)) {
+        if (!win.isFocused() || liveOtherApp) await stepBack();
         return { ok: false };
       }
       // Non-elevated helper cannot SetForegroundWindow on an elevated game, so close cleanly like Esc/X.
@@ -1043,11 +1058,18 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       const startedFocusHandoff = win.isFocused() && overlayBlurGen === startBlur &&
         (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
       if (startedFocusHandoff) await winInput.focusPoe2(session);
+      const handoffRejected = startedFocusHandoff &&
+        (winInput?._lastFocusResult === 'stale' || winInput?._lastFocusResult === 'not-found');
       let inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
-      if (!inGame && startedFocusHandoff && currentSession()) {
+      if (!inGame && startedFocusHandoff && !handoffRejected && currentSession()) {
+        const frontBeforeWait = typeof winInput?.getForegroundOwner === 'function'
+          ? await winInput.getForegroundOwner()
+          : '';
+        const otherAppInFront = Boolean(frontBeforeWait) &&
+          frontBeforeWait !== 'shell' && frontBeforeWait !== 'game' && frontBeforeWait !== String(process.pid);
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
-        const shellInFront = await winInput.getForegroundOwner() === 'shell';
+        const shellInFront = !otherAppInFront && await winInput.getForegroundOwner() === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
         inGame = currentSession() && Boolean(await winInput.getForegroundPoe2Identity());
       }

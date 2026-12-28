@@ -3993,12 +3993,12 @@ function saveAskChatStore(store) {
 }
 
 // Returns whether the message is now in the saved chat or its archive.
-function appendAskChatMessage(msg, { force = false } = {}) {
+function appendAskChatMessage(msg, { force = false, wasNearBottom } = {}) {
   const { active, archived } = loadAskChatStore();
   const message = { ...msg, ts: msg.ts || new Date().toISOString() };
   const store = trimAskChatStore({ active: [...active, message], archived });
   const isSaved = saveAskChatStore(store) && (store.active.includes(message) || store.archived.includes(message));
-  renderAskChatThread({ force: force || message.role === 'user' });
+  renderAskChatThread({ force: force || message.role === 'user', wasNearBottom });
   return isSaved;
 }
 
@@ -4014,13 +4014,13 @@ function removeAskChatMessageByOptimisticId(optimisticId) {
   }
 }
 
-function updateAskChatMessage(isWanted, changes) {
+function updateAskChatMessage(isWanted, changes, { wasNearBottom } = {}) {
   const store = loadAskChatStore();
   const message = [...store.active, ...store.archived].find((m) => m && isWanted(m));
   if (!message) return;
   Object.assign(message, changes);
   saveAskChatStore(store);
-  renderAskChatThread();
+  renderAskChatThread({ wasNearBottom });
 }
 
 // The archived answers, each with the question it belongs to as far as that is known. An answer of the player's own
@@ -4036,10 +4036,12 @@ function listArchivedAnswers() {
   });
 }
 
-function renderAskChatThread({ force = false } = {}) {
+function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom } = {}) {
   const el = $('ask-chat-thread');
   if (!el) return;
-  const wasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(el) ?? true;
+  const wasNearBottom = typeof callerWasNearBottom === 'boolean'
+    ? callerWasNearBottom
+    : (window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.(el) ?? true);
   let scrollAnchor = null;
   if (!force && !wasNearBottom && el.scrollTop > 0 && typeof el.getBoundingClientRect === 'function') {
     const elTop = el.getBoundingClientRect().top;
@@ -4665,6 +4667,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
             if (thinkingEl) thinkingEl.textContent = txt;
           },
         });
+        const coachWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
         thinkingEl?.remove();
         if (res && res.ok === false) {
           reportUnanswered(res.stale ? 'Build Coach Answer Not Used' : 'Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.');
@@ -4679,7 +4682,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
         // A question for the player's own agent is only filed so far. Its answer replaces this message.
         const filedId = res.pendingQuestionId || /Local Agent Inbox \((q_\w+)\)/.exec(displayCoachReply)?.[1];
-        if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId });
+        if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId }, { wasNearBottom: coachWasNearBottom });
         appendAskChatMessage({
           role: 'assistant',
           badge: '⚔️ Build Coach',
@@ -4697,7 +4700,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           sources: res.sources,
           sourceQuestionId: filedId,
           ...coachAgentAnswers.get(filedId),
-        });
+        }, { force: coachWasNearBottom, wasNearBottom: coachWasNearBottom });
         if (!filedId) {
           notifyAiResponseReady({
             badge: '⚔️ Build Coach Replied',
@@ -4737,6 +4740,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           audioMimeType: attachments.audioMimeType,
         }),
       });
+      const askWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
       thinkingEl?.remove();
 
       if (res.needsSetup) {
@@ -4745,7 +4749,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         return;
       }
       if (res.queuedToInbox) {
-        updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: res.questionId });
+        updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: res.questionId }, { wasNearBottom: askWasNearBottom });
         // A quick agent can answer before the app hears that its question was filed.
         if (loadAskChatStore().active.some((m) => m.sourceQuestionId === res.questionId)) {
           $('ask-status').classList.add('hidden');
@@ -4768,12 +4772,11 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         tsMs: Date.now(),
       };
 
-      const askWasNearBottom = window.POE2_SCROLL_CHAT_NEAR_BOTTOM?.($('ask-chat-thread')) ?? true;
       $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
       $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
       $('ask-last-answer-box').classList.remove('hidden');
-      if (asked !== question) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { text: `${asked}${userShotNote}` });
-      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources }, { force: askWasNearBottom });
+      if (asked !== question) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { text: `${asked}${userShotNote}` }, { wasNearBottom: askWasNearBottom });
+      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources }, { force: askWasNearBottom, wasNearBottom: askWasNearBottom });
       notifyAiResponseReady({
         badge: `✨ ${badge}`,
         meta: res.model || '',
@@ -5313,11 +5316,11 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     const mSel = $(`ai-council-slot-${i}-model`);
     const mCust = $(`ai-council-slot-${i}-model-custom`);
     const eSel = $(`ai-council-slot-${i}-effort`);
-    const effectiveSlotModel = slot.model || (mSel && mSel.value !== '__custom__' ? mSel.value : '');
+    const effectiveSlotModel = slot.model || (mSel && mSel.value !== '__custom__' ? mSel.value : '') || defaultModelForProvider(slot.provider);
     syncEffortLimit(eSel, effectiveSlotModel);
     if (eSel && state._draftCouncilSlots?.[i]) state._draftCouncilSlots[i].effort = eSel.value;
     const syncSlotModel = (val) => {
-      syncEffortLimit(eSel, val);
+      syncEffortLimit(eSel, val || defaultModelForProvider(pSel.value));
       state._draftCouncilSlots[i] = { provider: pSel.value, model: val, effort: eSel ? eSel.value : '' };
       aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${val || 'default'})`;
     };
@@ -5408,11 +5411,13 @@ function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
       pickersWrap.appendChild(row);
       const mEl = $(`build-council-slot-${i}-model`);
       const eEl = $(`build-council-slot-${i}-effort`);
-      syncEffortLimit(eEl, s.model);
+      const inlineDefaultModel = (pid) => state.hubSettings?.aiModels?.[pid] || state.hubSettings?.keyStatus?.[pid]?.model
+        || state.providers.find((p) => p.id === pid)?.defaultModel || '';
+      syncEffortLimit(eEl, s.model || inlineDefaultModel(s.provider));
       mEl?.addEventListener('change', () => {
         const [prov, ...rest] = String(mEl.value || '').split('::');
         const mod = rest.join('::');
-        syncEffortLimit(eEl, mod || s.model);
+        syncEffortLimit(eEl, mod || s.model || inlineDefaultModel(prov || s.provider));
         state._inlineCouncilSlots[i] = { provider: prov || s.provider, model: mod || s.model, effort: eEl?.value || '' };
         opt.textContent = `Slot ${i + 1}: ${state._inlineCouncilSlots[i].provider} · ${(state._inlineCouncilSlots[i].model || 'default').slice(0, 22)}`;
         if (i === Number(arbSel.value)) arbSel.dataset.inlineEdited = '1';

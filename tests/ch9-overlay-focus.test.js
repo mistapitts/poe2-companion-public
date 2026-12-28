@@ -798,4 +798,50 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   releaseElevChrome('elevated');
   assert.equal((await pendingElevChrome).ok, false);
   assert.equal(elevChrome.sandbox.modalOrEditInteractive, true, 'must not close panel while Chrome is foreground');
+
+  // 19. Stale initial FOCUS_POE (Chrome foreground) followed by Program Manager NEVER triggers 60ms shell retry
+  const staleRetry = mockBackdrop({
+    under: true,
+    identities: [null, '100:200'],
+    front: 'shell',
+    onFocus: (box) => { box.winInput._lastFocusResult = 'stale'; box.actualFocus = false; box.overlayBlurGen++; },
+  });
+  assert.equal((await staleRetry.run()).ok, false);
+  assert.deepEqual(staleRetry.focusRequests, [handoff], 'stale FOCUS_POE must abort 60ms shell retry');
+  assert.deepEqual(staleRetry.waits, [], 'stale FOCUS_POE must skip 60ms shell wait');
+
+  // 20. Delayed lowerOverlayForOtherApp resolving after manual snipping starts restores topmost
+  let releaseDelayedLower;
+  const snipRace = openPanel({
+    focused: false,
+    lower: () => new Promise((resolve) => { releaseDelayedLower = resolve; }),
+  });
+  const pendingLower = snipRace.box.lowerOverlayForOtherApp(snipRace.box.mainWindow);
+  await settle();
+  snipRace.box.keepModalForOtherApp(true);
+  const topmostBeforeResolve = snipRace.calls.filter((c) => c === 'topmost').length;
+  releaseDelayedLower(true);
+  await pendingLower;
+  assert.equal(snipRace.box.externalSnipActive, true);
+  assert.equal(snipRace.calls.at(-1), 'topmost', 'late lowerOverlay resolution during active snip must restore topmost');
+  assert.ok(snipRace.calls.filter((c) => c === 'topmost').length > topmostBeforeResolve);
+
+  // 21. Elevated-game backdrop where Chrome becomes foreground during IS_SNIP_ACTIVE re-reads live title and stays open
+  let releaseSnipCheck;
+  let elevLiveTitle = 'Path of Exile 2';
+  let snipProbeCalls = 0;
+  const elevMidSwitch = mockBackdrop({ under: 'elevated', front: 'Google Chrome' });
+  elevMidSwitch.sandbox.isPoe2GameTitle = (t) => /^path of exile 2$/i.test(String(t || '').trim());
+  elevMidSwitch.sandbox.winInput.getActiveWindowTitle = async (ans = {}) => { ans.pid = 777; return elevLiveTitle; };
+  elevMidSwitch.sandbox.winInput.isSnipToolActive = () => (++snipProbeCalls === 1
+    ? new Promise((resolve) => { releaseSnipCheck = resolve; })
+    : Promise.resolve(false));
+  const pendingElevMid = elevMidSwitch.run();
+  await settle();
+  elevLiveTitle = 'Google Chrome';
+  elevMidSwitch.sandbox.actualFocus = false;
+  elevMidSwitch.sandbox.overlayBlurGen += 1;
+  releaseSnipCheck(false);
+  assert.equal((await pendingElevMid).ok, false);
+  assert.equal(elevMidSwitch.sandbox.modalOrEditInteractive, true, 'must re-check live title after IS_SNIP_ACTIVE');
 });
