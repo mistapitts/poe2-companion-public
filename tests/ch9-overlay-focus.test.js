@@ -895,17 +895,28 @@ test('RC6 fixes: localized snipping probes native picker, Program Manager stays 
   assert.equal((await elevSwitchOwner.run()).ok, false);
   assert.equal(elevSwitchOwner.sandbox.modalOrEditInteractive, true, 'owner mismatch / foreground transition must override earlier game title');
 
-  // 26. Single delayed Program Manager foreground notification during 60ms wait STILL allows shell retry
+  // 26. Single delayed Program Manager foreground notification (EVEN WITH poll title-diff double bump!) STILL allows shell retry
   const delayedShell = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });
   delayedShell.sandbox.foregroundTransitionGen = 10;
+  delayedShell.sandbox.nonShellFgEventGen = 5;
   delayedShell.sandbox.externalAppSeenGen = 0;
   delayedShell.sandbox.setTimeout = (fn, ms) => {
     delayedShell.waits.push(ms);
-    delayedShell.sandbox.foregroundTransitionGen += 1; // single delayed shell notification, zero external apps
+    delayedShell.sandbox.foregroundTransitionGen += 2; // EVENT|FOREGROUND|shell + checkFrontWindow title diff
+    // nonShellFgEventGen stays 5 because owner === 'shell'!
     setImmediate(fn);
   };
   assert.equal((await delayedShell.run()).ok, true);
-  assert.deepEqual(delayedShell.focusRequests, [handoff, handoff], 'single delayed shell notification must not block 1-click PoE 2 retry');
+  assert.deepEqual(delayedShell.focusRequests, [handoff, handoff], 'delayed EVENT|FOREGROUND|shell + poll must not block 1-click PoE 2 retry');
+
+  // 30. Clicked PoE 2 HWND 100 refuses to close if a DIFFERENT PoE 2 client (300:400) is foreground, and clears target in finally
+  const wrongClient = mockBackdrop({ under: true, identities: ['300:400', '300:400'], front: 'shell' });
+  wrongClient.sandbox.winInput._lastPointPoe2Hwnd = 100;
+  let cleared = false;
+  wrongClient.sandbox.winInput.clearPointPoe2Target = () => { cleared = true; wrongClient.sandbox.winInput._lastPointPoe2Hwnd = 0; };
+  assert.equal((await wrongClient.run()).ok, false);
+  assert.equal(wrongClient.sandbox.modalOrEditInteractive, true, 'must not close panel when a different PoE 2 client HWND is active');
+  assert.equal(cleared, true, 'backdrop finally block must clear cached point HWND');
 
   // 27. Chrome -> Program Manager transitions DURING the first FOREGROUND_OWNER lookup abort second FOCUS_POE
   const firstLookupRace = mockBackdrop({ under: true, identities: [null, '100:200'], front: 'shell' });

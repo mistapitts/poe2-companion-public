@@ -534,10 +534,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     }
   }
 
-  /** Is the verified game the very first window under this point (in real screen pixels), apart from our own? */
-  async isPoe2DirectlyUnderPoint(point, overlayPid) {
+  clearPointPoe2Target() {
     this._lastPointPoe2Hwnd = 0;
     this._lastPointPoe2At = 0;
+    this._lastPointPoe2Session = null;
+  }
+
+  /** Is the verified game the very first window under this point (in real screen pixels), apart from our own? */
+  async isPoe2DirectlyUnderPoint(point, overlayPid) {
+    this.clearPointPoe2Target();
     const x = Math.round(point?.x);
     const y = Math.round(point?.y);
     if (![x, y].every((n) => Number.isInteger(n) && Math.abs(n) <= 2147483647) || !Number.isInteger(overlayPid) || overlayPid <= 0) return false;
@@ -546,6 +551,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       if (Number.isSafeInteger(answer.hwnd) && answer.hwnd > 0) {
         this._lastPointPoe2Hwnd = answer.hwnd;
         this._lastPointPoe2At = Date.now();
+        this._lastPointPoe2Session = this.focusSession || 0;
       }
       return true;
     }
@@ -706,6 +712,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   setInteractiveSession(generation, opening = true) {
+    this.clearPointPoe2Target();
     if (opening) this.lastOpenedSession = generation;
     this.focusSession = generation;
     if (this.usingNativeHelper && !this.legacyFocus) {
@@ -735,7 +742,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       this._lastFocusResult = 'stale';
       return false;
     }
-    const targetHwnd = !popup && this._lastPointPoe2Hwnd > 0 && Date.now() - (this._lastPointPoe2At || 0) < 2000
+    const targetHwnd = !popup && this._lastPointPoe2Hwnd > 0 &&
+      this._lastPointPoe2Session === generation && Date.now() - (this._lastPointPoe2At || 0) < 2000
       ? this._lastPointPoe2Hwnd
       : 0;
     const ticket = this.usingNativeHelper && !this.legacyFocus

@@ -4902,7 +4902,7 @@ function selectedAiModel() {
     || (state.hubSettings?.aiProvider === provider && state.hubSettings.aiModel) || state.providers.find((p) => p.id === provider)?.defaultModel || '';
 }
 
-function syncEffortLimit(select, model, modelFieldId = '') {
+function syncEffortLimit(select, model) {
   const maximum = select?.querySelector?.('option[value="max"]');
   if (!maximum) return;
   const isSol = /^(?:openai\/)?gpt-6\.2-sol$/i.test(String(model || '').trim());
@@ -4910,11 +4910,14 @@ function syncEffortLimit(select, model, modelFieldId = '') {
   maximum.hidden = isSol;
   if (isSol && select.value === 'max') {
     select.value = 'xhigh';
-    const overrideModelId = modelFieldId || (select.id?.startsWith('ai-ov-') ? select.id.replace(/-effort$/, '-model') : '');
-    if (typeof isEdited === 'function' && typeof markEdited === 'function' &&
-        (isEdited('ai-model-select') || isEdited('ai-provider-select') || isEdited(select.id) || (overrideModelId && isEdited(overrideModelId)))) {
-      markEdited(select);
+    if (select.dataset) select.dataset.solClampedFromMax = '1';
+  } else if (!isSol && select.dataset?.solClampedFromMax === '1') {
+    if (select.value === 'xhigh' && (typeof isEdited !== 'function' || !isEdited(select.id))) {
+      select.value = 'max';
     }
+    delete select.dataset.solClampedFromMax;
+  } else if (select.value !== 'xhigh' && select.dataset?.solClampedFromMax) {
+    delete select.dataset.solClampedFromMax;
   }
 }
 

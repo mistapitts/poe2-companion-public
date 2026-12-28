@@ -985,6 +985,7 @@ function closeWhenGameAlreadyFocused(generation, verifiedGame) {
 
 let backdropPending = false;
 let externalAppSeenGen = 0;
+let nonShellFgEventGen = 0;
 async function dismissOverlayBackdrop(clickPoint = null) {
   const win = mainWindow;
   if (backdropPending || externalAppBackgrounded || overlayInputYielded || !modalOrEditInteractive || !win ||
@@ -1084,6 +1085,9 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       // never call focusPoe2 (or retry from Windows shell) if the player already switched to another app.
       const startedFocusHandoff = win.isFocused() && overlayBlurGen === startBlur &&
         (typeof overlayFocusGen !== 'number' || overlayFocusGen === startFocus);
+      const expectedPoe2Hwnd = Number.isSafeInteger(winInput?._lastPointPoe2Hwnd) && winInput._lastPointPoe2Hwnd > 0
+        ? winInput._lastPointPoe2Hwnd
+        : 0;
       const verifyGameInFront = async () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!currentSession()) return false;
@@ -1091,6 +1095,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
           const extBefore = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
           const id = await winInput.getForegroundPoe2Identity();
           if (!currentSession() || !id) return false;
+          if (expectedPoe2Hwnd > 0 && Number(String(id).split(':')[0]) !== expectedPoe2Hwnd) return false;
           const fgNow = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
           const extNow = typeof externalAppSeenGen === 'number' ? externalAppSeenGen : 0;
           if (extNow !== extBefore) return false;
@@ -1100,6 +1105,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
       };
       if (startedFocusHandoff) await winInput.focusPoe2(session);
       const postFocusFgGen = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen : 0;
+      const postFocusNonShellGen = typeof nonShellFgEventGen === 'number' ? nonShellFgEventGen : 0;
       const handoffRejected = startedFocusHandoff &&
         (winInput?._lastFocusResult === 'stale' || winInput?._lastFocusResult === 'not-found');
       let inGame = await verifyGameInFront();
@@ -1112,7 +1118,9 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         // Windows can briefly pick its desktop or taskbar in between. Correct that once, and nothing else.
         await new Promise((resolve) => setTimeout(resolve, 60));
         const frontAfterWait = !otherAppInFront ? await winInput.getForegroundOwner() : '';
-        const fgDelta = typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen - postFocusFgGen : 0;
+        const fgDelta = typeof nonShellFgEventGen === 'number'
+          ? nonShellFgEventGen - postFocusNonShellGen
+          : (typeof foregroundTransitionGen === 'number' ? foregroundTransitionGen - postFocusFgGen : 0);
         const extAppSeen = typeof externalAppSeenGen === 'number' && externalAppSeenGen !== startExtGen;
         const shellInFront = !otherAppInFront && !extAppSeen && fgDelta < 2 && frontAfterWait === 'shell';
         if (shellInFront && currentSession()) await winInput.focusPoe2(session);
@@ -1136,6 +1144,7 @@ async function dismissOverlayBackdrop(clickPoint = null) {
     return { ok: false };
   } finally {
     backdropPending = false;
+    winInput?.clearPointPoe2Target?.();
   }
 }
 
@@ -1745,6 +1754,9 @@ winInput.onForegroundChanged((owner = '') => {
   if (owner && owner !== 'shell' && owner !== 'game' && owner !== String(process.pid)) {
     externalAppSeenGen += 1;
   }
+  if (owner !== 'shell') {
+    nonShellFgEventGen += 1;
+  }
   if (focusPollTimer) syncPoe2FocusAndMacros().catch(() => {});
 });
 winInput.onClipboardLost(() => {
@@ -2020,6 +2032,11 @@ async function checkFrontWindow() {
   if (title !== observedForegroundTitle) {
     observedForegroundTitle = title;
     observedAt = ++foregroundTransitionGen;
+    if (typeof backdropPending === 'boolean' && backdropPending && typeof externalAppSeenGen === 'number' &&
+        title && !isPoe2GameTitle(title) && !isOverlayTitle(title) &&
+        (typeof isTransientWindowsShellTitle !== 'function' || !isTransientWindowsShellTitle(title))) {
+      externalAppSeenGen += 1;
+    }
   }
   const gameTitle = isPoe2GameTitle(title);
   const identity = gameTitle && await winInput.getForegroundPoe2Identity({ onTimeout: 'timeout' });
