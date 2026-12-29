@@ -3,6 +3,7 @@
 // Whole-item receipts can report the same field both at the top level
 // and in defense.recovery. Preserve the two measurements independently.
 const labels = {
+  flaskRecovery:'Flask recovery', totalNetRegen:'Total net regeneration',
   netRegen:'Net regeneration', sharedGuardAbsorb:'Guard absorption',
   wardRegen:'Ward regeneration', wardRechargeDelay:'Ward recharge delay',
   esRecharge:'Energy Shield recharge', esRechargeDelay:'Energy Shield recharge delay',
@@ -15,7 +16,14 @@ for (const [resource, name] of Object.entries({life:'Life', mana:'Mana', es:'Ene
   })) labels[resource+suffix]=name+' '+description;
 }
 
-const DEFENSE_KEY=/^(?:avoidance|control)\.([a-z][a-zA-Z0-9_]{0,79})$/;
+// Avoidance chances, thresholds and faster debuff expiration improve as
+// they increase. Stun chance and debuff durations describe the player.
+const lowerFields=new Set(['stunDuration','blockDuration','selfStunChance','stunChance','stunChanceOnSelf',
+  'curseEffectOnSelf','enemyCurseEffect','wardRechargeDelay','esRechargeDelay',
+  'selfFreezeDuration','selfChillDuration','selfShockDuration','selfIgniteDuration','selfBleedDuration','selfPoisonDuration']);
+const lowerIsBetter=field=>lowerFields.has(field) || /(?:Delay|OnSelf|Taken|Penalty)$/.test(field) ||
+  /(?:self|stun|block|ailment|freeze|shock|chill|ignite|bleed|poison).*Duration$/i.test(field);
+const DEFENSE_KEY=/^(?:avoidance|control|recovery)\.([a-z][a-zA-Z0-9_]{0,79})$/;
 const nestedKey=field=>'recovery'+field[0].toUpperCase()+field.slice(1);
 function recoveryStats(snapshot) {
   const source=snapshot?.stats?.stats ?? snapshot?.stats ?? snapshot;
@@ -30,9 +38,10 @@ function recoveryStats(snapshot) {
   }
   // Keep the worker's dimensions separate from similarly named top-level
   // stats. The verifier can also receive a previously projected receipt.
-  for (const section of ['avoidance','control']) {
+  for (const section of ['avoidance','control','recovery']) {
     const values=source?.defense?.[section] ?? snapshot?.stats?.defense?.[section] ?? snapshot?.defense?.[section];
     for (const [field,value] of Object.entries(values || {})) {
+      if (section==='recovery' && (Object.hasOwn(labels,field) || !lowerIsBetter(field))) continue;
       if (/^[a-z][a-zA-Z0-9_]{0,79}$/.test(field) && Number.isFinite(value)) result[section+'.'+field]=value;
     }
   }
@@ -44,22 +53,23 @@ function recoveryStats(snapshot) {
 
 function compareRecovery(before,after,delta) {
   const prior=recoveryStats(before), next=recoveryStats(after);
-  for (const [key,a] of Object.entries(prior)) {
-    const field=DEFENSE_KEY.exec(key)?.[1], b=next[key];
-    if (!field || !Number.isFinite(b) || a===b) continue;
+  function compare(field,label,key) {
+    const a=prior[key], b=next[key];
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a===b) return;
+    // Zero indicates no recharge. Zero stun chance or duration is a real measurement.
+    if (field.endsWith('RechargeDelay') && (a<=0 || b<=0)) return;
+    if (lowerIsBetter(field)) delta(label,a,b,{lowerIsBetter:true});
+    else delta(label,a,b);
+  }
+  for (const key of Object.keys(prior)) {
+    const field=DEFENSE_KEY.exec(key)?.[1];
+    if (!field) continue;
     const label=field.replace(/([a-z])([A-Z])/g,'$1 $2').replaceAll('_',' ').toLowerCase();
-    delta(label[0].toUpperCase()+label.slice(1),a,b);
+    compare(field,label[0].toUpperCase()+label.slice(1),key);
   }
   for (const [field,label] of Object.entries(labels)) {
-    const delay=field.endsWith('Delay');
-    for (const key of [field,nestedKey(field)]) {
-      const a=prior[key], b=next[key];
-      if (!Number.isFinite(a) || !Number.isFinite(b) || a===b) continue;
-      // Zero denotes no recharge, so a change in delay alone proves no gain.
-      if (delay && (a<=0 || b<=0)) continue;
-      if (delay) delta('a shorter '+label,b,a);
-      else delta(label,a,b);
-    }
+    compare(field,label,field);
+    compare(field,label,nestedKey(field));
   }
 }
 

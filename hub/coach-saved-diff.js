@@ -72,7 +72,7 @@ function savedBuildReferences(question) {
   return {text:pieces.join(''),excluded};
 }
 
-const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off)\b/i;
+const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off)\b/i;
 const SAVE_NEGATIVE=/\b(?:not(?!\s+only\b)|cannot|(?:can|won|mustn|shouldn|don|doesn|didn|wouldn|couldn|shan|isn|aren|wasn|weren)['’]t|never|no\s+(?:(?:other|more)\s+)?saved)\b/i;
 function refusedSaveClause(clause) {
   if (SAVE_PRIVACY.test(clause)) return true;
@@ -85,7 +85,7 @@ function refusedSaveClause(clause) {
 }
 
 const OTHER_SAVES=/\bother\s+saved\s+(?:builds?|characters?)\b/i;
-const ALL_SAVES=/\bsaved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/i;
+const ALL_SAVES=/\b(?:the|my|our|any|that|this)\s+saved\s+(?:build|character)\b(?=\s+(?:with|to|for|at\s+all|in|on|from|by|via|is|was|must|should|can|being|shared|sent|loaded|accessed|read|private|confidential)\b)|\bsaved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/i;
 const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
 function refusesAllSavedBuilds(question) {
   const {text,excluded}=savedBuildReferences(question);
@@ -115,10 +115,10 @@ function savedComparisonParts(text) {
     const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
     const left=compare ? value.slice(compare.index+compare[0].length) : value;
     const start=clause.index+value.length-left.length;
-    const separator=compare ? /\b(?:to|with|against|vs|versus|from)\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
+    const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
     const connectors=[...left.matchAll(separator)];
     const qualified=connectors.find(hit=>{
-      const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a)\s+)?/i,'');
+      const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a|an|this|that)\s+)?/i,'');
       return tail.search(SAVE_QUALIFIER)===0;
     });
     const split=qualified || connectors[0] || PARALLEL_COMPARISON.exec(left);
@@ -139,7 +139,7 @@ function savedComparisonParts(text) {
 // Explicit current-character phrases can be either operand. Keep the offsets
 // of the comparison connectors and the saved names on the other side intact.
 function maskCurrentPhrases(text) {
-  return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|match|as\s+(?:much|many|little|few)|and\s+(?:(?:my|our|the)\s+)?(?:saved|other|previous|older|backup|snapshot))\b|[.!?;,\r\n\u0000]|$)/gi,
+  return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|than|match|as\s+(?:much|many|little|few)|and\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:saved|other|previous|older|old|another|backup|snapshot|build|character|save))\b|[.!?;,\r\n\u0000]|$)/gi,
     phrase=>'\u0000'.padEnd(phrase.length));
 }
 
@@ -171,16 +171,20 @@ function isCurrentBuildComparison(question,currentBuildNames,savedBuildNames) {
 }
 
 function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
+  if (!SAVE_QUALIFIER.test(text) && /\bwhich\s+(?:skill|gem|support|weapon|item|flask|charm|ring|amulet|curse|aura|setup)\b/i.test(text)) return true;
   if (!Array.isArray(currentBuildNames) || !currentBuildNames.length) return false;
   if (!/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i.test(text)) return false;
   // A possessive on the first skill does not turn the second skill into a save.
   // Preserve explicit build operands and named opt-outs that disambiguate saves.
   if (!SAVE_QUALIFIER.test(text) && !/\b(?:builds?|characters?|called|named)\b/i.test(text) &&
       !excluded.some(part=>isSaveExclusion(part) && matchSavedBuildNames(part,savedBuildNames,true).length)) {
-    const current=new Set(currentBuildNames.map(coachComparisonName));
-    const candidates=matchSavedBuildNames(text,savedBuildNames?.length ? savedBuildNames : currentBuildNames);
-    if (candidates.length && candidates.every(name=>current.has(coachComparisonName(name))) &&
-        (savedBuildNames?.length || candidates.length>1)) return true;
+    // Either operand can be equipped. The other skill need not be socketed.
+    // Match an operand, not a suffix of a longer label ("Fixture Lightning Spear").
+    const operands=coachComparisonName(text).split(/\b(?:compare|comparing|with|to|against|vs|versus|and|between)\b/);
+    if (operands.some(part=>{
+      const operand=part.trim().replace(/^(?:(?:my|our|the|current|equipped|active) )+/,'')+' ';
+      return currentBuildNames.some(name=>operand.startsWith(coachComparisonName(name)+' '));
+    })) return true;
   }
   if (explicitSavedComparison(text,excluded,savedBuildNames)) return false;
   const question=' '+coachComparisonName(text)+' ';
@@ -234,6 +238,8 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
   const asked=text.toLowerCase().replace(/[\r\n]/g,'\u0000').replace(/\s+/g,' ');
   const parts=savedComparisonParts(asked);
   const masked=maskCurrentPhrases(asked);
+  const explicit=SAVE_QUALIFIER.test(asked);
+  let savedEnd=-1;
   // Rank each occurrence after resolving overlapping labels. A later explicit
   // mention can promote a name, but a refusal vetoes every occurrence.
   const tiers=[new Set(),new Set(),new Set()];
@@ -242,7 +248,14 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
     const part=parts.find(row=>row.start<=index && index<row.end);
     const local=current.has(coachComparisonName(name));
     if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
-    const marked=part && SAVE_QUALIFIER.test(asked.slice(part.start,index));
+    // Bind a qualifier to its own name or a contiguous list of targets.
+    // It cannot authorize an equipped skill mentioned in a later description.
+    const prefix=asked.slice(part?.start ?? 0,index);
+    const direct=/\b(?:(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\s+)["'‘“\[]?$/i.test(prefix);
+    const listed=savedEnd>=0 && /^["'’”\]]?\s*(?:,|,?\s*(?:and|or|with|to|against|vs\.?|versus)\b)\s*["'‘“\[]?$/i.test(asked.slice(savedEnd,index));
+    const marked=direct || listed;
+    if (marked) savedEnd=index+name.length;
+    if (local && !marked && (explicit || /\b(?:my (?:main )?(?:skill|gem|weapon) is|i(?:['’]m| am) using|i (?:run|use))\s*$/i.test(prefix))) return;
     if (namedOnly && !marked) return;
     const qualified=marked || part && index>=part.targetStart;
     tiers[qualified ? 0 : local ? 2 : 1].add(name);

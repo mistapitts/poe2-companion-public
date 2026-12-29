@@ -167,8 +167,11 @@ function activePassiveFilter(build) {
 
 function activeItems(build, set) {
   const equipment=plain(build?.equipped) ? build.equipped : build?.gear || {};
-  return Object.entries(equipment).filter(([slot,item])=>item && item.active!==false &&
+  const jewels=array(build?.jewels).filter(item=>item && item.allocated!==false && item.equipped!==false &&
+    item.active!==false && item.enabled!==false && item.weaponSetActive!==false && onWeaponSet(item,set));
+  const worn=Object.entries(equipment).filter(([slot,item])=>item && item.equipped!==false && item.active!==false &&
     item.weaponSetActive!==false && item.enabled!==false && onWeaponSet({slot:slot.replace(/ Set 2$/i,' Swap')},set)).map(([,item])=>item);
+  return [...worn,...jewels];
 }
 
 // XML supplies IDs. Prefer detailed allocations and their weapon set
@@ -232,7 +235,7 @@ function activeSourcesForBuild(build) {
       if (allocated.has(Number(node?.nodeId))) append(node);
     }
   }
-  for (const field of ['allocatedPassives','passiveNodes','notableNames','anointments','flasks','charms','jewels']) {
+  for (const field of ['allocatedPassives','passiveNodes','notableNames','anointments','flasks','charms']) {
     const passiveField=['allocatedPassives','passiveNodes','notableNames'].includes(field);
     for (const row of array(build?.[field])) if (row?.allocated!==false && row?.active!==false && row?.equipped!==false &&
       (!passiveField || passiveIsActive(row))) append(row);

@@ -1472,7 +1472,10 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
   const spiritIssue=freeAfter!==null && freeAfter<0
     ? 'Spirit reservation (unreserved Spirit '+(finite(before.spiritUnreserved)&&before.spiritUnreserved===freeAfter?'remains at ':'drops to ')+freeAfter+')'
     : array(proof.warnings).some(isSpiritShortageWarning) ? 'Spirit reservation (the local check reports a shortage)' : '';
-  const delta=(label,a,b)=>{if (b<a) regressions.push(label); else if(b>a) gains.push(label);};
+  const delta=(label,a,b,{lowerIsBetter=false}={})=>{
+    if (lowerIsBetter ? b>a : b<a) regressions.push(label);
+    else if (lowerIsBetter ? b<a : b>a) gains.push(label);
+  };
   for (const field of DEFENSES) delta(({life:'Life',energyShield:'Energy Shield',fireRes:'Fire Resistance',coldRes:'Cold Resistance',
     lightningRes:'Lightning Resistance',chaosRes:'Chaos Resistance'})[field],before[field],after[field]);
   const beforeImmune=before.chaosImmune===true || before.chaosInoculation===true;
@@ -1490,7 +1493,7 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
     }
   }
   for (const [label,field] of LOWER_IS_BETTER) {
-    if (finite(before[field]) && finite(after[field])) delta(label,-before[field],-after[field]);
+    if (finite(before[field]) && finite(after[field])) delta(label,before[field],after[field],{lowerIsBetter:true});
   }
   // Keep unmet equipment requirements and lost dependencies visible even when several other stats change.
   const tooHigh=characterLevel===undefined?[]:array(proof.changes).filter(change=>change?.kind==='gear_swap' &&

@@ -3594,10 +3594,13 @@ function createLocalHubServer({
       const name = value=>typeof value==='string' && /^[\p{L}\p{N} .,'’()!+&%-]{1,100}$/u.test(value.trim()) ? value.trim() : '';
       const names = values=>values.length<=24 && values.every(value=>name(typeof value==='string'?value:value?.name))
         ? values.map(value=>name(typeof value==='string'?value:value?.name)) : null;
+      // Catalog placeholders belong only to skill names. Keep item and metric labels strict.
+      const skillName = value => typeof value==='string' && /^[\p{L}\p{N} .,'’()!+&%-]{1,100}(?:: \{\d+\})?$/u.test(value) &&
+        value.length<=100 && !value.includes('..') ? value.trim() : '';
       const readSkills = values => {
         if (!values.length || values.length>100) return null;
         const result=values.map(value=>{
-          const label=name(value?.name || value?.skillName), metric=name(value?.metric || value?.metricLabel);
+          const label=skillName(value?.name || value?.skillName), metric=name(value?.metric || value?.metricLabel);
           const n=value?.value ?? value?.dps, index=value?.socketGroupIndex;
           return label && metric && Number.isFinite(n) && typeof value.enabled==='boolean' &&
             (index===undefined || Number.isSafeInteger(index) && index>=1 && index<=100)
@@ -3611,7 +3614,7 @@ function createLocalHubServer({
           'life','energyShield','es','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
           'averageDamage','totalDps','totalDotDps','totalEhp','ehp','armour','evasion','blockChance','deflectChance','deflection','ward','mana','manaRegen',
           'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','lifeRegen','esRegen',
-          'esRecharge','esRechargeDelay','esLeech','lifeLeech','wardRegen','manaLeech','deflectEffect','armourToEle',
+          'esRecharge','esRechargeDelay','esLeech','lifeLeech','wardRegen','manaLeech','flaskRecovery','totalNetRegen','deflectEffect','armourToEle',
           'evadeChance','projectileEvadeChance','fireResMax','coldResMax','lightningResMax','chaosResMax',
           'speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
@@ -4278,14 +4281,22 @@ Return STRICT JSON ONLY (no markdown fences):
               };
             })
         : [];
-      const advice=[writtenAnswer,...safeClarifying.flatMap(c=>[c.question,...c.quickReplies]),...replyLabels(parsed?.quickReplies)]
-        .filter(Boolean).join('\n');
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
-      const proof = checkCoachTradeOff({ answer: advice ? [advice,...summaries].join('\n') : '', question, changes: parsed?.changes,
+      const evidence={build:verificationBuild,lookups:gemLookups,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet};
+      const verification=verifyCoachRecommendations({...evidence,answer:writtenAnswer,summaries,changes:parsed?.changes});
+      // Unselected choices can introduce risks, but cannot change this plan or each other.
+      const alternatives=new Set([...safeClarifying.flatMap(c=>[c.question,...c.quickReplies]),...replyLabels(parsed?.quickReplies)]);
+      const warnings=new Map(verification.warnings.map(w=>[w.code+':'+w.message,w]));
+      for (const answer of alternatives) {
+        const extra=verifyCoachRecommendations({...evidence,answer,changes:[]});
+        for (const w of extra.warnings) warnings.set(w.code+':'+w.message,w);
+        verification.blockRecommendations ||= extra.blockRecommendations;
+        verification.ok &&= extra.ok;
+      }
+      verification.warnings=[...warnings.values()];
+      const proof = checkCoachTradeOff({ answer: [writtenAnswer,...summaries].filter(Boolean).join('\n'), question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const verification=verifyCoachRecommendations({build:verificationBuild,lookups:gemLookups,answer:advice,summaries,
-        changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const checkedAnswer=proof.blocked || verification.blockRecommendations
         ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
@@ -4312,7 +4323,7 @@ Return STRICT JSON ONLY (no markdown fences):
       ])].slice(0, 20);
       const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedPrimary);
-      const showWarnings=Boolean(writtenAnswer || safeClarifying.length);
+      const showWarnings=Boolean(writtenAnswer || alternatives.size);
       let nextSimFollowupToken = '';
       if (rawSims.length > 0 && canRequestMoreSims) {
         pruneCoachSimTurnBindings();

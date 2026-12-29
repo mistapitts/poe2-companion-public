@@ -5405,3 +5405,110 @@ test('RC30 numeric XML passive differences identify bundled notables on both sid
   assert.match(diff.text,/Notables found only in the current details: Casting Cascade/);
   assert.match(diff.text,/Notables found only in the saved details: Growing Peril.*Short Temper/);
 });
+
+test('Saved comparisons honor singular refusals and separate current skills from named targets',()=>{
+  const {findMentionedSavedBuilds,refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
+  const find=question=>findMentionedSavedBuilds(question,['Storm','Spark','Arc'],{currentBuildNames:['Spark']});
+  const compare='Compare my saved build Storm to my current build. ';
+  for (const refusal of ['Do not share the saved build with the AI.',"Don't send this saved character to anyone.",
+    'Block sharing my saved build with the assistant.']) {
+    assert.ok(refusesAllSavedBuilds(compare+refusal),refusal);
+    assert.deepEqual(find(compare+refusal),[]);
+  }
+  for (const [question,expected] of [
+    [compare+'Do not share my saved build called Arc with the AI.',['Storm']],
+    [compare+"Don't send my saved build Arc to anyone.",['Storm']],
+    ['Compare my block chance with my saved build Storm.',['Storm']],
+    ['Compare my block duration and spell block with my saved build Storm.',['Storm']],
+    ['Compare my Spark with Arc for boss DPS. Which skill should I use?',[]],
+    ['Compare my Spark to Arc for bosses.',[]],
+    ['Compare Arc vs Spark.',[]],
+    ['Compare my saved build Storm with my current build. My main skill is Spark.',['Storm']],
+    [compare+"I'm using Spark.",['Storm']],
+    [compare+'I run Spark.',['Storm']],
+    ['Compare my saved builds Storm and Spark.',['Storm','Spark']],
+    ['Compare my current build and the build called Storm.',['Storm']],
+    ['Compare my current build and my build named Storm.',['Storm']],
+  ]) assert.deepEqual(find(question),expected,question);
+});
+
+test('Megalomaniac grants the same conditional passives as an equipped amulet',()=>{
+  const {activeSourcesForBuild,formatCoachContext,buildConditionSatisfactionSummary}=require('../hub/coach-context');
+  const names=['Short Temper','Focused Thrust','Growing Peril'];
+  const jewel={name:'Megalomaniac',allocated:true,explicitMods:names.map(name=>'Allocates '+name)};
+  const own={jewels:[jewel]};
+  for (const name of names) assert.ok(activeSourcesForBuild(own).includes(name));
+  const summary=buildConditionSatisfactionSummary(own);
+  assert.ok(summary.length);
+  assert.deepEqual(summary,buildConditionSatisfactionSummary({equipped:{Amulet:jewel}}));
+  const context=formatCoachContext({build:own,question:'Which passives work?'});
+  for (const expected of [/Q04/,/Q06.*Growing Peril/,/Short Temper.*no_source_found/,/Focused Thrust.*disputed_check_needed/]) assert.match(context,expected);
+  for (const flag of ['equipped','active','allocated','enabled']) {
+    const off={jewels:[{...jewel,[flag]:false}]};
+    assert.deepEqual(buildConditionSatisfactionSummary(off),[]);
+    assert.ok(!activeSourcesForBuild(off).includes('Growing Peril'));
+  }
+});
+
+const defenseChanges=[
+  ['control','selfStunChance',0,25],['avoidance','stunChance',0,25],['control','stunChanceOnSelf',0,25],
+  ['control','stunDuration',0.3,0.6],['control','blockDuration',0.2,0.4],['control','curseEffectOnSelf',0.6,1],
+  ['control','enemyCurseEffect',0.8,1],['control','selfFreezeDuration',0,2],['avoidance','damageTaken',0,1],
+  ['recovery','regenPenalty',0,5],['recovery','wardRechargeDelay',1,2],['recovery','esRechargeDelay',1,2],
+  ['recovery','flaskRecovery',1000,500],['recovery','totalNetRegen',120,-40],
+];
+const catalogSkills=['Spectre: {0}','Companion: {0}','Soul Crystal: {0}'].map((name,i)=>({
+  name,socketGroupIndex:i+10,enabled:true,metric:'DPS',value:10,
+}));
+
+test('RC31 whole-item proof keeps catalog skill names and compares defensive losses in the correct direction',async t=>{
+  for (const [section,field,a,b] of defenseChanges) {
+    for (const [before,after,expected] of [[a,b,['net_swap_worse']],[b,a,[]]]) {
+      const proof=positiveRingProof();
+      proof.skills={before:[...proof.skills.before,...catalogSkills],after:[...proof.skills.after,...catalogSkills]};
+      proof.before.defense={[section]:{[field]:before}};
+      proof.after.defense={[section]:{[field]:after}};
+      const {result}=await askWithSims(t,{...ringPlan,simulationResults:[proof]});
+      assert.deepEqual(result.verificationWarnings.map(w=>w.code),expected,field);
+      assert.equal(result.recommendationBlocked,expected.length>0);
+    }
+  }
+  for (const name of ['Spectre:\n{0}','https://example.test','../Spectre','<Spectre>']) {
+    const proof=positiveRingProof();
+    proof.skills={...proof.skills,after:[...proof.skills.after,{...catalogSkills[0],name}]};
+    const {result}=await askWithSims(t,{...ringPlan,simulationResults:[proof]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gear_unverified'),name);
+  }
+});
+
+test('RC31 requests for future permission do not enable a search',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const question of [
+    'Search the web for Spark after you ask me.',
+    'Search the web for Spark after you check with me.',
+    'Search the web for Spark after you explicitly confirm with me.',
+  ]) {
+    await hub.ask({question,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined,question);
+  }
+});
+
+test('RC31 unselected replies cannot reassign the written recommendation to a different set',async t=>{
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...rc13Curse(78,137),weaponSets:[1,2]}]};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
+  const simulationResults=simRequests.map(request=>({...request,ok:true,characterName:own.characterName,
+    weaponSetApplied:true,measuredWeaponSet:request.weaponSet,weaponSetCount:2,stats:{...own.stats,int:request.weaponSet===1?150:95}}));
+  const answer='Upgrade Elemental Weakness to level 18.';
+  const quickReplies=['Keep both sets','Restrict Elemental Weakness to Weapon Set 1'];
+  const question='What should I change?';
+  for (const response of [{answer,quickReplies},{answer,clarifyingQuestions:[{question:'Which set?',quickReplies}]},
+    {answer:'Keep the gear.',clarifyingQuestions:[{question:answer,quickReplies}]},
+    {answer:'Keep the gear.',quickReplies:[answer,...quickReplies,answer]}]) {
+    const hub=await makeHub(t,{response:call=>call===1?{answer:'',simRequests}:response});
+    const first=await hub.ask({build:own,question});
+    const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,simulationResults});
+    assert.equal(result.recommendationBlocked,true);
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.required,w.available]),[['gem_attribute_shortfall',137,95]]);
+  }
+});
