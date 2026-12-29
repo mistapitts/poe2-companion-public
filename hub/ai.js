@@ -865,7 +865,7 @@ const WEB_METHOD = String.raw`(?:(?:web|online|live|external|internet)\s+(?:sear
 const WEB_DENIAL = String.raw`(?:not\s+(?:authori[sz]ed|allowed|permitted|approved|enabled|ok(?:ay)?)|unauthori[sz]ed|disallowed|forbidden|prohibited|disabled|off(?:[\s-]+limits)?|declined|denied|refused)`;
 const WEB_METHOD_PROHIBITED = new RegExp(String.raw`\b`+WEB_METHOD+String.raw`(?:\s*[:=–—]\s*|\s+)(?:(?:is|are|remains?|stays?|(?:must|should|will)\s+be)\s+)?`+WEB_DENIAL+String.raw`\b`,'i');
 const WEB_METHOD_OPT_OUT = new RegExp(String.raw`\b(?:(?:decline|refuse|reject|deny|forbid|disallow|prohibit|revoke|veto|block|disable|skip|forgo|opt\s+out\s+of|turn\s+off)\s+(?:(?:any|all|the|using|to\s+(?:use|(?:allow|permit|authori[sz]e)(?:\s+you\s+to)?))\s+){0,4}|(?:no|without|zero|never\s+use)\s+(?:(?:any|the)\s+)?)`+WEB_METHOD+String.raw`\b(?!\s+(?:version|app|client|build|planner|tool)\b)`,'i');
-const WEB_NO_ACCESS = /\b(?:(?:do\s+not|must\s+not|should\s+not|never|without|not\s+(?:allowed|permitted|authori[sz]ed)\s+to)\s+(?:go|going)\s+online|(?:leave|keep)\s+(?:the\s+)?(?:web|internet|online\s+sources?|external\s+sources?)\s+out(?:\s+of\b|(?=[.!?;]|$)))\b/i;
+const WEB_NO_ACCESS = /\b(?:(?:(?:do|must|should|will|would|can|could)\s+not|never|without|not\s+(?:allowed|permitted|authori[sz]ed)\s+to)\s+(?:(?:want|wish|prefer|expect|allow|permit)\s+(?:(?:that\s+)?(?:you|the\s+(?:coach|assistant))(?:\s+to)?\s+)?|(?:for\s+)?(?:you|the\s+(?:coach|assistant))\s+to\s+)?(?:go|going)\s+online|(?:leave|keep)\s+(?:the\s+)?(?:web|internet|online\s+sources?|external\s+sources?)\s+out(?:\s+of\b|(?=[.!?;]|$)))\b/i;
 const FIRST_PERSON = /\b(?:i|we)(?=\s|['’]|$)/i;
 const SELF_SEARCH_RE = /\b(?:i|we)\b[^.!?;\r\n]{0,130}\b(?:search|look(?:\s+(?:it|this|that))?\s+(?:up|online)|browse|check|verify|read|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
@@ -949,7 +949,8 @@ const SEARCH_CONDITION_CLAUSE=/(?:^|[,;.!?—–]\s*|\bbut\s+)(?:subject\s+to|pe
 const SEARCH_BILLING_GATE=/\b(?:if|unless|only(?:\s+(?:if|when|once|after|with))?|provided(?!\s+(?:by|for|in|on|to|with|from)\b))\s+[^.!?;\r\n]{0,105}\b(?:cost\w*|charg\w*|surcharg\w*|fees?|tariffs?|bill\w*|expens\w*|paid|pay\w*|spend\w*|credits?|quota|free|extra|money)\b|\b(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:surcharges?|tariffs?|expenses?|fees?|charges?|costs?|billing)\b/i;
 const LOOKUP_SCHEDULED_DATE=/\b(?:(?:on|by|after|until|before|starting(?:\s+on)?|from)\s+(?:(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)|20\d{2}-\d{2}-\d{2}\b|(?:on|next|this|until|after|by)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)(?!['’])/i;
 const LOOKUP_SCHEDULED_CLOCK=/\b(?:at|after|before|by|until)\s+(?:\d{1,2}(?::[0-5]\d)?\s*(?:[ap]m\b|[ap]\.m(?:\.|(?=\W|$)))|(?:[01]?\d|2[0-3]):[0-5]\d\b|noon\b|midnight\b)|\b(?:after|before|until)\s+(?:(?:my|our|the)\s+)?(?:lunch|dinner|work|stream|reset|maintenance)\b|\b(?:this|tomorrow)\s+(?:morning|afternoon|evening|night)\b/i;
-const LOOKUP_PLAYER_MILESTONE=/\b(?:when|once|after|until)\s+(?:i|we|you|(?:my|our|the)\s+character)\s+(?:hit|reach|finish|get\s+to|complete|unlock|enter|start|clear|beat|kill|level)(?:s|es)?\b/i;
+const LOOKUP_PLAYER_MILESTONE=/\b(?:when|once|after|until)\s+(?:(?:i|we|you)(?:'(?:m|re|ve|ll)|\s+(?:am|are|have|will))?|(?:my|our|the)\s+character(?:\s+(?:is|has|will))?)\s+(?:(?:finally|already|just|successfully)\s+){0,3}(?:(?:hit|reach|finish|get\s+to|complete|unlock|enter|start|clear|beat|kill)(?:s|es|ed|d|ing)?|got\s+to|(?:be\s+)?level(?:\s+\d{1,3}|(?:s|ed|ing)?\s+(?:up|to)\b)|(?:be\s+)?(?:in|at)\s+(?:maps|endgame|level\s+\d{1,3}))\b/i;
+const LOOKUP_PERIOD_BOUNDARY=/\b(?:at|by|until|after)\s+the\s+(?:end|start|beginning)\s+of\s+(?:the|this|next|my|our)\s+(?:day|week|month|year|season|session|league|campaign)\b|\b(?:after|until|following|once)\s+(?:the\s+)?next\s+(?:patch|update|league|season|reset|release)\b(?!['’])/i;
 const LOOKUP_VERSION_MILESTONE=/\b(?:when|once|after|until)\s+(?:(?:patch|version)\s+)?\d+(?:\.\d+){1,4}\s+(?:comes?\s+out|is\s+(?:out|live)|goes?\s+live|releases?|drops?|launch(?:es)?|arrives?)\b/i;
 const LOOKUP_ORDINAL_DAY=/\b(?:on|by|after|until|before|starting\s+on)\s+the\s+\d{1,2}(?:st|nd|rd|th)\b(?!['’])/i;
 const LOOKUP_GAME_SPEND=/\b(?:spend|pay|budget)(?:s|ing)?\s+(?:up\s+to\s+)?\d+(?:[.,]\d+)?\s+(?:div(?:ine)?s?(?:\s+orbs?)?|ex(?:alted)?s?(?:\s+orbs?)?|chaos(?:\s+orbs?)?|gold|mirrors?(?:\s+of\s+kalandra)?)\b/gi;
@@ -967,7 +968,7 @@ function defersCoachLookup(text) {
       LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(billingText) || SEARCH_APPROVAL_GATE.test(text) ||
       SEARCH_BILLING_GATE.test(billingText) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||
       LOOKUP_SCHEDULED_CLOCK.test(text) || LOOKUP_ORDINAL_DATE.test(text) || LOOKUP_ORDINAL_DAY.test(text) ||
-      LOOKUP_SCHEDULED_PERIOD.test(text) || futureYear) return true;
+      LOOKUP_SCHEDULED_PERIOD.test(text) || LOOKUP_PERIOD_BOUNDARY.test(text) || futureYear) return true;
   // A time question may be the object: "find out when the league starts."
   // Mask only a clearly introduced question object, never a trailing condition.
   const timing=text.replace(/\b(?:for|about|find\s+out|tell\s+me|check)\s+(?=when\b)/gi,'$&the date ');
@@ -983,6 +984,9 @@ const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't"
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
   "wasn't":'was not',"weren't":'were not'});
 const WEB_HISTORY_RE = /\b(?:last\s+(?:time|answer|reply|response|message|turn|search)|earlier\s+(?:answer|reply|response|message|turn|search)|yesterday)\b|(?:^|[,:]\s*)(?:(?:why|when|what|where|how)\s+)?(?:did|didn't|have|haven't|had|hadn't)\s+(?:you|we|i|the\s+(?:coach|model))\b/i;
+// A reported past instruction does not consent on this turn. Other sentences
+// can still independently give a fresh directive.
+const REPORTED_WEB_REQUEST=/\b(?:i|we|you)\s+(?:(?:have|had|once|previously|earlier|before|yesterday|last\s+time)\s+){0,4}(?:asked|told|wanted|requested|instructed)\s+(?:(?:you|me|us|the\s+(?:coach|assistant|app))\s+)?(?:(?:previously|earlier|before|yesterday|last\s+time)\s+)?to\s+(?:search|browse|google|look\s+up|check|verify)\b/i;
 const BUILD_ONLINE_RE = /\b(?:com(?:e|es|ing)|came|go(?:es|ing)?|went|get(?:s|ting)?)\s+(?:(?:fully|back|only|really|finally)\s+)*online\b/gi;
 // A report about what the player did is not a request for the model to do it.
 const PAST_COACH_WEB_RE = /\b(?:I|we)\s+(?:(?:have|had|just|already|recently|previously|usually|often)\s+)*(?:read|checked|saw|searched|browsed|looked up|use|used|search|browse|check|research|verify|look up|google|do|run|perform)\b/gi;
@@ -1014,13 +1018,16 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
         webUtterances(raw).some(part=>part.split(WEB_CLAUSE_BOUNDARY).some(clause=>
           LOOKUP_TIMING_ONLY.test(clause) || WEB_TOPIC_RE.test(clause) && FUTURE_LOOKUP.test(clause) ||
           CLAUSE_PERMISSION_OR_DELAY.test(clause.trim()) || CLAUSE_LOCAL_SOURCE.test(clause.trim()))))) return true;
+  // "Go online" may describe gameplay, but not when it is the object of
+  // an explicit refusal. Inspect access refusals before masking build idioms.
+  if (WEB_NO_ACCESS.test(raw)) return true;
   const q=raw.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ');
   const utterances=webUtterances(q);
   const refusedReply=WEB_CONVERSATIONAL_NO_RE.test(q) && WEB_TOPIC_RE.test(q) ||
     utterances.some((part,i)=>(SHORT_WEB_NO_RE.test(part) || WEB_ELLIPTIC_NO_RE.test(part)) &&
       (i>0 && WEB_TOPIC_RE.test(utterances[i-1]) || WEB_ELLIPTIC_NO_RE.test(part) && WEB_TOPIC_RE.test(q)));
   return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) ||
-    WEB_METHOD_PROHIBITED.test(q) || WEB_METHOD_OPT_OUT.test(q) || WEB_NO_ACCESS.test(raw) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
+    WEB_METHOD_PROHIBITED.test(q) || WEB_METHOD_OPT_OUT.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
     SELF_SEARCH_RE.test(q) || SKIP_THIS_SEARCH_RE.test(q) || REFUSED_VERIFY_RE.test(q) ||
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
@@ -1076,6 +1083,7 @@ function coachSearchDirection(question) {
   const directive=/^\s*(?:(?:then|and|so|also|but|please|kindly|just|now|first|next|quickly|yes|sure|okay|go ahead and|hey coach|coach)\b[\s,:-]*)*(?:(?:can|could|would|will|may)\s+you\s+(?:(?:please|quickly|also|just)\s+)*|you\s+(?:can|may|should)\s+(?:(?:please|quickly|also|just)\s+)*|(?:please\s+)?(?:make sure|be sure|feel free)\s+to\s+)?$/i;
   for (const [i,sentence] of utterances.entries()) {
     const clause=sentence.text.trim().replace(EXPLICIT_HANDOFF,'').replace(UNCERTAIN_PREFACE,'');
+    if (REPORTED_WEB_REQUEST.test(clause)) { direction.reported=true; continue; }
     if (WEB_HISTORY_RE.test(clause)) continue;
     if (WEB_TOPIC_RE.test(clause) && (SEARCH_META_RE.test(clause) || WEB_LOOKUP_META.test(clause) || WEB_CAPABILITY.test(clause) || WEB_PERMISSION_QUESTION.test(clause) || LOOKUP_COST_QUESTION.test(clause)) ||
         WEB_TOPIC_RE.test(q) && WEB_PERMISSION_QUESTION.test(clause) && /\b(?:it|that|this|the\s+option)(?:\s+on)?\s*\??$/i.test(clause)) {
@@ -1135,9 +1143,9 @@ function coachWebConsent(question,requested) {
   // Remove only that conversational preface; any condition in the turn still wins.
   question=question.replace(/^\s*wait\s*[,—–]\s*actually\s*,?\s+(?=(?:(?:please|now)\s+)*(?:search|browse|look\s+up|check|verify)\b)/i,'');
   if (refusesCoachWebSearch(question,{webOnly:true})) return false;
-  const {finalCoach,player,unacceptedOffer,capability,postponed}=coachSearchDirection(question);
+  const {finalCoach,player,unacceptedOffer,capability,postponed,reported}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
-    ((finalCoach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer));
+    ((finalCoach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer && !reported));
 }
 
 async function runPublicModelCouncil({

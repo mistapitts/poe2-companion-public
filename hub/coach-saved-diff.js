@@ -1,5 +1,5 @@
 'use strict';
-const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, coachWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
+const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, coachWeaponSet, coachActiveWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
 const { coachItemModLines } = require('./coach-action-verifier');
 
 // Read-only projections. A current question may identify a saved label but
@@ -284,7 +284,10 @@ function skillShape(build, hasThirdSet) {
       }
       return [...byName.values()].sort((a,b)=>compare(a.name,b.name));
     };
-    const supports = merge([...array(group.gems).filter(g=>g?.isSupport===true),...array(group.supports)]);
+    const activeGemNames=new Set([...array(group.gems),...array(group.otherActiveGems),main]
+      .filter(row=>row?.isSupport===false).map(row=>norm(nameOf(row))));
+    const supports = merge([...array(group.gems).filter(g=>g?.isSupport===true),...array(group.supports)]
+      .filter(row=>row?.isSupport!==false && !activeGemNames.has(norm(nameOf(row)))));
     const otherGems = merge([...array(group.gems).filter(g=>g?.isSupport!==true && norm(nameOf(g))!==norm(label)),
       ...array(group.otherActiveGems)]);
     // Normalize each build separately. Set III alone is unavailable without
@@ -309,8 +312,9 @@ function skillShape(build, hasThirdSet) {
     nameOf(selected?.activeSkill)||quote(selected?.displayLabel||selected?.label,100);
   const activeIndex=selected?.mainActiveSkill ?? build?.mainActiveSkill ?? section?.mainActiveSkill;
   const subIndex=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
-  const recorded=selected?.mainActiveSkillName || build?.mainActiveSkillName || section?.mainActiveSkillName;
-  const subName=quote(selected ? savedMainActiveSkillName(selected,subIndex,recorded) : recorded,100);
+  const recorded=build?.mainActiveSkillName || section?.mainActiveSkillName || selected?.mainActiveSkillName;
+  const reviewedSet=coachActiveWeaponSet(build,null) ?? coachActiveWeaponSet(section,null);
+  const subName=quote(selected ? savedMainActiveSkillName(selected,subIndex,recorded,reviewedSet) : recorded,100);
   const triggerName=selected?.isMetaGroup || /(?:→|->)/.test(name)
     ? nameOf(selected?.activeSkill) || name.split(/\s+(?:→|->)\s+/)[0] : '';
   return {rows,complete,main:(name||index!==null)?{name:triggerName || name,index,subName,subIndex}:null};

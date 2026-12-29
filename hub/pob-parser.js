@@ -4,7 +4,7 @@ const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 18;
+const POB_PARSER_VERSION = 19;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1459,9 +1459,9 @@ function coachWeaponSet(slot) {
   return null;
 }
 
-function coachActiveWeaponSet(data) {
-  const set = data?.measuredWeaponSet ?? data?.activeWeaponSet;
-  return [1, 2, 3].includes(set) ? set : data?.useSecondWeaponSet === true ? 2 : 1;
+function coachActiveWeaponSet(data, fallback=1) {
+  const set = [data?.measuredWeaponSet,data?.activeWeaponSet].find(value=>[1,2,3].includes(value));
+  return set ?? (data?.useSecondWeaponSet === true ? 2 : data?.useSecondWeaponSet === false ? 1 : fallback);
 }
 function hasBondedRunes(build) {
   const activeSet = coachActiveWeaponSet(build);
@@ -1533,17 +1533,20 @@ function isMetaTriggerGem(g) {
 // A socket-group choice is an index among enabled active skills, not all
 // sockets. Support gems never take a slot in this ordering. Use saved name
 // metadata when available, and leave choices without a reported name unknown.
-function savedMainActiveSkillName(group, index=group?.mainActiveSkill, reported=group?.mainActiveSkillName) {
+function savedMainActiveSkillName(group, index=group?.mainActiveSkill, reported=group?.mainActiveSkillName, reviewedSet=null) {
   const indexKnown=Number.isSafeInteger(index) && index>=1 && index<=100;
   const name=value=>typeof value==='string'?value.trim().slice(0,100):'';
   const selectedName=name(reported);
-  if (!group || group.enabled===false || Array.isArray(group.weaponSets) && !group.weaponSets.length ||
-      !indexKnown && !selectedName) return '';
+  const boundSet=coachWeaponSet(group?.slot);
+  const groupAllows=set=>(!boundSet || boundSet===set) &&
+    (Array.isArray(group?.weaponSets)?group.weaponSets.includes(set):![1,2,3].includes(group?.weaponSet) || group.weaponSet===set);
+  const groupSets=(reviewedSet===null?[1,2,3]:[reviewedSet]).filter(groupAllows);
+  if (!group || group.enabled===false || !groupSets.length || !indexKnown && !selectedName) return '';
   const list=Array.isArray(group.gems)?group.gems:[];
   const others=Array.isArray(group.otherActiveGems)?group.otherActiveGems:[];
   const rows=[...list,...others,group.activeSkill].filter(gem=>gem && gem.isSupport!==true && name(gem.name));
-  const enabled=gem=>gem?.enabled!==false && (!Array.isArray(gem?.weaponSets) || gem.weaponSets.some(
-    set=>[1,2,3].includes(Number(set)) && (!Array.isArray(group.weaponSets) || group.weaponSets.includes(Number(set)))));
+  const enabled=gem=>gem?.enabled!==false && groupSets.some(set=>
+    Array.isArray(gem?.weaponSets)?gem.weaponSets.includes(set):![1,2,3].includes(gem?.weaponSet) || gem.weaponSet===set);
   const identifiable=gem=>gem && rows.filter(row=>name(row.name).toLowerCase()===name(gem.name).toLowerCase()).every(enabled);
   const recorded=rows.find(gem=>name(gem.name).toLowerCase()===selectedName.toLowerCase());
   if (selectedName && identifiable(recorded)) return name(recorded.name);
@@ -1619,6 +1622,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const skillSource = activeXmlSet(skillsNode, 'SkillSet', skillsNode?.attrs.activeSkillSet) || skillsNode;
   let groupIdx = 0;
   const isSupportGemAttr = (ga, gName) => {
+    if (ga.isSupport==='true' || ga.isSupport==='false') return ga.isSupport==='true';
     const sid = String(ga.skillId || '');
     const gid = String(ga.gemId || '');
     // PoB2 uses SkillGem for both kinds. Support is a token in effect and gem IDs,
@@ -1686,7 +1690,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         displayLabel,
         slot: sa.slot || '',
         enabled: enabled && primaryActive.enabled !== false,
-        weaponSets:setsFor(sa).filter(set=>!Array.isArray(primaryActive.weaponSets) || primaryActive.weaponSets.includes(set)),
+        weaponSets:visibleSets,
         mainActiveSkill,
         mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive,enabled,weaponSets:visibleSets,isMetaGroup},mainActiveSkill),
         isMetaGroup,
@@ -1792,9 +1796,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const main=coachDefaultSkill({skills,passiveNodes,activeWeaponSet:selected,mainSocketGroup:mainGroupIdx},selected);
   const mainSkillGroup=main?.group || null;
   const mainSkillName=main?.evidence.display || (!skills.length?skillDpsBreakdown[0]?.name:'') || 'Unknown Skill';
-  const recorded=mainSkillGroup?.mainActiveSkillName;
-  const enabledNames=main?[main.evidence.primary.name,...main.evidence.aliases]:[];
-  const mainActiveSkillName=enabledNames.includes(recorded)?recorded:main?.evidence.aliases[0] || main?.evidence.primary.name || '';
+  const mainActiveSkillName=main
+    ? savedMainActiveSkillName(mainSkillGroup,mainSkillGroup.mainActiveSkill,mainSkillGroup.mainActiveSkillName,main.set) ||
+      main.evidence.aliases[0] || main.evidence.primary.name
+    : '';
   const measuredSet=main?.set ?? selected;
   const passiveWeaponSets = new Map();
   const weaponSetNodes = {};
@@ -3218,7 +3223,8 @@ function coachSkillEvidence(group,set) {
   const labelled=value=>detailed.get(key(value))?.gem ?? (typeof value==='string'?{name:value}:value);
   const primary=group.activeSkill;
   if (!active(primary)) return null;
-  const supports=[...new Map([...links,...gemRows.filter(gem=>gem?.isSupport===true)].filter(active)
+  const supports=[...new Map([...links,...gemRows.filter(gem=>gem?.isSupport===true)]
+    .filter(gem=>active(gem) && gem?.isSupport!==false && labelled(gem)?.isSupport!==false)
     .map(gem=>[key(gem),labelled(gem)])).values()];
   const aliases=[...new Set([...list(group.triggeredSkills),...other].filter(active).map(name))];
   // A raw display label may list inactive siblings, so build it from eligible names when we have them.

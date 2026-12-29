@@ -12,7 +12,7 @@ const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const {
   POB_PARSER_VERSION, looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild,
   hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
-  savedMainActiveSkillName, coachDefaultSkill,
+  savedMainActiveSkillName, coachDefaultSkill, coachActiveWeaponSet,
 } = require('../hub/pob-parser');
 const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
@@ -336,10 +336,14 @@ function projectCoachSavedSnapshot(saved,label) {
     const root=gem(group.activeSkill);
     const displayName=coachLine(group.displayLabel || group.label,100);
     const supports=coachRows(group.supports), activeGems=coachRows(group.otherActiveGems), gems=coachRows(group.gems);
-    const supportRows=supports.slice(0,20).map(gem).filter(Boolean);
+    const activeGemNames=new Set([...gems,...activeGems,group.activeSkill].filter(row=>row?.isSupport===false)
+      .map(row=>coachLine(row.name,100).toLowerCase()));
+    const supported=supports.filter(row=>row?.isSupport!==false &&
+      !activeGemNames.has(coachLine(typeof row==='string'?row:row?.name,100).toLowerCase()));
+    const supportRows=supported.slice(0,20).map(gem).filter(Boolean);
     const otherRows=activeGems.slice(0,20).map(gem).filter(Boolean);
     const gemRows=gems.slice(0,24).map(gem).filter(Boolean);
-    if (!root&&!displayName || group.activeSkill&&!root || supportRows.length!==supports.length ||
+    if (!root&&!displayName || group.activeSkill&&!root || supportRows.length!==supported.length ||
         otherRows.length!==activeGems.length || gemRows.length!==gems.length) {
       skillsComplete=false;
       return [];
@@ -393,14 +397,15 @@ function projectCoachSavedSnapshot(saved,label) {
   const selected=mainSocketGroup===undefined?null:skills.find(row=>row.socketGroupIndex===mainSocketGroup);
   const rawChoice=selected?.mainActiveSkill ?? saved.mainActiveSkill;
   const mainActiveSkill=Number.isSafeInteger(rawChoice)?coachNumber(rawChoice,1,100):undefined;
+  const reviewedSet=coachActiveWeaponSet(saved,null);
   const mainActiveSkillName=coachLine(selected ? savedMainActiveSkillName(selected,mainActiveSkill,
-    selected.mainActiveSkillName || saved.mainActiveSkillName) : saved.mainActiveSkillName,100);
+    saved.mainActiveSkillName || selected.mainActiveSkillName,reviewedSet) : saved.mainActiveSkillName,100);
   const version=coachNumber(saved.parserVersion,1,1000);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     ...(version===undefined?{}:{parserVersion:version}),...(saved.coachMutationEvidence===1?{coachMutationEvidence:1}:{}),
     ...(mainSocketGroup===undefined?{}:{mainSocketGroup}),...(mainSkillName?{mainSkillName}:{}),
     ...(mainActiveSkill===undefined?{}:{mainActiveSkill}),...(mainActiveSkillName?{mainActiveSkillName}:{}),
-    ...(weaponSetCount===null?{}:{weaponSetCount}),
+    ...(weaponSetCount===null?{}:{weaponSetCount}),...(reviewedSet===null?{}:{measuredWeaponSet:reviewedSet}),
     passives:{allocatedCount:coachNumber(tree.allocatedCount ?? tree.totalAllocated ?? saved.passiveNodeCount,0,10000),
       nodeIds:[...ids].slice(0,1500),nodes,notableNames:strings(saved.notableNames,200,100),truncated:treeTruncated,
       ...(weaponSetNodes ? {weaponSetNodes} : {})}};
