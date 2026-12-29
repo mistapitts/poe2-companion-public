@@ -1,4 +1,5 @@
 'use strict';
+const { anoints: itemAnoints } = require('./coach-anoints');
 const { UNCOUNTED_PASSIVE_NODES, inferFlaskType, hasThirdWeaponSet, coachWeaponSet, coachActiveWeaponSet, savedMainActiveSkillName } = require('./pob-parser');
 const { coachItemModLines } = require('./coach-action-verifier');
 
@@ -40,16 +41,21 @@ function savedBuildReferences(question) {
     .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
   // Refused clauses do not authorize a scan. Their names are also vetoed
   // if an earlier part of the same turn named them affirmatively.
-  const text=masked.replace(/(^|[.!?;\r\n,]\s*|\s+\b(?:and|but|then)\s+)((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we)\s+)?(?:(?:(?:do|would|should|must|can|may)\s+not|(?:don|wouldn|shouldn|mustn|can)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:(?:want|need|ask|allow|permit|authori[sz]e)\s+(?:you\s+)?(?:to\s+)?)?(?:load|open|read|use|compare|attach|include|review|look\s+at|reference|refer\s+to)\b|(?:ignore|skip|omit|exclude|leave\s+out)\b)[^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/gi,
+  const text=masked.replace(REFUSED_SAVE_CLAUSE,
     (_whole,boundary,refusal)=>{excluded.push(refusal);return boundary+'\u0000';})
     .replace(/(?:^|[\s,;]+)(?:not(?!\s+only\b)|without|except(?:\s+for)?|ignoring|ignores?|skipping|skip|omitting|omit|excluding|exclude|rather\s+than|instead\s+of)\s+([^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/gi,
       (_whole,refusal)=>{excluded.push(refusal);return '\u0000';});
   return {text,excluded};
 }
 
+const SAVE_REFUSAL=/(?:(?:do|does|did|would|will|should|must|can|may|might)\s+not|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:(?:want|need|ask|allow|permit|authori[sz]e)\s+(?:you\s+)?(?:to\s+)?)?(?:load|open|read|use|compare|attach|include|review|look\s+at|reference|refer\s+to|access|send|share|upload|transmit|pass|give|forward|check|inspect|fetch|pull|show|mention|touch|expose)\b/.source;
+const REFUSED_SAVE_CLAUSE=new RegExp(String.raw`(^|[.!?;\r\n,]\s*|\s+\b(?:and|but|then)\s+)((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we)\s+)?(?:` + SAVE_REFUSAL +
+  String.raw`|(?:ignore|skip|omit|exclude|leave\s+out)\b)[^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))`,'gi');
+const REFUSED_ALL_SAVES=new RegExp(String.raw`\b(?:no|without(?:\s+(?:using|loading|checking))?|` + SAVE_REFUSAL +
+  String.raw`|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))`,'i');
+
 function refusesAllSavedBuilds(question) {
-  if (typeof question!=='string') return false;
-  return /\b(?:no|without(?:\s+(?:using|loading|checking))?|(?:(?:do|may|might|must|should|can)\s+not|(?:don|can)['\u2019]t|never|avoid|cannot)\s+(?:access|use|load|open|read|compare|attach|include|check|review|reference|look\s+at|refer\s+to)|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))/i.test(question.normalize('NFKC'));
+  return typeof question==='string' && REFUSED_ALL_SAVES.test(question.normalize('NFKC'));
 }
 
 function coachComparisonName(value) {
@@ -60,7 +66,13 @@ function withoutCombatMatchup(text) {
   return text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
 }
 
-const isSaveExclusion=part=>/\b(?:not|never|cannot|don['\u2019]t|avoid|to)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:load|open|attach)\b|\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part);
+const SAVE_EXCLUSION=new RegExp('\\b'+SAVE_REFUSAL,'i');
+const isSaveExclusion=part=>SAVE_EXCLUSION.test(part) || /\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part);
+
+// Mask only the subject. A skill may appear again as the explicitly named comparison target.
+function savedComparisonTargets(text) {
+  return text.replace(/\bcurrent\s+(?:(?!(?:setup|build|character|gear|skills?|to|with|against|vs|versus|saved|previous)\b)[\p{L}\p{N}_'’+,&-]+\s+){1,20}(?:setup|build|character|gear|skills?)\b/giu,'\u0000');
+}
 
 function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
   const excludesSave=excluded.some(part=>isSaveExclusion(part) && matchSavedBuildNames(part,savedBuildNames,true).length>0);
@@ -129,7 +141,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
   const refused=new Set(excludedSavedBuilds(question,savedBuildNames));
   const current=explicitSavedComparison(withoutCombatMatchup(text),excluded,savedBuildNames) ? null
     : new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
-  return matchSavedBuildNames(text,savedBuildNames).filter(name=>!refused.has(name) && !current?.has(coachComparisonName(name)));
+  return matchSavedBuildNames(savedComparisonTargets(text),savedBuildNames).filter(name=>!refused.has(name) && !current?.has(coachComparisonName(name)));
 }
 
 function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false) {
@@ -247,10 +259,9 @@ const modStatusShape=item=>Object.fromEntries(Object.keys(MOD_STATUS_LABELS).map
   [field,array(item?.[field]).slice(0,30).map(quote).filter(Boolean).sort(compare)]));
 
 function itemShape(item,withStatus=true,withMutation=true) {
-  const lines = coachItemModLines(item,quote,30).sort(compare);
+  const lines = coachItemModLines(item,quote,30,{includeEnchants:true}).sort(compare);
   const active = item?.flaskActive ?? item?.active;
-  const anoints = sorted([...lines.map(v=>/^allocates (.+)$/i.exec(v)?.[1]), ...array(item?.anointments),
-    item?.anointment,item?.anointedPassive,item?.anoint].map(nameOf).filter(Boolean));
+  const anoints = sorted(itemAnoints(item).map(quote).filter(Boolean));
   const modStatus=modStatusShape(withStatus?item:null);
   if (!withMutation) modStatus.mutatedMods=[];
   return {name:nameOf(item),base:quote(item?.baseType), lines,anoints,modStatus,

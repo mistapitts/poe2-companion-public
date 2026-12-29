@@ -19,7 +19,7 @@ function anoints(item) {
     const value=item?.[field];
     for (const row of Array.isArray(value)?list(value):[value]) add(row);
   }
-  for (const field of ['mods','implicits','implicitMods','explicits','explicitMods','enchantMods',
+  for (const field of ['mods','implicits','implicitMods','explicits','explicitMods','enchantMods','enchants',
     'craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','mutatedMods']) {
     for (const row of list(item?.[field])) {
       if (row?.enabled===false || row?.active===false) continue;

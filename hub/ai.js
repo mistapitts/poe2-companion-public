@@ -882,9 +882,13 @@ const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d
 // A search left pending on a future approval is not permission now.
 const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?(?:consent|permission|approval))\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b/i;
 const WEB_CONTROL=String.raw`(?:the\s+)?(?:web\s+)?(?:search\s+)?(?:box|checkbox|toggle|option|setting)`;
-const WEB_CONTROL_PENDING=new RegExp(String.raw`\b(?:if|when|once|after|until|unless)\s+(?:`+
-  String.raw`(?:i|we)\s+(?:(?:first|later|actually)\s+){0,3}(?:click|press|tap|check|tick|select|enable|turn\s+on|toggle(?:\s+on)?)\s+(?:on\s+)?`+WEB_CONTROL+
-  '|'+WEB_CONTROL+String.raw`\s+(?:(?:is|gets|has\s+been)\s+)?(?:checked|ticked|selected|enabled|on|turned\s+on))\b`,'i');
+// Read the original checkbox label before removing quoted search topics.
+const WEB_CONTROL_ACTION=String.raw`(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}`+
+  String.raw`(?:click|press|tap|check|tick|select|enable|activate|switch|turn|toggle)\s+(?:on\s+)?`;
+const WEB_CONTROL_TARGET=String.raw`(?:the\s+)?(?:it|["'\u201c]?\s*search\s+the\s+web\s+for\s+this\s+question|(?:web\s+)?search)`;
+const WEB_CONTROL_PENDING=new RegExp(String.raw`\b(?:before|if|when|once|after|until|unless)\s+(?:`+
+  WEB_CONTROL_ACTION+'(?:'+WEB_CONTROL+'|'+WEB_CONTROL_TARGET+')|'+
+  WEB_CONTROL+String.raw`\s+(?:(?:is|gets|has\s+been)\s+)?(?:checked|ticked|selected|enabled|on|turned\s+on))\b`,'i');
 // A clause-level restriction can withdraw an earlier lookup without naming it.
 const WEB_CLAUSE_BOUNDARY=/[;,]\s*(?:but|actually|though|however|instead)\b(?:\s*[:,]\s*|\s+)?|,\s*(?=(?:just|only)\s+(?:use|check|work|answer)\b)|\s+but\s+(?=(?:please\s+)?(?:clear|confirm|check\s+with|wait|hold|do\s+it|just\s+use|only\s+use)\b)|;|[—–]|--/i;
 const BEFORE_COACH_LOOKUP=/(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*)before\s+(?:you\s+)?(?:search(?:ing)?|brows(?:e|ing)|look(?:ing)?\s+up|check(?:ing)?|us(?:e|ing))\b[^.!?;\r\n]{0,100}\b(?:web|internet|online|google)\b/i;
@@ -901,7 +905,7 @@ const WEB_WITHDRAWAL_RE = /(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|then
 const INDIRECT_WEB_RE = /\b(?:tell\s+me|let\s+me\s+know|advise\s+me|explain)\b[^.!?;\r\n]{0,65}\b(?:if|whether|when|why|how)\b[^.!?;\r\n]{0,70}\b(?:search|browse|google|look\s+up|check|verify)\b[^.!?;\r\n]{0,70}\b(?:web|internet|online|patch\s+notes)\b|\b(?:before|after|until|once|while|when)\s+(?:i|we|he|she|they|(?:my|our|your|his|her|their|a|the)\s+(?:[\p{L}'’-]+\s+){0,3}[\p{L}'’-]+)\s+(?:(?:will|can|could|would|might|may)\s+)?(?:search(?:es|ed|ing)?|checks?|checked|verif(?:y|ies|ied)|looks?\s+up|browses?|reads?)\b[^.!?;\r\n]{0,65}\b(?:web|internet|online|patch\s+notes)\b/iu;
 // Decide permission on the whole turn before parsing any affirmative lookup.
 // Asking whether the feature exists does not exercise it.
-const WEB_DEFERRED_PERMISSION=/\b(?:before|after|until|unless|once|if|when)\s+(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:say|tell|ask|confirm|approve|agree|authorize|permit|allow|(?:want|need)\s+you\s+to|give\s+(?:(?:you|the\s+coach)\b|(?:my|our|the)\s+(?:consent|approval|permission|go[\s-]*ahead|green\s+light))|opt[\s-]+in|grant\s+(?:you\s+)?(?:access|permission)|turn\s+(?:(?:it|search|web\s+search)\s+on|on\s+(?:search|web\s+search))|let\s+you\s+know)\b/i;
+const WEB_DEFERRED_PERMISSION=/\b(?:before|after|until|unless|once|if|when)\s+(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:say|tell|ask|confirm|approve|agree|authorize|permit|allow|(?:want|need)\s+you\s+to|give\s+(?:(?:you|the\s+coach)\b|(?:my|our|the)\s+(?:consent|approval|permission|go[\s-]*ahead|green\s+light))|opt[\s-]+in|grant\s+(?:you\s+)?(?:access|permission)|let\s+you\s+know)\b/i;
 const WEB_RETRACTION=/\bon\s+(?:a\s+)?second\s+thought\b|(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|actually|then)\s+)(?:(?:please|actually|just|sorry)\s*[:,]?\s+)*(?:(?:(?:(?:i|we)(?:'ve)?\s+(?:(?:have|just)\s+)*)?chang(?:e|ed|ing)\s+(?:my|our)\s+mind|disregard(?:\s+(?:it|that|this|the\s+(?:lookup|search|request)|what\s+i\s+(?:said|asked)))?|kidding)\b|(?:do\s+not|hold\s+on|wait|never\s*mind|forget\s+(?:it|that))\s*(?=$|[.!?;,:]|\r?\n))/i;
 const LOCAL_CHECK_ABOUT_WEB=/^\s*(?:(?:can|could|would|will|may)\s+you\s+)?(?:please\s+)?(?:check|verify|confirm|determine|find\s+out|look\s+up)\s+(?:if|whether|how|why|when|what|where)\b[^.!?;]{0,100}\b(?:web|internet|online)\b/i;
 const POLITE_WEB_SUBJECT=/\b(?:can|could|would|will|may)\s+you\b/i;

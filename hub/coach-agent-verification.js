@@ -5,6 +5,7 @@
 const { createHash } = require('node:crypto');
 const { verifyCoachRecommendations, formatVerificationWarnings, normalizeSlot, gemRequirementPassives, gemRequirementPassiveKind } = require('./coach-action-verifier');
 const { buildRedactedCoachBugBundle } = require('./coach-memory');
+const { activePassiveFilter } = require('./coach-context');
 const { redactText } = require('./privacy-sanitizer');
 
 const array = value => Array.isArray(value) ? value : [];
@@ -21,7 +22,7 @@ const assignedSets = row => {
   return {...(Array.isArray(row?.weaponSets) ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
 };
 const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'mutatedMods', 'anointments'];
-const SOCKET_MODS=['runes','runeMods','enchantMods'];
+const SOCKET_MODS=['runes','runeMods','enchantMods','enchants'];
 
 const REQUIREMENTS = ['level', 'reqLevel', 'reqStr', 'reqDex', 'reqInt'];
 const safeGem = gem => typeof gem === 'string' ? nameOf(gem) : record(gem) && nameOf(gem) ? {
@@ -58,6 +59,19 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
   const lab={...safeAttributes(labAttributes),...pick(labAttributes,['weaponSet'],isSet),
     ...(Object.keys(statsByWeaponSet).length?{statsByWeaponSet}:{}),
     ...(Number.isSafeInteger(level)&&level>=1&&level<=100?{characterLevel:level}:{})};
+  // Keep numeric allocations with their set restrictions. Requirement passives
+  // already have per-set rows below and must not acquire an unrestricted copy.
+  const active=[1,2,3].map(measuredWeaponSet=>activePassiveFilter({...build,measuredWeaponSet}));
+  const detailed=new Map(array(build.allocatedPassives).slice(0,300).filter(record).map(row=>[String(row.id ?? row.nodeId),row]));
+  const passiveNodes=[], passiveWeaponSets={};
+  for (const id of array(build.passiveNodes).slice(0,500)) {
+    if (!(typeof id==='string' || Number.isSafeInteger(id)) || !/^\d{1,16}$/.test(String(id)) || gemRequirementPassiveKind(id)) continue;
+    const row=detailed.get(String(id)) || id;
+    const sets=[1,2,3].filter(set=>active[set-1](row));
+    if (!sets.length) continue;
+    passiveNodes.push(id);
+    if (sets.length<3) passiveWeaponSets[id]=sets;
+  }
   return {
     characterName: text(build.characterName, 100),
     importedAt: Number.isFinite(Date.parse(build.importedAt)) ? String(build.importedAt).slice(0, 40) : null,
@@ -83,6 +97,7 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
       activeSkill: safeGem(group.activeSkill), gems: safeGems(group.gems), supports: safeGems(group.supports),
       otherActiveGems: safeGems(group.otherActiveGems), triggeredSkills: array(group.triggeredSkills).slice(0, 12).map(nameOf).filter(Boolean),
     })),
+    ...(Array.isArray(build.passiveNodes)?{passiveNodes,passiveWeaponSets}:{}),
     allocatedPassives:[
       ...[1,2,3].flatMap(set=>{
         const {adaptive,reduced}=gemRequirementPassives(build,set);
@@ -96,7 +111,7 @@ function captureCoachVerification({ build, gemLookups = [], wholePlanProofs = []
         if (!record(row) || row.allocated===false || gemRequirementPassiveKind(row)) return [];
         const name=safeItemText(row.name || row.nodeName,100), id=String(row.id ?? row.nodeId ?? '');
         // Other passives keep identity only, never raw Lab wording.
-        return name?[{name,allocated:true,...(/^\d{1,16}$/.test(id)?{id}:{})}]:[];
+        return name?[{name,allocated:true,...assignedSets(row),...(/^\d{1,16}$/.test(id)?{id}:{})}]:[];
       }),
     ],
     gemLookups: array(gemLookups).slice(0, 12),

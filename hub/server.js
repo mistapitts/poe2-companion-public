@@ -3651,7 +3651,10 @@ function createLocalHubServer({
         const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
         if (!sameRequestedItem(requested,other.request)) return true;
         return [['before','Before'],['after','After']].some(([field,phase])=>{
-          if (!isRecord(other.row[field])) return false;
+          // Only a one-item plan has the same outcome as the standalone check.
+          if (!isRecord(other.row[field]) || (field==='after' && changes.length!==1)) return false;
+          const itemSet=snapshotSet(other.row[field]) ?? other.row.measuredWeaponSet ?? other.row.weaponSet ?? other.request.weaponSet;
+          if (beforeSet && itemSet && itemSet!==beforeSet) return false;
           const proved=readStats(row[field],phase), checked=readStats(other.row[field],phase,other.row);
           return Object.keys(checked).some(key=>Object.hasOwn(proved,key) && checked[key]!==proved[key]);
         });
@@ -4254,11 +4257,29 @@ Return STRICT JSON ONLY (no markdown fences):
       const writtenAnswer = parsed
         ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
         : rawFallbackText;
+      const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
+        ? parsed.clarifyingQuestions
+            .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
+            .slice(0, 2)
+            .map((cq) => {
+              const rawChoices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
+                ? cq.quickReplies
+                : (Array.isArray(cq.options) ? cq.options : []);
+              const cleanChoices = rawChoices.map((r) => oneLine(r && typeof r === 'object' ? r.label || r.text || r.value : r, 80)).filter(Boolean).slice(0, 4);
+              return {
+                question: String(cq.question).trim().slice(0, 220),
+                profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
+                quickReplies: cleanChoices,
+                options: cleanChoices,
+              };
+            })
+        : [];
+      const advice=writtenAnswer || safeClarifying.map(c=>c.question).join('\n');
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
-      const proof = checkCoachTradeOff({ answer: writtenAnswer ? [writtenAnswer,...summaries].join('\n') : '', question, changes: parsed?.changes,
+      const proof = checkCoachTradeOff({ answer: advice ? [advice,...summaries].join('\n') : '', question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
-      const verification=verifyCoachRecommendations({build:verificationBuild,lookups:gemLookups,answer:writtenAnswer,summaries,
+      const verification=verifyCoachRecommendations({build:verificationBuild,lookups:gemLookups,answer:advice,summaries,
         changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const checkedAnswer=proof.blocked || verification.blockRecommendations
@@ -4286,23 +4307,6 @@ Return STRICT JSON ONLY (no markdown fences):
       ])].slice(0, 20);
       const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedPrimary);
-      const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
-        ? parsed.clarifyingQuestions
-            .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
-            .slice(0, 2)
-            .map((cq) => {
-              const rawChoices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
-                ? cq.quickReplies
-                : (Array.isArray(cq.options) ? cq.options : []);
-              const cleanChoices = rawChoices.map((r) => oneLine(r && typeof r === 'object' ? r.label || r.text || r.value : r, 80)).filter(Boolean).slice(0, 4);
-              return {
-                question: String(cq.question).trim().slice(0, 220),
-                profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
-                quickReplies: cleanChoices,
-                options: cleanChoices,
-              };
-            })
-        : [];
       const showWarnings=Boolean(writtenAnswer || safeClarifying.length);
       let nextSimFollowupToken = '';
       if (rawSims.length > 0 && canRequestMoreSims) {

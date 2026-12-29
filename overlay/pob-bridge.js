@@ -280,7 +280,7 @@ function projectCoachSavedSnapshot(saved,label) {
       const value=coachNumber(row[key],0,1000) ?? coachLine(row[key],40);
       if (value!=='') result[key]=value; // No sockets reads the same as sockets that were never saved.
     }
-    for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','mutatedMods','anointments','runes']) {
+    for (const key of ['mods','implicitMods','implicits','explicitMods','explicits','craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','mutatedMods','enchantMods','enchants','anointments','runes']) {
       const raw=coachRows(row[key]);
       const lines=strings(raw,30,150);
       if (lines.length) result[key]=lines;

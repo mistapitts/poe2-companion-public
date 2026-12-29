@@ -1341,7 +1341,7 @@ function requirementFor(action, gems) {
 
 // Aggregate views (mods and alias fields) can repeat the same physical rolls.
 // Implicit and explicit pools are distinct; count each even when their text is identical.
-function coachItemModLines(item,clean=v=>one(v,160),limit=40) {
+function coachItemModLines(item,clean=v=>one(v,160),limit=40,{includeEnchants=false}={}) {
   const labels=new Map();
   const counts=field=>{
     const count=new Map();
@@ -1355,13 +1355,16 @@ function coachItemModLines(item,clean=v=>one(v,160),limit=40) {
     return count;
   };
   const [implicit,implicitAlias,explicit,explicitAlias,summary]=['implicitMods','implicits','explicitMods','explicits','mods'].map(counts);
+  // Attribute checks handle socket and enchant pools separately. A saved
+  // comparison needs these lines even if there is no aggregate mods field.
+  const enchants=includeEnchants ? ['enchantMods','enchants'].map(counts) : [];
   const tagged=['craftedMods','fracturedMods','desecratedMods','sanctifiedMods','bloodmarkedMods','mutatedMods'].map(counts);
   const hasExplicit=['explicitMods','explicits','mods'].some(field=>Array.isArray(item?.[field]));
   return [...labels].flatMap(([id,line])=>{
     const count=view=>view.get(id)||0;
     const i=Math.max(count(implicit),count(implicitAlias));
     const tags=tagged.map(count);
-    return Array(Math.max(count(summary),i+Math.max(count(explicit),count(explicitAlias)),
+    return Array(Math.max(count(summary),...enchants.map(count),i+Math.max(count(explicit),count(explicitAlias)),
       hasExplicit?Math.max(...tags):i+tags.reduce((a,b)=>a+b,0))).fill(line);
   });
 }
@@ -1381,7 +1384,7 @@ function knownBonuses(item) {
   const itemMods=modLines(item), socketCounts=new Map();
   // These fields can be copies of the same socket/enchant lines. A second identical
   // line in one source is a second bonus, but a second spelling of the source is not.
-  for (const rows of [itemMods.filter(runeOrEnchant),...['runes','runeMods','enchantMods'].map(key=>array(item?.[key]).slice(0,24))]) {
+  for (const rows of [itemMods.filter(runeOrEnchant),...['runes','runeMods','enchantMods','enchants'].map(key=>array(item?.[key]).slice(0,24))]) {
     const counts=new Map();
     for (const mod of normalized(rows)) counts.set(mod,(counts.get(mod)||0)+1);
     for (const [mod,n] of counts) socketCounts.set(mod,Math.max(n,socketCounts.get(mod)||0));

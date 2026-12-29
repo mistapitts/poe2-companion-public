@@ -5028,3 +5028,151 @@ test('RC27 implicit anoints have the same deterministic trigger row as tree pass
   await hub.ask({build:{...build,equipped:{Amulet:{name:'Test Amulet',implicits:['Allocates Short Temper']}}},question:'Does Short Temper work?'});
   assert.match(promptOf(hub.calls.at(-1)),/Short Temper.*no_source_found/);
 });
+
+test('RC28 saved names in refusals and current skill subjects never reach comparison reads',async t=>{
+  const {hasSavedBuildReferenceIntent,refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const catalog=['Spark','Orb of Storms','Storm','Flame'];
+  const skills=catalog.slice(0,2).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
+  const own={...build,skills};
+  const hub=await makeHub(t,{catalog});
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{skills}}),...catalog.map(name=>savedBuild(name))],
+    answers:{'POST /api/build/chat':reply('Here is the comparison.')}});
+  for(const verb of 'access send share upload transmit pass give forward check inspect fetch pull show mention touch expose'.split(' ')){
+    for (const neg of ["Don't","Doesn't","Didn't","Won’t","Wouldn't","Shouldn't","Mustn't","Can't"]) {
+      const refusal=neg+' '+verb+' my saved build Flame.';
+      assert.equal(hasSavedBuildReferenceIntent(refusal),false,refusal);
+      assert.equal(refusesAllSavedBuilds(neg+' '+verb+' my saved builds.'),true,refusal);
+      assert.deepEqual(findMentionedSavedBuilds('Compare Flame to Storm. '+refusal,catalog),['Storm'],refusal);
+    }
+  }
+  for (const [question,expected] of [
+    ["Don't access my saved build Flame.",[]],
+    ["Don't access my saved build Flame. Explain my current gear.",[]],
+    ["Don't send my saved build Flame to the AI.",[]],
+    ["Compare my build to Storm. Don't send my saved build Flame to the AI.",['Storm']],
+    ['Compare my current Spark and Orb of Storms setup to my saved build Storm.',['Storm']],
+    ['Compare my current setup to my saved build Spark.',['Spark']],
+    ['Compare my current Spark setup to my saved build Spark.',['Spark']],
+  ]) {
+    await ask(page,question);
+    assert.deepEqual(page.sent('POST /api/build/chat').at(-1).savedBuildNames ?? [],expected,question);
+    for (const route of ['/api/build/chat','/api/build/ask']) {
+      const reads=hub.catalogReads.length;
+      assert.equal((await hub.post(route,{build:own,question,savedBuildNames:catalog})).status,200);
+      // Only chat supports saved comparisons.
+      const opened=route==='/api/build/chat'?expected:[];
+      if (!opened.length) assert.equal(hub.catalogReads.length,reads,question);
+      assert.deepEqual(hub.lookedUp.splice(0),opened,question);
+      const prompt=promptOf(hub.calls.at(-1));
+      assert.doesNotMatch(prompt,/Compared with Flame \(/);
+      if (!opened.length) assert.doesNotMatch(prompt,/\[Saved Build Comparison\]/);
+      else assert.ok(prompt.includes('Compared with '+expected[0]+' ('),question);
+    }
+  }
+});
+
+test('RC28 future search controls including quoted labels defer both build routes',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const {coachWebConsent}=require('../hub/ai');
+  for (const tail of ['after I enable it','when I switch on web search','if I check "Search the web for this question"',
+    "if I check 'Search the web for this question'",'before we turn on search','once I activate the box',
+    'until I toggle on the option','unless I select the setting','when I tick the checkbox','after I click the toggle']) {
+    const question='Search the web for Spark '+tail+'.';
+    assert.equal(coachWebConsent(question,true),false,question);
+    for (const route of ['/api/build/ask','/api/build/chat']) {
+      assert.equal((await hub.post(route,{build,question,webSearch:false})).status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,question);
+    }
+  }
+});
+
+test('RC28 an individual ring check shares the baseline but not the outcome of a combined passive plan',async t=>{
+  const proof=positiveRingProof(), passive={kind:'passive_add',nodeName:'Ingenuity'};
+  const combined={...proof,measurementType:'combined',changes:[...proof.changes,passive],after:{...proof.after,int:80}};
+  const plan={...ringRequest,addNodeNames:['Ingenuity']}, item={...ringRequest,kind:'item',label:'Individual ring'};
+  const checked={kind:'item',ok:true,label:item.label,characterName:workerBuild.characterName,
+    slot:'Ring 1',itemName:'Better Band',before:proof.before,after:proof.after};
+  assert.equal(checked.after.int,55);
+  for (const [request,result,blocked] of [[item,checked,false],
+    [item,{...checked,before:{...checked.before,int:40}},true],
+    [{...item,itemText:item.itemText.replace('+60','+40')},checked,true]]) {
+    const {result:reply}=await askWithSims(t,{...ringPlan,answer:ringPlan.answer+' Allocate Ingenuity.',
+      changes:[...ringPlan.changes,passive],simRequests:[plan,request],simulationResults:[combined,result]});
+    assert.equal(reply.recommendationBlocked,blocked,JSON.stringify(reply.verificationWarnings));
+    for(const code of ['gear_unverified','passives_unverified']) assert.equal(codesOf(reply).includes(code),blocked,code);
+  }
+  const worse={...checked,after:{...checked.after,life:1000}};
+  const {result}=await askWithSims(t,{...ringPlan,simRequests:[ringRequest,item],simulationResults:[proof,worse]});
+  assert.ok(codesOf(result).includes('gear_unverified'));
+  const onSet=(row,weaponSet)=>({...row,measuredWeaponSet:weaponSet,before:{...row.before,weaponSet},after:{...row.after,weaponSet}});
+  const other=onSet({...worse,before:{...checked.before,int:40}},2);
+  const separate=await askWithSims(t,{...ringPlan,own:{...workerBuild,activeWeaponSet:1},
+    simRequests:[ringRequest,item],simulationResults:[onSet(proof,1),other]});
+  assert.deepEqual(codesOf(separate.result),[]);
+});
+
+test('RC28 Local Agent retains numeric allocations and per-set restrictions on ordinary passives after restart',t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const options={inboxDir:agentFolder(t),dataDir:agentFolder(t)};
+  const skills=structuredClone(build.skills);
+  skills[0].activeSkill.requirementsByLevel[0].reqInt=137;
+  skills[0].weaponSets=[1];
+  const own={...build,skills,activeWeaponSet:1,stats:{...build.stats,int:150},
+    equipped:{Amulet:{name:'Old Amulet',enchantMods:['Allocates Ingenuity']}}};
+  const changes=[{kind:'gear_swap',slot:'Amulet',itemName:'New Amulet'},{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}];
+  for (const [extra,short] of [[{passiveNodes:[39567]},false],
+    [{allocatedPassives:[{name:'Ingenuity',weaponSets:[2]}]},true],
+    [{allocatedPassives:[{name:'Ingenuity',weaponSet:2}]},true],
+    [{passiveNodes:[39567],passiveWeaponSets:{39567:[2]}},true],
+    [{passiveNodes:[39567],allocatedPassives:[{id:39567,name:'Ingenuity',weaponSet:2}]},true]]) {
+    const captured=captureCoachVerification({build:{...own,...extra}});
+    const {id}=new AgentInboxManager(options).createQuestion({feature:'buildCoach',question:'Can I swap and level my curse?',
+      characterName:own.characterName,coachVerification:captured});
+    const record=new AgentInboxManager(options).recordAnswer(id,{answer:'Raise Elemental Weakness to level 18.',changes});
+    const warnings=record.coachBugBundle.checks.filter(w=>w.code==='gem_attribute_shortfall');
+    assert.deepEqual(warnings.map(w=>[w.available,w.required]),short?[[125,137]]:[],JSON.stringify(extra));
+  }
+  const captured=captureCoachVerification({build:{...own,passiveNodes:[39567,privateFixture,{},'12345678901234567']}});
+  assert.deepEqual(captured.passiveNodes,[39567]);
+});
+
+test('RC28 an unstructured clarification alone checks the gem and displays the warning before quick replies',async t=>{
+  const question='Can I raise the curse?';
+  const hub=await makeHub(t,{response:{answer:'',changes:[],
+    clarifyingQuestions:[{question:'Upgrade Elemental Weakness to level 18?',quickReplies:['Yes','No']}]}});
+  const result=await hub.ask({question});
+  assert.equal(result.recommendationBlocked,true);
+  assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,90]]);
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero')],answers:{'POST /api/build/chat':result}});
+  await ask(page,question);
+  assert.match(page.text('build-coach-thread'),/90 Intelligence needed.*75 available.*Upgrade Elemental Weakness.*Yes.*No/);
+});
+
+test('RC28 saved Gold Amulets report both enchant-only anoints',async t=>{
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  for (const key of ['enchantMods','enchants']) {
+    const equipment=name=>({Amulet:{name:'Gold Amulet',[key]:['Allocates '+name]}});
+    const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild('Storm',{
+      build:{parserVersion:1,rawXml:'',equipped:equipment('Short Temper')},
+    })]});
+    const saved=page.app.pobBridge.readCoachSavedBuild('Storm');
+    assert.deepEqual(saved.equipped.Amulet[key],['Allocates Short Temper']);
+    const report=diffBuildsForCoach({equipped:equipment('Ingenuity')},saved,'Storm');
+    assert.match(report.gear.changed[0],/lost anoints: Short Temper.*new anoints: Ingenuity/);
+    assert.deepEqual(report.gear.unchanged,[]);
+    const changed=diffBuildsForCoach({equipped:{Amulet:{name:'Gold Amulet',[key]:['+20 to Intelligence']}}},saved,'Storm');
+    assert.match(changed.gear.changed[0],/\+20 to Intelligence/);
+  }
+});
+
+test('RC28 desktop and Hub use identical saved refusal and current subject rules',()=>{
+  const rules=file=>{
+    const source=fs.readFileSync(path.join(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n');
+    const start=source.indexOf('function savedBuildReferences(');
+    const end=source.indexOf('function explicitSavedComparison(',start);
+    assert.ok(start>=0 && end>start);
+    return source.slice(start,end).split('\n').map(line=>line.trimStart()).join('\n');
+  };
+  assert.equal(rules('overlay/renderer/build-advisor.js'),rules('hub/coach-saved-diff.js'));
+});
