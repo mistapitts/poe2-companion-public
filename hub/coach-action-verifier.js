@@ -312,7 +312,7 @@ function passiveSwap(text,names) {
 
 /** The separate instructions of a sentence. "Don't drop A and raise B" rejects both, "don't drop A, but raise B" only the first. */
 function instructionsOf(line) {
-  return line.split(/(?:\b(?:but|however|though|although|whereas|while|except)\b[\t ,]*|,?\s*\band\s+(?=(?:keep|retain|leave|stay(?:\s+at)?|do\s+not|don['’]t|never|avoid|skip|stop)\b))/i)
+  return line.split(/(?:\b(?:but|however|though|although|whereas|while|except)\b[\t ,]*|,?\s*\band\s+(?=(?:keep(?:ing)?|retain(?:ing)?|leav(?:e|ing)|stay(?:ing)?(?:\s+at)?|do\s+not|don['’]t|never|avoid|skip|stop)\b))/i)
     .flatMap(part=>joinedInstructionsOf(part.trim().replace(/,$/,'').trimEnd()));
 }
 function joinedInstructionsOf(line) {
@@ -592,9 +592,10 @@ const GEM_AFFORDS_LEVEL=new RegExp('\\bafford\\s+(?:gem\\s+)?(?:level\\s+)?'+LEV
 // opening verb. Keep negative/current-state assessments out of this new path.
 const GEM_MARKED_LEVEL=/\blevel\s+\d{1,2}\b/i;
 const GEM_POSITIVE=/\b(?:priority|priorities|prioriti[sz]e|goals?|target(?:s|ing)?|ideal|best|worth|recommend(?:ed|ation|ing|s)?|suggest(?:ed|s|ing)?|choose|prefer(?:red)?|aim\s+for|viable|affordable|safe|fits?|works?|fine|feasible|suitable|effective|current\s+(?:stats|attributes)|ready|sensible)\b/i;
-const GEM_CURRENT=/\b(?:currently|at present|right now|already)\b|\b(?:current|existing|equipped)\s+(?:(?:gem|skill|curse)\s+)?level\s+\d|\b(?:keep|retain|stick\s+with|leave)\s+(?:(?:the|your|my|our|same|current)\s+){0,4}(?:gem\s+)?level\s+\d/i;
+const GEM_CURRENT=/\b(?:currently|at present|right now|already)\b|\b(?:current|existing|equipped)\s+(?:(?:gem|skill|curse)\s+)?level\s+\d|\b(?:keep(?:ing)?|retain(?:ing)?|stick\s+with|leav(?:e|ing))\s+(?:(?:the|your|my|our|same|current)\s+){0,4}(?:gem\s+)?level\s+\d/i;
 const BARE_GEM_TARGET=new RegExp(String.raw`\b${LEVEL_NUMBER}(?=\s*(?:$|[.!?;,:)\]]|(?:for|on|in|with|should|will|can|would|is|works?|fits?|feels?)\b))`,'gi');
-const GEM_FACT_ONLY=/\b(?:requires?|needs?(?!\s+to\s+(?:(?:both|all)\s+)?(?:be|go|stay|get|reach)\b)|requirement(?:s)?(?:\s+for)?|costs?)\b|\b(?:currently|already|at present|right now|stay\s+at|keep|retain)\b/i;
+const GEM_RETENTION=/^\s*(?:[-+*>\u2022]\s*)?(?:keep(?:ing)?|retain(?:ing)?|leav(?:e|ing)|stay(?:ing)?\s+at)\b/i;
+const GEM_FACT_ONLY=/\b(?:requires?|needs?(?!\s+to\s+(?:(?:both|all)\s+)?(?:be|go|stay|get|reach)\b)|requirement(?:s)?(?:\s+for)?|costs?)\b|\b(?:currently|already|at present|right now|stay(?:ing)?\s+at|keep(?:ing)?|retain(?:ing)?|leav(?:e|ing))\b/i;
 const GEM_UNSAFE=/\b(?:(?:is|are|would|will|does|do|can|could|should|was|were)\s+not|(?:isn|aren|doesn|don|can|won|wouldn|couldn|shouldn)['’]t|cannot|never|avoid|unaffordable|insufficient|unable)\b|\b(?:too\s+high|shortfall|not\s+affordable|fails?\s+(?:the\s+)?(?:requirements?|to\s+(?:fit|work)))\b/i;
 const supportsBareGemTarget=value=>GEM_EQUIP_VERB.test(value) || GEM_LEVEL_COMMAND.test(value) ||
   GEM_POSITIVE.test(value) || GEM_AFFORDS_LEVEL.test(value);
@@ -661,7 +662,8 @@ const GEM_LABEL=/^["'“‘]?\p{Lu}[\p{L}\p{N}’'-]*(?:\s+(?:of|the|and|for|in|
 const UNKNOWN_GEM_LEVEL_TARGET=new RegExp(String.raw`^(.{1,100}?)\s+(?:at|(?:up\s+)?to)\s+(?:gem\s+)?(?:level\s+)?`+LEVEL_NUMBER,'iu');
 const GEM_SET_EDIT=/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?(?:(restrict|limit)\s+(.{1,100}?)\s+(?:only\s+)?to\s+(.{1,60})|(disable)\s+(.{1,100}?)\s+(?:on|for)\s+(.{1,60}))$/i;
 const ADVISORY_PASSIVE_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:(?:i|we|you)\s+(?:would|should)\s+)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|tak(?:e|ing)|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s+(?:as|for)\s+(?:(?:your|the|a|our)\s+)?(?:(?:new|next|first|upcoming|recommended)\s+)?(?:passives?(?:\s+points?)?|notables?|nodes?|keystones?|allocations?)\s*[.!?]?$/i;
-const BARE_ADVISORY_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|tak(?:e|ing)|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s*[.!?]?$/i;
+// Bare "take <passive>" keeps the ordinary unstructured-advice classification.
+const BARE_ADVISORY_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s*[.!?]?$/i;
 const passivePriorityOf=value=>{
   const text=value.replace(/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?/u,'').replace(ADVISORY_PREFIX,'');
   return PASSIVE_INTRO.exec(text) || ADVISORY_PASSIVE_CHOICE.exec(text) || PASSIVE_PRIORITY_FRONT.exec(text) || PASSIVE_PRIORITY_BACK.exec(text);
@@ -897,6 +899,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
     // still count, even if they use the same separator.
     const bareInventory=bullet && !list && /^\s*(?:[-+•]\s*)?[^:]{1,100}:\s*level\s+\d{1,2}\s*[.!?]?$/i.test(gemText);
     const checkGemLevel=!bareInventory && !GEM_UNSAFE.test(gemText) &&
+      !GEM_RETENTION.test(gemText.replace(ADVISORY_PREFIX,'')) &&
       (!GEM_CURRENT.test(gemText) || incomingLevel) &&
       (!GEM_FACT_ONLY.test(gemText) || incomingLevel || GEM_LEVEL_COMMAND.test(gemText) || GEM_POSITIVE.test(gemText));
     // "Rage III" also mentions "Rage". Consume each arrow before checking prose levels,
@@ -1157,7 +1160,9 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
       (gearGet ? /\bget\s+(.+)$/i.exec(proposedGear)?.[1] : '') || '').trim();
     const itemTitle=/^["'“‘]*\p{Lu}[\p{L}\d'’-]*(?:\s+(?:of|the|for|and|\p{Lu}[\p{L}\d'’-]*)){0,7}["'”’]*[.!?]?$/u;
     const bareReplacement=!isGem && targets.length===0 && Boolean(namedSwitch) &&
-      itemTitle.test(itemSide.replace(/^(?:the|a|an|your)\s+/i,''));
+      itemTitle.test(itemSide.replace(/^(?:the|a|an|your)\s+/i,'')) &&
+      !(/^\s*(?:[-+*>\u2022]\s*)?(?:please\s+)?tak(?:e|ing)\s+/i.test(proposedGear.replace(ADVISORY_PREFIX,'')) &&
+        namesPassive(itemSide,names()));
     const proposesItem=(name,object=itemSide)=>{
       const target=new RegExp('^["\\x27“‘]*'+patternForName(name)+
         '["’”\\x27)]*(?:\\s*$|\\s*[.!?;]|\\s*,(?!\\s*(?:or|and)\\b)|\\s+(?:in|into|on|onto|as|at|because|to|for|from)\\b)','i');

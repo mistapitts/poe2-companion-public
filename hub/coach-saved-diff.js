@@ -83,8 +83,11 @@ function currentCoachBuildNames(build) {
 }
 
 function hasSavedBuildReferenceIntent(question, {currentBuildNames=[]}={}) {
-  const {text}=savedBuildReferences(question);
-  if (isCurrentBuildComparison(text,currentBuildNames)) return false;
+  const {text,excluded}=savedBuildReferences(question);
+  // Declining a named save read distinguishes a save comparison from a skill comparison.
+  // Ordinary contrast (e.g. "not Spark") does not grant that permission.
+  const excludesSave=excluded.some(part=>/\b(?:not|never|cannot|don['\u2019]t|avoid|to)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:load|open|attach)\b|\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part));
+  if (!excludesSave && isCurrentBuildComparison(text,currentBuildNames)) return false;
   // A combat matchup is not evidence that a saved build is being requested.
   const q=text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
   // A plain reference to "my build" is current-build context, not a save request.

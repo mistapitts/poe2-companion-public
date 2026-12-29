@@ -4526,6 +4526,7 @@ test('RC22-05 introductory gear or passive advice cannot borrow a favorable Ring
     ['Go with Astramentis as your new amulet.','gear_unverified'],
     ['Opt for Astramentis as your next amulet.','gear_unverified'],
     ['Go with Mental Perseverance for your next passive.','passives_unverified'],
+    ['Take Mental Perseverance as your next passive.','passives_unverified'],
     ['Choose Mental Perseverance as your next notable.','passives_unverified'],
   ]) {
     const {result}=await askWithSims(t,{...ringPlan,simulationResults:[positiveRingProof()],
@@ -4742,6 +4743,8 @@ test('RC24 target-level checks preserve positive timing, mixed retention and rel
   for (const text of ['Level Elemental Weakness to 18 right now.',
     'Use a level 18 Elemental Weakness and keep Arc at level 9.',
     'Use a level 18 Elemental Weakness while retaining Arc at level 9.',
+    'I recommend a level 18 Elemental Weakness and keeping Arc at level 9.',
+    'Use a level 18 Elemental Weakness while leaving Arc at level 9.',
     'Raise Elemental Weakness by 1 level.', 'Raise Elemental Weakness by one level.',
     'Level Elemental Weakness up once.', 'Level Elemental Weakness up by 1.',
   ]) {
@@ -4777,13 +4780,14 @@ test('RC24 gear headings are recommendations, unlike descriptive inventory headi
 
 test('RC24 an active skill or worn item comparison does not look up a same-named save',async t=>{
   const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Doom Crown'];
+  const catalog=['Spark','Doom Crown','Arc'];
   const own={...build,mainSkillName:'Spark',
     skills:[{socketGroupIndex:1,enabled:true,activeSkill:{name:'Spark',enabled:true,level:9}}],
     equipped:{...build.equipped,Helmet:{name:'Doom Crown'}}};
   const opts={currentBuildNames:['Spark','Doom Crown']};
   const hub=await makeHub(t,{catalog});
-  const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?'];
+  const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?','Compare Spark and Arc, not Sunder.'];
+  const excluded="Compare Arc and Spark, but don't load Spark.";
   const explicit=['Compare my build with Spark.','Compare with my saved Spark build.'];
   for (const question of local) {
     assert.deepEqual(findMentionedSavedBuilds(question,catalog,opts),[],question);
@@ -4798,17 +4802,25 @@ test('RC24 an active skill or worn item comparison does not look up a same-named
     assert.match(JSON.stringify(hub.calls.at(-1)),/Compared with Spark \(/,question);
   }
   assert.deepEqual(hub.lookedUp,['Spark','Spark']);
+  assert.deepEqual(findMentionedSavedBuilds(excluded,catalog,opts),['Arc']);
+  hub.lookedUp.length=0;
+  await hub.ask({build:own,question:excluded,savedBuildNames:catalog});
+  assert.deepEqual(hub.lookedUp,['Arc']);
+  assert.match(JSON.stringify(hub.calls.at(-1)),/Compared with Arc \(/);
+  assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/Compared with Spark \(/);
   assert.deepEqual(findMentionedSavedBuilds('Compare Storm and [Storm].',['Storm','[Storm]'],opts),['Storm','[Storm]']);
 
-  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero'),savedBuild('Spark')],
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero','Spark','Arc'].map(name=>savedBuild(name)),
     answers:{'POST /api/build/chat':reply('Try a separate comparison.')}});
   const sent=()=>page.sent('POST /api/build/chat');
   await ask(page,local[0]);
   assert.equal(sent().at(-1).savedBuildNames,undefined);
   await ask(page,explicit[0]);
   assert.deepEqual(sent().at(-1).savedBuildNames,['Spark']);
+  await ask(page,excluded);
+  assert.deepEqual(sent().at(-1).savedBuildNames,['Arc']);
   await page.receive('overlay:open-drawer',{tab:'ask'});
-  for(const [question,expected] of [[explicit[0],['Spark']],[local[0],undefined]]) {
+  for(const [question,expected] of [[explicit[0],['Spark']],[local[0],undefined],[excluded,['Arc']],[local[2],undefined]]) {
     await page.type('ask-input',question);
     await page.click('ask-send-btn');
     assert.equal(sent().at(-1).question,question);
