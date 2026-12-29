@@ -17,7 +17,7 @@ const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
-const { currentCoachBuildNames, needsSavedBuildCatalog, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
+const { currentCoachBuildNames, refusesAllSavedBuilds, needsSavedBuildCatalog, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
 const { recoveryStats } = require('./coach-recovery');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
@@ -3455,6 +3455,7 @@ function createLocalHubServer({
       const request = requests[index];
       if (row?.ok !== true || row.kind !== 'whatif' || String(request?.kind || 'whatif').toLowerCase() !== 'whatif' ||
           row.label !== String(request.label || request.queryType || 'whatif').slice(0, 80) ||
+          row.weaponSetApplied===false || request.weaponSet!=null && request.weaponSet!==(row.measuredWeaponSet ?? row.weaponSet ?? row.after?.weaponSet) ||
           !row.before || !row.after || request.gemChanges?.length !== 1 ||
           ['addNodeNames', 'removeNodeNames', 'items'].some(key => request[key]?.length) ||
           ['anointNotable', 'addSupportName', 'removeSupportName', 'itemText', 'slot', 'listingId'].some(key => request[key]) ||
@@ -3678,6 +3679,7 @@ function createLocalHubServer({
       const beforeSet=snapshotSet(row.before), afterSet=snapshotSet(row.after);
       if ((beforeSet!==undefined || afterSet!==undefined) && (![1,2,3].includes(beforeSet) || beforeSet!==afterSet) ||
           row.measuredWeaponSet!==undefined && row.measuredWeaponSet!==beforeSet ||
+          row.weaponSet!==undefined && row.weaponSet!==beforeSet ||
           request.weaponSet!==undefined && beforeSet!==request.weaponSet) return [];
       const anointments={before:names(row.anointments.before),after:names(row.anointments.after)};
       const skills={before:readSkills(row.skills.before),after:readSkills(row.skills.after)};
@@ -3732,6 +3734,7 @@ function createLocalHubServer({
         after:{...readStats(row.after,'After'),...(afterSet===undefined?{}:{weaponSet:afterSet})},
         source:'pob2',measurementType:row.measurementType,
         ...(beforeSet!==undefined ? {measuredWeaponSet:beforeSet} : {}),
+        ...(row.weaponSetApplied===true ? {weaponSetApplied:true} : {}),
         ...(typeof row.measurementKey==='string' && /^[a-z0-9:_-]{1,200}$/i.test(row.measurementKey) ? {measurementKey:row.measurementKey} : {}),
         ...(Object.keys(delta).length ? {spiritDelta:delta} : {}),
         ...(warningRows.length ? {warnings:warningRows} : {}),
@@ -3872,7 +3875,6 @@ function createLocalHubServer({
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
-      const simText = formatSimulationResultsForCoach(arrayCoachSimRows(simulationResults),{includeMeasuredRequirements:false,reviewedWeaponSet:activeCoachSet});
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
         .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
@@ -4017,22 +4019,6 @@ function createLocalHubServer({
             `- Full endpoint schemas: GET ${agentBase}/api/agent/instructions`,
           ].join('\n')
         : '';
-      const fullPrompt = [
-        `League: ${league} | Budget: ${budget} | Mode: ${hasKey ? (pobEngineAvailable !== false ? 'Local PoB2 Engine AVAILABLE (use simRequests for verified math!)' : 'Local PoB2 Engine UNAVAILABLE') : (localToolsAvailable ? `Local Agent Inbox WITH LIVE PoB2 & Trade Tool APIs (${agentBase}/api/agent/pob/*)` : 'Local Agent Inbox (snapshot-only — PoB2 engine currently unavailable)')}${hasKey ? ` | Sim Round: ${safeRound}/2` : ''}`,
-        localCoachHarnessBlock,
-        `User's Currently Checked Main Damage Skills (for Shopper/Lab): ${checkedSkillsText}`,
-        playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
-        recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
-        mandatoryMemory,
-        `[Exact PoB2 Stats]\n${snapshot}`,
-        labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
-        shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
-        attachText ? `[Attached Items]\n${attachText}` : '',
-        Array.isArray(history) && history.length ? `[Recent Unified Conversation History]\n${formatChatHistory(history)}${hasKey ? '\n(Need older messages? Request { "kind": "history", "query": "keyword" } in simRequests!)' : ''}` : '',
-        simText ? `[On-Demand Local PoB2 Simulations / Queries Executed So Far]\n${simText}\n(${safeRound >= 2 ? 'Final simulation round complete — write your thorough final answer and leave "simRequests": []!' : 'Use these verified numbers! Only request more simRequests if a crucial follow-up test is still needed.'})` : '',
-        `Question: ${question}`,
-      ].filter(Boolean).join('\n\n');
-
       function selectSoloCoachFeature(config) {
         const feature = resolveFeatureAi(config, 'buildCoach');
         const requested = useCouncil !== true && config.aiMode === 'api' && (
@@ -4116,6 +4102,28 @@ function createLocalHubServer({
       if (settingsRevision!==coachAdmissionSettingsRevision || isLegalAccepted()!==true) {
         return res.status(409).json({ok:false,code:'PROVIDER_CHANGED',error:'AI settings changed. Review your question and send it again.'});
       }
+      // Match older desktop receipts to the set the Hub actually requested.
+      const requestedSets=new Map(executedCoachRows(simulationResults,verifiedRequests,verifiedSkips,build)
+        .map((row,index)=>[row,verifiedRequests[index]?.weaponSet]));
+      const promptRows=arrayCoachSimRows(simulationResults).map(row=>row?.kind==='whatif' && requestedSets.has(row)
+        ? {...row,requestedWeaponSet:requestedSets.get(row) ?? row.requestedWeaponSet} : row);
+      const simText = formatSimulationResultsForCoach(promptRows,{includeMeasuredRequirements:false,reviewedWeaponSet:activeCoachSet});
+      const fullPrompt = [
+        `League: ${league} | Budget: ${budget} | Mode: ${hasKey ? (pobEngineAvailable !== false ? 'Local PoB2 Engine AVAILABLE (use simRequests for verified math!)' : 'Local PoB2 Engine UNAVAILABLE') : (localToolsAvailable ? `Local Agent Inbox WITH LIVE PoB2 & Trade Tool APIs (${agentBase}/api/agent/pob/*)` : 'Local Agent Inbox (snapshot-only — PoB2 engine currently unavailable)')}${hasKey ? ` | Sim Round: ${safeRound}/2` : ''}`,
+        localCoachHarnessBlock,
+        `User's Currently Checked Main Damage Skills (for Shopper/Lab): ${checkedSkillsText}`,
+        playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
+        recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
+        mandatoryMemory,
+        `[Exact PoB2 Stats]\n${snapshot}`,
+        labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
+        shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
+        attachText ? `[Attached Items]\n${attachText}` : '',
+        Array.isArray(history) && history.length ? `[Recent Unified Conversation History]\n${formatChatHistory(history)}${hasKey ? '\n(Need older messages? Request { "kind": "history", "query": "keyword" } in simRequests!)' : ''}` : '',
+        simText ? `[On-Demand Local PoB2 Simulations / Queries Executed So Far]\n${simText}\n(${safeRound >= 2 ? 'Final simulation round complete — write your thorough final answer and leave "simRequests": []!' : 'Use these verified numbers! Only request more simRequests if a crucial follow-up test is still needed.'})` : '',
+        `Question: ${question}`,
+      ].filter(Boolean).join('\n\n');
+
       const verificationBuild=coachVerificationBuild(build,pobLab);
       const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,verifiedSkips,simulationResults,
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
@@ -4139,6 +4147,8 @@ function createLocalHubServer({
       const boundLabText = [['str','Str'],['dex','Dex'],['int','Int']]
         .filter(([key])=>Number.isFinite(labAttributes[key]))
         .map(([key,label])=>label+' '+labAttributes[key]).join(', ');
+      // Also enforce the current sharing decision on a resumed verification turn.
+      if (savedComparison && refusesAllSavedBuilds(question)) savedComparison='';
       const groundedPrompt = [fullPrompt,savedComparison,COACH_1_0_1_RULES,
         boundLabText && '[PoB2 Lab baseline for this turn — use the latest matched stats below if available]\n'+boundLabText,
         verifiedGemText && '[Latest matched local checks — prefer these measurements and requirements over the older import; each weapon set is separate]\n'+verifiedGemText,

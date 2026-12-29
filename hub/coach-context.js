@@ -1,4 +1,5 @@
 'use strict';
+const {mergeGemCopies}=require('./coach-gem-copies');
 const { knownSkillTags } = require('./skill-tags');
 
 const { anoints, anointedPassives, bundledNotable } = require('./coach-anoints');
@@ -395,37 +396,30 @@ function collectSkillGroups(rows, source) {
       const incomingActive=typeof entry.activeSkill==='string' ? {name:entry.activeSkill} : entry.activeSkill;
       const previousActive=typeof previous.activeSkill==='string' ? {name:previous.activeSkill} : previous.activeSkill;
       const named=previousActive?.name ? previousActive : incomingActive;
-      const gems=mergeCoachGems([...array(previous.gems),...array(entry.gems)]);
-      const activeSkill=named && mergeCoachGems([named,gems.find(gem=>nameKey(gem.name)===nameKey(named.name))])[0];
+      const gems=mergeCoachGems(previous.gems,entry.gems);
+      const activeSkill=named && mergeCoachGems([named],gems)[0];
       const before=coachSetList(previous), after=coachSetList(entry);
       const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
       const merged={...previous,...entry,socketGroupIndex:index,activeSkill,gems,
         ...(sets===null?{}:{weaponSets:sets}),
         ...(previous.enabled===false || entry.enabled===false?{enabled:false}:{}),
-        supports:mergeCoachGems([...array(previous.supports),...array(entry.supports)]),
-        otherActiveGems:mergeCoachGems([...array(previous.otherActiveGems),...array(entry.otherActiveGems)])};
+        supports:mergeCoachGems(previous.supports,entry.supports),
+        otherActiveGems:mergeCoachGems(previous.otherActiveGems,entry.otherActiveGems)};
       if (prior<0) rows.push(merged); else rows[prior]=merged;
     }
   }
 }
 const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets:
   [1,2,3].includes(value?.weaponSet)?[value.weaponSet]:null;
-function mergeCoachGems(gems) {
-  const rows=new Map();
-  for (const raw of gems) {
-    const gem=typeof raw==='string' ? {name:raw} : raw;
-    const name=nameKey(gem?.name);
-    if (name) {
-      const prior=rows.get(name);
-      const before=coachSetList(prior), after=coachSetList(gem);
-      const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
-      rows.set(name,{...prior,...gem,...(sets===null?{}:{weaponSets:sets}),
-        ...(prior?.enabled===false || gem?.enabled===false?{enabled:false}:{}),
-        ...(prior?.active===false || gem?.active===false?{active:false}:{}),
-        ...(prior?.weaponSetActive===false || gem?.weaponSetActive===false?{weaponSetActive:false}:{})});
-    }
-  }
-  return [...rows.values()];
+function mergeCoachGems(saved,incoming) {
+  return mergeGemCopies(saved,incoming,nameKey,(prior,gem)=>{
+    const before=coachSetList(prior), after=coachSetList(gem);
+    const sets=before && after?before.filter(set=>after.includes(set)):before ?? after;
+    return {...prior,...gem,...(sets===null?{}:{weaponSets:sets}),
+      ...(prior.enabled===false?{enabled:false}:{}),
+      ...(prior.active===false?{active:false}:{}),
+      ...(prior.weaponSetActive===false?{weaponSetActive:false}:{})};
+  });
 }
 
 function finishCoachBuild(build) {
@@ -561,7 +555,7 @@ function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simu
 function activeLinkedSupports(group,set) {
   // The flat display names are aliases of the richer gem rows, not a
   // second unrestricted source. Intersect their recorded eligibility.
-  return mergeCoachGems([...array(group.supports),...array(group.gems).filter(gem=>gem?.isSupport===true)])
+  return mergeCoachGems(group.supports,array(group.gems).filter(gem=>gem?.isSupport===true))
     .filter(gem=>gem.enabled!==false && gem.active!==false && gem.weaponSetActive!==false && onWeaponSet(gem,set));
 }
 

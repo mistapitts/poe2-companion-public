@@ -72,13 +72,15 @@ function savedBuildReferences(question) {
   return {text:pieces.join(''),excluded};
 }
 
-const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off|local|offline)\b/i;
-const SAVE_WITHDRAWAL=/\b(?:i|we)\s+(?:withdraw|withhold|revoke|rescind|retract|deny|cancel)\s+(?:(?:my|our|any)\s+)?(?:consent|permission|approval)\b/i;
+const SAVE_PRIVACY=/\b(?:stop(?=\s+(?:sharing|sending|uploading|including|attaching|using|reading|looking|accessing|comparing)\b)|private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off|local|offline)\b/i;
+const SAVE_WITHDRAWAL=/\b(?:withdraw(?:ing|n)?|withhold|revok(?:ed?|ing)|rescind(?:ing|ed)?|retract(?:ing|ed)?|deny|cancel(?:l?ing|l?ed)?|pull(?:ing|ed)?)\s+(?:(?:my|our|any|all)\s+)?(?:consent|permission|approval|authorization)\b/i;
+// A blanket refusal need not repeat "saved". Leave a following name for selective exclusions.
+const BUILD_REFUSAL=/\b(?:don['’]t|do\s+not|never|stop|refuse|forbid|block|exclude|omit|skip|avoid)\s+(?:to\s+)?(?:shar(?:e|ing)|send(?:ing)?|upload(?:ing)?|includ(?:e|ing)|attach(?:ing)?|us(?:e|ing)|read(?:ing)?|look(?:ing)?\s*up|access(?:ing)?|compar(?:e|ing))\s+(?:(?:my|our|any|all|these|those|the)\s+)*(?:saved\s+)?(?:builds?|characters?|saves?)\b(?=\s*(?:$|[.,!?;)]|(?:data|info|information|details?|files?|gear|stats?|profiles?|to|with|for|from|on|in|again|anywhere|ever|please)\b))/i;
 const SAVE_NEGATIVE=/\b(?:not(?!\s+only\b)|cannot|(?:can|won|mustn|shouldn|don|doesn|didn|wouldn|couldn|shan|isn|aren|wasn|weren)['’]t|never|no\s+(?:(?:other|more)\s+)?saved)\b/i;
 const SAVE_QUANTIFIER=/^\s*(?:no|zero|none\s+of\s+(?:my|our|the))\s+(?:saved\s+)?(?:builds?|characters?|saves?|backups?|snapshots?)\b/i;
 function refusedSaveClause(clause) {
   if (SAVE_QUANTIFIER.test(clause.replace(/^[([]/,''))) return true;
-  if (SAVE_PRIVACY.test(clause) || SAVE_WITHDRAWAL.test(clause)) return true;
+  if (SAVE_PRIVACY.test(clause) || SAVE_WITHDRAWAL.test(clause) || BUILD_REFUSAL.test(clause)) return true;
   // Exempt only a negation attached to performance, leaving any independent
   // instruction about a save in the same clause in force.
   const decision=clause
@@ -98,7 +100,7 @@ const SAVE_REFERENCE=/\b(?:this|comparison|diff|anything|it|them|that|those|both
 function refusesAllSavedBuilds(question,savedBuildNames) {
   const {text,excluded}=savedBuildReferences(question);
   return excluded.some(part=>{
-    if (SAVE_WITHDRAWAL.test(part)) return true;
+    if (SAVE_WITHDRAWAL.test(part) || BUILD_REFUSAL.test(part)) return true;
     // Remove only the "other builds" object before checking for a wider refusal.
     if (OTHER_SAVES.test(part)) {
       const rest=part.replace(new RegExp(OTHER_SAVES,'gi'),' ');
@@ -159,14 +161,14 @@ function savedComparisonParts(text) {
     const split=qualified || connectors[0] || PARALLEL_COMPARISON.exec(left);
     const subject=left.slice(0,split?.index);
     const possessive=/\b(?:my|our|this|current|equipped|active|live)\b/i.exec(subject);
-    const current=possessive && !SAVE_QUALIFIER.test(subject);
+    const current=(possessive || compare && GAME_COMPARISON.test(value)) && !SAVE_QUALIFIER.test(subject);
     const right=split ? split.index+split[0].length : left.length;
     const localTarget=/^\s*(?:my|our|this|current|equipped|active|live)\b/i.test(left.slice(right));
     const target=qualified || split && !localTarget && (current || compare && /^\s*(?:my|our|this)\b/i.test(left));
     parts.push({clauseStart:clause.index,start,end:start+left.length,
       intent:DIRECT_COMPARISON.test(value) || EXPLICIT_SAVE.test(value) || PARALLEL_COMPARISON.test(value) ||
         /\b(?:match|against|different\s+from|(?:better|worse)\s+than|chang(?:e[sd]?|ing)\s+(?:from|since|between))\b/i.test(value),
-      subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start+possessive.index : Infinity,
+      subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start+(possessive?.index ?? 0) : Infinity,
       subjectEnd:start+(split?.index ?? left.length),
       targetStart:target ? start+right : Infinity});
   }
@@ -211,14 +213,31 @@ const coachSkillNames=new Set(Object.keys(require('./skill-level-types.json')).m
 const BUILD_MARKER=/\b(?:saved|backups?|snapshots?|archives?|archived|previous|older|builds?|characters?|saves?)\b/i;
 const EXPLICIT_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old)\b|\b(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\b/i;
 const METRIC_COMPARISON=/\bcompar(?:e|ing)\s+(?:the\s+|my\s+|our\s+)?(?:dps|damage|clear(?:\s+speed)?|stats?|performance|output|value|numbers?|scaling|synergy|cost|spirit)\s+(?:of|between)\b/i;
-const GAME_COMPARISON=/\bcompar(?:e|ing)\s+(?:(?:the|these|those|my|our|two)\s+)*(?:skills?|gems?|supports?|items?|gear|weapons?|rings?|amulets?|flasks?|charms?|curses?|auras?|passives?|notables?|nodes?|keystones?|spells?|attacks?|minions?|mods?|stats?)\b/i;
+const GAME_TERM=/\b(?:skills?|gems?|supports?|items?|gear|weapons?|rings?|amulets?|flasks?|charms?|curses?|auras?|passives?|notables?|nodes?|keystones?|spells?|attacks?|minions?|mods?|stats?|life|mana|energy\s+shield|es|spirit|armou?r|evasion|resistances?|costs?|dps|damage)\b/i;
+const GAME_COMPARISON=new RegExp(String.raw`\bcompar(?:e|ing)\s+(?:(?:the|these|those|my|our|two|current|equipped)\s+)*`+GAME_TERM.source,'i');
+const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|but)\b|[—–])\s+(?=(?:explain|tell|show|check|help|describe|say|fix|solve|diagnose|how|why|which|what|where|when|should|can|do|does|is|are)\b)/i;
+
+// Before catalog access, admit a possible name. Once known, require a whole
+// target so a word inside a skill or stat description cannot authorize a read.
+function gameComparisonHasTarget(text,savedBuildNames) {
+  const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+  const operand=/\b(?:with|against|vs\.?|versus|to)\s+([^,]+)/i.exec(clause)?.[1]?.trim();
+  if (!operand) return false;
+  const target=coachComparisonName(operand).replace(/^(?:(?:my|our|the|equipped|current) )+/,'');
+  if (!target || coachSkillNames.has(target) || !target.replace(new RegExp(GAME_TERM,'gi'),'').trim()) return false;
+  if (!Array.isArray(savedBuildNames)) return !GAME_TERM.test(target) || !/\b(?:of|and|or|for)\b/i.test(target);
+  return matchSavedBuildNames(operand,savedBuildNames).some(name=>normalizeSavedBuildKey(name)===normalizeSavedBuildKey(operand));
+}
+
 function hasBuildMarker(text,excluded) {
   return BUILD_MARKER.test(text) || excluded.some(part=>BUILD_MARKER.test(part));
 }
 
 function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
   if (!EXPLICIT_SAVE.test(text)) {
-    if (GAME_COMPARISON.test(text) || METRIC_COMPARISON.test(text)) return true;
+    const game=GAME_COMPARISON.exec(text);
+    if (game) return !gameComparisonHasTarget(text.slice(game.index),savedBuildNames);
+    if (METRIC_COMPARISON.test(text)) return true;
     const target=/\bcompare\s+(?:(?:my|our|the|this)\s+)?(?:current\s+)?(?:build|character)\s+(?:with|to|against)\s+([^.!?;,\u0000]+)/i.exec(text);
     if (target && coachSkillNames.has(coachComparisonName(target[1]))) return true;
   }
@@ -347,7 +366,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
       scoped=scoped.slice(0,index)+label.replace(/[.!?;]/g,'_')+scoped.slice(end);
   });
   // A follow-up question can start after a comma or conjunction as well.
-  scoped=scoped.replace(/(?:,|\b(?:and|then|but)\b|[—–])\s+(?=(?:how|why|which|what|where|when|should|can|do|does|is|are)\b)/gi,
+  scoped=scoped.replace(new RegExp(FOLLOWUP,'gi'),
     separator=>'\u0000'.padEnd(separator.length));
   const parts=savedComparisonParts(scoped);
   const masked=maskCurrentPhrases(asked);
@@ -362,7 +381,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
     if (masked[index]!==asked[index] || !allowSkillNames && coachSkillNames.has(coachComparisonName(name))) return;
     const part=parts.find(row=>row.clauseStart<=index && index<row.end);
     const local=current.has(coachComparisonName(name));
-    if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
+    if (part && index>=part.subjectStart && index<part.subjectEnd) return;
     // Bind a qualifier to its own name or a contiguous list of targets.
     // It cannot authorize an equipped skill mentioned in a later description.
     const prefix=asked.slice(part?.clauseStart ?? 0,index);
@@ -379,7 +398,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
       if (!refused.has(name)) namedTargets.add(name);
       return;
     }
-    if (!part?.intent || refused.has(name) || namedOnly) return;
+    if (!part?.intent || refused.has(name) || namedOnly && index<part.targetStart) return;
     if (local && (explicit || /\b(?:my (?:main )?(?:skill|gem|weapon) is|i(?:['’]m| am) using|i (?:run|use))\s*$/i.test(prefix))) return;
     const qualified=index>=part.targetStart;
     tiers[qualified ? 0 : local ? 2 : 1].add(name);

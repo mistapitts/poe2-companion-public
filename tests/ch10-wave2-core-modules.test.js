@@ -885,3 +885,99 @@ test('Unequipped skills need an explicit build reference and the renderer uses t
   const known=Object.keys(require('../hub/skill-level-types.json')).map(normalizeSavedBuildKey);
   assert.deepEqual(JSON.parse('['+namesInUi.trim().slice(0,-1)+']').join('|').split('|'),[...new Set(known)]);
 });
+
+test('Consent withdrawal and broad refusals override a named comparison before catalog access',()=>{
+  const {refusesAllSavedBuilds,hasSavedBuildReferenceIntent}=require('../hub/coach-saved-diff');
+  const comparison='Compare my current build with my saved build Storm. ';
+  const verbs='withdraw withdrawing withdrawn revoke revoking revoked retract retracting retracted rescind rescinding rescinded cancel canceling cancelling canceled cancelled pull pulling pulled'.split(' ');
+  const names=['Storm','Flame'];
+  for (const clause of [
+    ...verbs.map(verb=>'I '+(verb.endsWith('ing')?'am ':verb.endsWith('ed')||verb==='withdrawn'?'have ':'')+verb+' my consent to share saved builds.'),
+    'We have revoked our permission.', 'I am pulling all authorization.', 'I retract any approval.',
+    "Don't share my builds.",'Do not send any build data.','Never share my characters.','Stop sending build data.',
+    'I refuse to upload our saves.','Avoid including these build profiles.','Block access to saved builds.',
+    'Skip comparing those characters.','Do not look up the builds.','Never attach my build files.',
+  ]) {
+    const question=comparison+clause;
+    assert.equal(refusesAllSavedBuilds(question),true,clause);
+    assert.equal(hasSavedBuildReferenceIntent(question),false,clause);
+    assert.deepEqual(findMentionedSavedBuilds(question,names),[],clause);
+  }
+  for (const clause of ["Don't share my other builds.","Don't upload my build Flame."]) {
+    assert.deepEqual(findMentionedSavedBuilds(comparison+clause,names),['Storm'],clause);
+  }
+});
+
+test('Game comparisons resolve a whole saved target and stop at the next request',()=>{
+  const names=['Life','Mana','Damage','Storm','WeGoYetHereAgain','Comet','Gear'];
+  for (const prep of ['with','against','vs','versus','to']) for (const subject of ['gear','passives','skills','gear and skills']) {
+    const question='Compare my '+subject+' '+prep+' WeGoYetHereAgain.';
+    assert.deepEqual(findMentionedSavedBuilds(question,names),['WeGoYetHereAgain'],question);
+  }
+  for (const word of 'explain tell show check help describe say why how what fix solve diagnose'.split(' ')) {
+    const question='Compare my current build with Storm and '+word+' why my Life dropped.';
+    assert.deepEqual(findMentionedSavedBuilds(question,names),['Storm'],question);
+  }
+  for (const question of ['Compare the life and mana costs of my skills.','Compare my damage with mana.',
+    'Compare my gear with Comet.','Compare my passives with Storm Witch.']) {
+    assert.deepEqual(findMentionedSavedBuilds(question,names),[],question);
+  }
+  assert.deepEqual(findMentionedSavedBuilds('Compare my gear with saved build Life.',names),['Life']);
+  assert.deepEqual(findMentionedSavedBuilds('Compare gear with WeGoYetHereAgain.',names),['WeGoYetHereAgain']);
+  assert.deepEqual(findMentionedSavedBuilds('Compare my gear with Storm Damage.',[...names,'Storm Damage']),['Storm Damage']);
+  for (const tail of [', my Life dropped.',': why did my Life drop?',". Don't share my other builds."]) {
+    assert.deepEqual(findMentionedSavedBuilds('Compare my current build with Storm'+tail,names),['Storm'],tail);
+  }
+});
+
+test('A passive-only plan checks resistance losses on each measured set in either order',()=>{
+  const changes=[{kind:'passive_remove',nodeName:'Embracing Frost',nodeId:11},{kind:'passive_add',nodeName:'Ingenuity',nodeId:12}];
+  const build={...buildFixture(),activeWeaponSet:1,weaponSetCount:2};
+  const proofs=[1,2].map(set=>measurement(changes,{measuredWeaponSet:set,
+    before:{...profileStats,weaponSet:set,coldRes:76},after:{...profileStats,weaponSet:set,life:2600,coldRes:set===2?75:76}}));
+  for (const whatIfResults of [proofs,[...proofs].reverse()]) {
+    const result=verifyCoachRecommendations({build,whatIfResults,answer:'Refund Embracing Frost and allocate Ingenuity. This is a straight upgrade.'});
+    assert.ok(result.blockRecommendations && result.warnings.some(w=>w.code==='net_swap_worse' &&
+      /Cold Resistance.*Weapon Set 2/i.test(w.message)),JSON.stringify(result.warnings));
+    const scoped=verifyCoachRecommendations({build:{...build,passiveWeaponSets:{11:[1],12:[1]}},whatIfResults,changes});
+    assert.ok(scoped.ok,JSON.stringify(scoped.warnings));
+  }
+});
+
+test('Gem requirements use the shared ring measurement for each individual weapon set',()=>{
+  const ring={kind:'gear_swap',slot:'Ring 1',fromName:'Fixture Attribute Ring',itemName:'Better Band'};
+  const build={...buildFixture(),activeWeaponSet:1,weaponSetCount:2,statsByWeaponSet:{1:profileStats,2:profileStats}};
+  build.skills[0].weaponSets=[1,2];
+  const lookups=[1,2].map(set=>({tool:'get_character_stats',ok:true,data:{characterName:fixtureName,
+    measuredWeaponSet:set,weaponSetApplied:true,stats:profileStats}}));
+  const proof=(set,int=75)=>measurement([ring],{...(set===1?{measuredWeaponSet:set}:{weaponSet:set}),
+    before:{...profileStats,weaponSet:set},after:{...profileStats,int,weaponSet:set,life:2600}});
+  const verify=whatIfResults=>verifyCoachRecommendations({build,lookups,changes:[ring,gemUpgrade],whatIfResults});
+  for (const order of [[1,2],[2,1]]) {
+    const valid=verify(order.map(set=>proof(set)));
+    assert.ok(valid.ok,JSON.stringify(valid.warnings));
+    const short=verify(order.map(set=>proof(set,set===2?68:75)));
+    assert.ok(short.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===68 && w.required===70),JSON.stringify(short.warnings));
+  }
+  const missing=verify([proof(1)]);
+  assert.ok(missing.blockRecommendations && missing.warnings.some(w=>w.code==='gem_plan_unverified' && /Set 2/.test(w.message)));
+});
+
+test('Enabled Comet sockets contribute all of their weapon sets in either XML order',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const lookups=[1,2].map(set=>({tool:'get_character_stats',ok:true,data:{characterName:fixtureName,
+    measuredWeaponSet:set,weaponSetApplied:true,stats:{...profileStats,int:set===1?150:95}}}));
+  for (const order of [[1,2],[2,1]]) for (const disabled of [false,true]) {
+    const xml='<PathOfBuilding2><Build level="82" className="Witch"/><Skills><Skill enabled="true" set1="true" set2="true" set3="false">'+
+      '<Gem nameSpec="Cast on Critical" level="14" enabled="true"/>'+order.map(set=>
+        '<Gem nameSpec="Comet" level="14" skillId="CometPlayer" enabled="'+(!disabled || set===1)+'" set1="'+(set===1)+'" set2="'+(set===2)+'" set3="false"/>'
+      ).join('')+'</Skill></Skills></PathOfBuilding2>';
+    const build={...parsePobXml(xml),characterName:fixtureName,level:82,activeWeaponSet:1,weaponSetCount:2};
+    const copies=build.skills[0].gems.filter(g=>g.name==='Comet');
+    assert.equal(copies.length,2);
+    for (const copy of copies) copy.requirementsByLevel=[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:137}];
+    const result=verifyCoachRecommendations({build,lookups,answer:'Upgrade both copies of Comet to level 18.'});
+    assert.equal(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95 && w.required===137),
+      !disabled,JSON.stringify(result.warnings));
+  }
+});

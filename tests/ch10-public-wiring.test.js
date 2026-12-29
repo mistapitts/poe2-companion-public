@@ -5164,6 +5164,17 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
     ['Compare my current build to my saved build Storm. Do not share it or any other builds.',[]],
     ['Compare my current build to my saved build Storm. Do not send to AI.',[]],
     ['Compare my saved build Storm with my current character. I withdraw my consent to share saved builds.',[]],
+    ['Compare my current build with my saved build Storm. I have withdrawn my consent to share saved builds.',[]],
+    ['Compare my current build with my saved build Storm. I am withdrawing my consent to share saved builds.',[]],
+    ["Compare my current build with saved build Storm. Don't share my builds.",[]],
+    ['Compare my current build with saved build Storm. Do not send any build data.',[]],
+    ['Compare my current build with saved build Storm. Stop sending build data.',[]],
+    ["Compare my current build with saved build Storm. Don't share my other builds.",['Storm']],
+    ['Compare my gear with Storm.',['Storm']],
+    ['Compare my passives with Storm.',['Storm']],
+    ['Compare my skills with Storm.',['Storm']],
+    ['Compare the life and mana costs of my skills.',[]],
+    ['Compare my current build with Storm and explain why my Life dropped.',['Storm']],
     ['Compare the DPS of Comet and Arc for my build.',[]],
     ['Compare my current build with Storm. How much Life do I lose?',['Storm']],
     ['Compare my current build with my saved build Storm. Do not send this to the AI.',[]],
@@ -5809,7 +5820,9 @@ test('Web consent survives plain questions in either order and waits for permiss
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
   for (const route of ['/api/build/ask','/api/build/chat']) {
     for (const question of ["Search the web for Spark when I'm ready.",'Search the web for Spark only on my command.',
-      'Search the web for Spark. Only upon our signal.','Search the web for Spark. Scrap it.',
+      'Search the web for Spark. Only upon our signal.',
+    ...['I take that back','take it back','taking that back','scratch that','forget that','forget I asked','disregard that']
+      .map(tail=>'Search the web for Comet changes. Actually, '+tail+'.'),'Search the web for Spark. Scrap it.',
       'Search the web for Spark. Can you search the web?']) for (const webSearch of [false,true]) {
       await hub.post(route,{build,question,webSearch});
       assert.equal(hub.calls.at(-1).tools,undefined,question);
@@ -5836,4 +5849,53 @@ test('A hidden group index cannot limit visible advice about both copies of a cu
   const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer,changes});
   assert.equal(result.recommendationBlocked,true);
   assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95 && w.required===137));
+});
+
+test('A passive-only regression blocks a straight upgrade on either ordering of the local checks',async t=>{
+  const changes=[{kind:'passive_remove',nodeName:'Embracing Frost'},{kind:'passive_add',nodeName:'Ingenuity'}];
+  for (const order of [[1,2],[2,1]]) {
+    const simRequests=order.map(weaponSet=>({kind:'whatif',weaponSet,label:'Passives on Set '+weaponSet,
+      removeNodeNames:['Embracing Frost'],addNodeNames:['Ingenuity']}));
+    const simulationResults=simRequests.map(({weaponSet,label})=>{
+      const base=positiveRingProof();
+      const before={...base.before,weaponSet,coldRes:76};
+      return {...base,label,changes,measurementType:'combined',measuredWeaponSet:weaponSet,before,
+        after:{...before,life:before.life+60,coldRes:weaponSet===2?75:76}};
+    });
+    const {result}=await askWithSims(t,{own:{...workerBuild,activeWeaponSet:1},changes,simRequests,simulationResults,
+      answer:'Refund Embracing Frost and allocate Ingenuity. This is a straight upgrade.'});
+    assert.equal(result.recommendationBlocked,true);
+    assert.match(result.verificationWarnings[0].message,/Cold Resistance.*Weapon Set 2/);
+    assert.doesNotMatch(result.answer,/straight upgrade/i);
+  }
+});
+
+test('Mismatched what-if sets cannot verify a calculation or send another set’s numbers',async t=>{
+  const outcomes=[{measuredWeaponSet:1},{measuredWeaponSet:1},{weaponSet:1},{after:{weaponSet:1}},
+    {measuredWeaponSet:2,weaponSetApplied:false},{}];
+  const simRequests=outcomes.map((_,i)=>({...ringRequest,label:'Ring on set '+(i?2:1),weaponSet:i?2:1}));
+  const responses=[{...reply('Checking the ring.'),simRequests},reply('Check both sets.')];
+  const page=await openHero(t,{subTab:'coach',settings,answers:{
+    'POST /api/build/chat':()=>responses.shift(),
+    'pob:engine-simulate-whatif':()=>({ok:true,dpsDeltaPct:987,ehpDeltaPct:0,...outcomes.shift()}),
+  }});
+  await ask(page,'Check the ring on each weapon set.');
+  const rows=page.sent('POST /api/build/chat').at(-1).simulationResults;
+  assert.equal(rows.length,6);
+  assert.ok(rows[0].ok);
+  assert.ok(rows.slice(1).every(row=>!row.ok && !('dpsDeltaPct' in row) && /Weapon set mismatch/.test(row.error)));
+  const text=page.text('build-coach-thread');
+  assert.match(text,/1\/6 calculations[\s\S]*Weapon set mismatch: requested Set 2, measured Set 1/);
+  assert.doesNotMatch(text,/✓ Verified in local PoB2|✓ Ring on set 2/);
+});
+
+test('Legacy desktop results cannot label Set 1 numbers as a requested Set 2 calculation',async t=>{
+  const request={...ringRequest,weaponSet:2,label:'Ring on set 2'};
+  for (const tags of [{weaponSet:1},{measuredWeaponSet:1},{measuredWeaponSet:2,weaponSetApplied:false}]) {
+    const resultRow={...positiveRingProof(),...tags,label:request.label,dpsDeltaPct:987};
+    const {result,prompt}=await askWithSims(t,{...ringPlan,simRequests:[request],simulationResults:[resultRow]});
+    assert.equal(result.recommendationBlocked,true);
+    assert.match(prompt,/Ring on set 2: Failed \(weapon set mismatch\)/);
+    assert.doesNotMatch(prompt,/987%/);
+  }
 });

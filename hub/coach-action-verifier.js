@@ -91,6 +91,16 @@ const attribute = (obj,attr) => {
 };
 const verifiedReceipt = (row,owner) => row?.ok === true && (owner && buildName(row.data || row) && key(buildName(row.data || row))===key(owner));
 
+// A label can project several sockets. Restrictions apply within one copy,
+// while the assignment of the label is the union of its enabled copies.
+function socketAssignments(copies) {
+  if (!copies.some(({gem,group,trigger})=>[gem,group,...array(trigger)].some(row=>
+      row?.enabled===false || row?.weaponSetActive===false || Array.isArray(row?.weaponSets) ||
+      [1,2,3].includes(row?.weaponSet) || coachWeaponSet(String(row?.slot || ''))))) return [];
+  const weaponSets=[1,2,3].filter(set=>copies.some(row=>skillCoveredOnSet({...row,active:true},set)));
+  return [{weaponSets}];
+}
+
 function observedGems(build, lookups) {
   const rows=[];
   const add = (row, index, active=false, group=null, trigger=null) => {
@@ -106,19 +116,29 @@ function observedGems(build, lookups) {
         const equipped=group?.enabled!==false && group?.weaponSetActive!==false &&
           [group,group?.activeSkill].every(row=>!Array.isArray(row?.weaponSets) || row.weaponSets.length>0);
         const triggers=array(group?.triggeredSkills).slice(0,12);
-        const triggerDetails=new Map(triggers.filter(object).map(skill=>[key(named(skill)),skill]));
         const triggerNames=new Set(triggers.map(skill=>key(named(skill))).filter(Boolean));
         const sockets=[...array(group?.gems),...array(group?.supports),...array(group?.otherActiveGems)].slice(0,30);
         const namedSockets=new Map();
         for (const gem of [group?.activeSkill,...sockets]) {
           const label=key(named(gem));
-          if (label && object(gem) && gem.isSupport!==true && (!namedSockets.has(label) ||
-              Array.isArray(gem.weaponSets) || [1,2,3].includes(gem.weaponSet) || gem.enabled===false))
-            namedSockets.set(label,gem);
+          if (!label || !object(gem) || gem.isSupport===true) continue;
+          if (!namedSockets.has(label)) namedSockets.set(label,[]);
+          namedSockets.get(label).push({gem});
         }
+        const assignments=new Map();
         const detailsFor=gem=>{
           const label=key(named(gem));
-          return [namedSockets.get(label),triggerDetails.get(label)].filter(Boolean);
+          if (!assignments.has(label)) {
+            const copies=namedSockets.get(label) || [];
+            // An untagged alias cannot broaden a detailed socket. Two rows
+            // in the socket list itself are separate copies, even if one is unrestricted.
+            const sockets=copies.filter(({gem})=>array(group.gems).includes(gem));
+            const detailed=copies.filter(({gem})=>Array.isArray(gem.weaponSets) || [1,2,3].includes(gem.weaponSet) || gem.enabled===false);
+            const triggered=triggers.filter(skill=>object(skill) && key(named(skill))===label).map(gem=>({gem}));
+            const actual=sockets.length>1 ? sockets : detailed.length ? detailed : copies;
+            assignments.set(label,[...socketAssignments(actual),...socketAssignments(triggered)]);
+          }
+          return assignments.get(label);
         };
         add(group?.activeSkill,i,equipped,group,detailsFor(group?.activeSkill));
         for (const gem of sockets) add(gem,i,equipped&&(gem?.isSupport===false ||
@@ -139,7 +159,7 @@ function observedGems(build, lookups) {
     importedNames.add(key(named(row.gem)));
     if (!id) continue;
     const constraints=imported.get(id) || [];
-    constraints.push(row.gem,row.group,...array(row.trigger));
+    constraints.push(row);
     imported.set(id,constraints);
   }
   const importCount=rows.length;
@@ -151,7 +171,7 @@ function observedGems(build, lookups) {
   }
   for (let i=importCount;i<rows.length;i++) {
     const row=rows[i], older=imported.get(mergeKey(row));
-    if (older) row.trigger=[...array(row.trigger),...older];
+    if (older) row.trigger=[...array(row.trigger),...socketAssignments(older)];
     // A catalog or unbound label cannot assert a new active occurrence of an
     // already reviewed gem, whose set restrictions may be narrower.
     else if (row.index===null && importedNames.has(key(named(row.gem)))) row.active=false;
@@ -205,8 +225,29 @@ function structured(raw,weaponSet=1) {
   const nodeName=named(raw.nodeName || raw.passiveName || raw.node);
   const id=raw.nodeId==null?'':String(raw.nodeId);
   if (!nodeName&&!/^\d{1,16}$/.test(id)) return null;
-  return {kind,nodeName,nodeId:/^\d{1,16}$/.test(id)?id:''};
+  return {kind,nodeName,weaponSets:raw.weaponSets ?? raw.weaponSet,nodeId:/^\d{1,16}$/.test(id)?id:''};
 }
+// A passive plan is shared unless every edit belongs to the same single set.
+// The set a calculation ran on does not restrict the nodes it measured.
+function passivePlanSet(rows,build) {
+  if (!rows.length || rows.some(row=>!row.kind.startsWith('passive_'))) return null;
+  const nodes=[build,build.passives].flatMap(part=>[...array(part?.allocatedPassives),...array(part?.passiveNodes)]);
+  const tree=build.weaponSetNodes ?? build.passives?.weaponSetNodes;
+  let only=null;
+  for (const row of rows) {
+    const node=nodes.find(n=>row.nodeId ? String(n?.nodeId ?? n?.id)===row.nodeId : key(named(n))===key(row.nodeName));
+    const id=row.nodeId || String(node?.nodeId ?? node?.id ?? '');
+    const assigned=new Set();
+    for (const source of [row.weaponSets,node?.weaponSets,node?.weaponSet,build.passiveWeaponSets?.[id],build.passives?.passiveWeaponSets?.[id]]) {
+      for (const n of [].concat(source).map(Number)) if ([1,2,3].includes(n)) assigned.add(n);
+    }
+    for (const set of [1,2,3]) if (id && array(tree?.[set]).some(n=>String(n?.nodeId ?? n?.id ?? n)===id)) assigned.add(set);
+    if (assigned.size!==1 || only && !assigned.has(only)) return null;
+    only=[...assigned][0];
+  }
+  return only;
+}
+
 const signature = action => {
   switch(action.kind) {
     case 'gem_level':return ['gem',key(action.name),action.level,action.groupIndex ?? '',...(action.requestedSets || [])].join(':');
@@ -1433,7 +1474,9 @@ function skillCoveredOnSet({gem,group,active,trigger},set) {
 function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey, characterLevel, activeSet) {
   if (!owner || !verifiedReceipt(row,owner)) return null;
   const proof=row.data || row;
-  if (proof.notApplied || proof.partiallyApplied || Number(proof.failedItemCount)>0 ||
+  if (proof.weaponSetApplied===false || proof.requestedWeaponSet!=null && proof.requestedWeaponSet!==proof.measuredWeaponSet ||
+      proof.weaponSet!=null && proof.weaponSet!==proof.measuredWeaponSet ||
+      proof.notApplied || proof.partiallyApplied || Number(proof.failedItemCount)>0 ||
       (typeof measurementKey==='string' && proof.measurementKey!==measurementKey) ||
       array(proof.unrecognizedMods).length || array(proof.unappliedReasons).length ||
       proof.source!=='pob2' || !['whole_item','passives','combined'].includes(proof.measurementType)) return null;
@@ -1606,7 +1649,13 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   const warnings=[];
   const warn=(code,message,extras={})=>warnings.push({code,message,...extras});
   if ((supplied!==undefined&&!Array.isArray(supplied))||list.length>50||known.some(row=>!row)) warn('unstructured_advice','Some proposed changes could not be checked. Ask the Coach to list the exact changes.');
-  const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24);
+  const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24).map(row=>{
+    const proof=row?.data || row;
+    const set=proof?.weaponSet ?? proof?.after?.weaponSet;
+    if (proof?.measuredWeaponSet!=null || ![1,2,3].includes(set)) return row;
+    const tagged={...proof,measuredWeaponSet:set};
+    return row.data ? {...row,data:tagged} : tagged;
+  });
   // Resolve item and passive names in prose against the local PoB results.
   // Candidate names alone prove nothing. The exact plan still has to pass measures().
   const candidates=new Map();
@@ -1702,11 +1751,12 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
   const fromGear=structural.filter(row=>row.kind==='gear_swap');
-  const shared=fromGear.length>0 && fromGear.every(row=>!coachWeaponSet(row.slot));
+  const passiveSet=passivePlanSet(structural,data);
+  const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
-  if (shared && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
+  if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
   const scoped=shared && swapScope?.id===swapId ? swapScope.set : null;
-  const proofSet=scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
+  const proofSet=passiveSet ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   const allSets=shared && !scoped;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.

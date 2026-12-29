@@ -13,13 +13,15 @@ package.cpath = pobDir .. "\\?.dll;" .. package.cpath
 dofile(headlessDir .. "\\_SimpleGraphic.def.lua")
 
 -- Load in-memory PoB2 fixes safely without modifying the user's installed PoB2 folder.
-local _pathSep = headlessDir:find("\\") and "\\" or "/"
-local _coachFixesPath = headlessDir:gsub("[\\/]+$", "") .. _pathSep .. "coach_pob2_fixes.lua"
-local _okFixes, _loadedFixes = pcall(dofile, _coachFixesPath)
-if _okFixes and type(_loadedFixes) == "table" then
-  COACH_FIXES = _loadedFixes
-else
-  COACH_FIXES = { applied = {}, included = {}, skipped = {}, loadError = (not _okFixes) and tostring(_loadedFixes) or nil }
+do
+  local _pathSep = headlessDir:find("\\") and "\\" or "/"
+  local _coachFixesPath = headlessDir:gsub("[\\/]+$", "") .. _pathSep .. "coach_pob2_fixes.lua"
+  local _okFixes, _loadedFixes = pcall(dofile, _coachFixesPath)
+  if _okFixes and type(_loadedFixes) == "table" then
+    COACH_FIXES = _loadedFixes
+  else
+    COACH_FIXES = { applied = {}, included = {}, skipped = {}, loadError = (not _okFixes) and tostring(_loadedFixes) or nil }
+  end
 end
 local function copyCoachFixes()
   local function copyList(src)
@@ -6125,7 +6127,47 @@ while true do
           return simulateBundle(req)
         elseif cmd == "SIMULATE_WHATIF" then
           applyScenario(goalScenario(req), req)
-          return simulateWhatIf(req)
+          local reqWeaponSet = tonumber(req.weaponSet)
+          if req.weaponSet == nil then return simulateWhatIf(req) end
+          if reqWeaponSet ~= 1 and reqWeaponSet ~= 2 and reqWeaponSet ~= 3 then
+            return { ok = false, weaponSetApplied = false, error = "Invalid weapon set." }
+          end
+          local tab = build.itemsTab
+          local itemSet = tab and tab.activeItemSet
+          local env = build.calcsTab and build.calcsTab.mainEnv
+          local weaponSetCount = (tab and tab.GetWeaponSetCount and env and tab:GetWeaponSetCount(env.modDB)) or 2
+          local savedWeaponSet = itemSet and itemSet.weaponSet
+          local available = itemSet and reqWeaponSet <= weaponSetCount
+          local switched = available and tonumber(savedWeaponSet) ~= reqWeaponSet
+          -- Include the first rebuild in the protected operation. Read the
+          -- measurement before restoring the original calculation environment.
+          local ok, res = pcall(function()
+            if switched then
+              itemSet.weaponSet = reqWeaponSet
+              rebuildCalcs()
+            end
+            local result = simulateWhatIf(req)
+            result.requestedWeaponSet = reqWeaponSet
+            result.measuredWeaponSet = tonumber(result.after and result.after.weaponSet) or tonumber(result.weaponSet)
+              or tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)
+            local beforeSet = tonumber(result.before and result.before.weaponSet)
+            result.weaponSetApplied = available == true and result.measuredWeaponSet == reqWeaponSet
+              and (not beforeSet or beforeSet == reqWeaponSet)
+            if not available then
+              result.scenarioNote = "Weapon Set " .. reqWeaponSet .. " is unavailable on this build."
+            elseif not result.weaponSetApplied then
+              result.scenarioNote = "Weapon set mismatch: requested Set " .. reqWeaponSet .. ", measured Set "
+                .. tostring(result.measuredWeaponSet or "unknown") .. " (baseline Set " .. tostring(beforeSet or "unknown") .. ")."
+            end
+            return result
+          end)
+          if switched then
+            itemSet.weaponSet = savedWeaponSet
+            local restored, err = pcall(rebuildCalcs)
+            if not restored then error(err, 0) end
+          end
+          if not ok then error(res, 0) end
+          return res
         elseif cmd == "QUERY_POB" then
           applyScenario(goalScenario(req), req)
           return queryPobData(req)

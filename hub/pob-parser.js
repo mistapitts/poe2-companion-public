@@ -4612,6 +4612,14 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
       return [...new Set(rows)].slice(0,24).join('\n');
     }
     const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
+    if (s.kind==='whatif' && s.ok) {
+      const requested=s.requestedWeaponSet;
+      const tags=[s.measuredWeaponSet,s.weaponSet,s.after?.weaponSet,s.before?.weaponSet].filter(set=>set!=null);
+      const measured=tags[0];
+      if (s.weaponSetApplied===false || requested!=null && measured!==requested || tags.some(set=>set!==measured)) {
+        return '- ['+(idx+1)+'] '+label+': Failed (weapon set mismatch).';
+      }
+    }
     if (s?.kind==='synergy') return `- [${idx + 1}] Local synergy check: ${s.ok && s.stateRestored===true ? 'See verified evidence below if supplied.' : 'Did not finish; no results can be inferred.'}`;
     if (!s.ok) return `- [${idx + 1}] ${label}: Failed (${s.error || 'unknown error'})`;
     if (s.kind === 'history') {
@@ -4667,9 +4675,11 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
         return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${chaos}${attrs ? ' | '+attrs : ''}`;
       }
     }
+    const set=s.kind==='whatif' ? s.measuredWeaponSet ?? s.weaponSet ?? s.after?.weaponSet : null;
+    const setText=[1,2,3].includes(set) ? ' (measured on Weapon Set '+set+')' : '';
     const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.join('; ')}]` : '';
     const codeTxt = s.hasShareCode || s.pobShareCode ? ' (PoB2 share code ready!)' : '';
-    return `- [${idx + 1}] ${label}${notesTxt}: ${simChangeText(s)}${codeTxt}`;
+    return `- [${idx + 1}] ${label}${setText}${notesTxt}: ${simChangeText(s)}${codeTxt}`;
   }).filter(Boolean).join('\n');
 }
 
