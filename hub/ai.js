@@ -861,8 +861,11 @@ const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|onli
 const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|are|was|were|stays?|remains?|will|would|should|must|can|needs?\s+to)\s+)?(?:(?:be|stay|remain|be\s+kept)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:be\s+)?(?:allowed|permitted|enabled|turned\s+on|used)|cannot\s+(?:be\s+)?(?:used|enabled)|disallowed|forbidden|prohibited)\b/i;
 const WEB_PROHIBITED_RE = /\b(?:(?:web|internet|search(?:es|ing)?|browsing|online)(?:\s+(?:search(?:es|ing)?|access|lookups?))?\s+(?:is|are|remains?)\s+(?:not\s+(?:allowed|permitted|enabled)|disallowed|forbidden|prohibited)|(?:prohibit(?:ed)?|forbid(?:den)?|disallow(?:ed)?)\s+(?:the\s+)?(?:web|internet|online|search(?:es|ing)?|browsing))\b/i;
 // The scope, not the spelling of a refusal, is what overrides a checked box.
-const WEB_METHOD_PROHIBITED=/\b(?:(?:web|online|live|external|internet)\s+)?(?:search(?:es|ing)?|brows(?:e|ing)|lookups?|grounding)\s+(?:(?:is|are|remains?|stays?)|(?:must|should|will)\s+be)\s+(?:not\s+(?:authori[sz]ed|allowed|permitted|approved|enabled|ok(?:ay)?)|unauthori[sz]ed|disallowed|forbidden|prohibited|disabled|off(?:[\s-]+limits)?|declined|denied|refused)\b/i;
-const WEB_METHOD_OPT_OUT=/\b(?:(?:decline|refuse|reject|deny|forbid|disallow|prohibit|revoke|veto|block|disable|skip|forgo|opt\s+out\s+of|turn\s+off)\s+(?:(?:any|all|the|using|to\s+use)\s+){0,3}|(?:no|without|zero|never\s+use)\s+(?:(?:any|the)\s+)?)\b(?:(?:web|online|live|external|internet)\s+)?(?:search(?:es|ing)?|brows(?:e|ing)|lookups?|grounding)\b/i;
+const WEB_METHOD = String.raw`(?:(?:web|online|live|external|internet)\s+(?:search(?:es|ing)?|access|lookups?|sources?|brows(?:e|ing)|grounding)|search(?:es|ing)?|lookups?|brows(?:e|ing)|grounding|web|internet|online)`;
+const WEB_DENIAL = String.raw`(?:not\s+(?:authori[sz]ed|allowed|permitted|approved|enabled|ok(?:ay)?)|unauthori[sz]ed|disallowed|forbidden|prohibited|disabled|off(?:[\s-]+limits)?|declined|denied|refused)`;
+const WEB_METHOD_PROHIBITED = new RegExp(String.raw`\b`+WEB_METHOD+String.raw`(?:\s*[:=–—]\s*|\s+)(?:(?:is|are|remains?|stays?|(?:must|should|will)\s+be)\s+)?`+WEB_DENIAL+String.raw`\b`,'i');
+const WEB_METHOD_OPT_OUT = new RegExp(String.raw`\b(?:(?:decline|refuse|reject|deny|forbid|disallow|prohibit|revoke|veto|block|disable|skip|forgo|opt\s+out\s+of|turn\s+off)\s+(?:(?:any|all|the|using|to\s+(?:use|(?:allow|permit|authori[sz]e)(?:\s+you\s+to)?))\s+){0,4}|(?:no|without|zero|never\s+use)\s+(?:(?:any|the)\s+)?)`+WEB_METHOD+String.raw`\b(?!\s+(?:version|app|client|build|planner|tool)\b)`,'i');
+const WEB_NO_ACCESS = /\b(?:(?:do\s+not|must\s+not|should\s+not|never|without|not\s+(?:allowed|permitted|authori[sz]ed)\s+to)\s+(?:go|going)\s+online|(?:leave|keep)\s+(?:the\s+)?(?:web|internet|online\s+sources?|external\s+sources?)\s+out(?:\s+of\b|(?=[.!?;]|$)))\b/i;
 const FIRST_PERSON = /\b(?:i|we)(?=\s|['’]|$)/i;
 const SELF_SEARCH_RE = /\b(?:i|we)\b[^.!?;\r\n]{0,130}\b(?:search|look(?:\s+(?:it|this|that))?\s+(?:up|online)|browse|check|verify|read|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
@@ -946,18 +949,32 @@ const SEARCH_CONDITION_CLAUSE=/(?:^|[,;.!?—–]\s*|\bbut\s+)(?:subject\s+to|pe
 const SEARCH_BILLING_GATE=/\b(?:if|unless|only(?:\s+(?:if|when|once|after|with))?|provided(?!\s+(?:by|for|in|on|to|with|from)\b))\s+[^.!?;\r\n]{0,105}\b(?:cost\w*|charg\w*|surcharg\w*|fees?|tariffs?|bill\w*|expens\w*|paid|pay\w*|spend\w*|credits?|quota|free|extra|money)\b|\b(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:surcharges?|tariffs?|expenses?|fees?|charges?|costs?|billing)\b/i;
 const LOOKUP_SCHEDULED_DATE=/\b(?:(?:on|by|after|until|before|starting(?:\s+on)?|from)\s+(?:(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)|20\d{2}-\d{2}-\d{2}\b|(?:on|next|this|until|after|by)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)(?!['’])/i;
 const LOOKUP_SCHEDULED_CLOCK=/\b(?:at|after|before|by|until)\s+(?:\d{1,2}(?::[0-5]\d)?\s*(?:[ap]m\b|[ap]\.m(?:\.|(?=\W|$)))|(?:[01]?\d|2[0-3]):[0-5]\d\b|noon\b|midnight\b)|\b(?:after|before|until)\s+(?:(?:my|our|the)\s+)?(?:lunch|dinner|work|stream|reset|maintenance)\b|\b(?:this|tomorrow)\s+(?:morning|afternoon|evening|night)\b/i;
+const LOOKUP_PLAYER_MILESTONE=/\b(?:when|once|after|until)\s+(?:i|we|you|(?:my|our|the)\s+character)\s+(?:hit|reach|finish|get\s+to|complete|unlock|enter|start|clear|beat|kill|level)(?:s|es)?\b/i;
+const LOOKUP_VERSION_MILESTONE=/\b(?:when|once|after|until)\s+(?:(?:patch|version)\s+)?\d+(?:\.\d+){1,4}\s+(?:comes?\s+out|is\s+(?:out|live)|goes?\s+live|releases?|drops?|launch(?:es)?|arrives?)\b/i;
+const LOOKUP_ORDINAL_DAY=/\b(?:on|by|after|until|before|starting\s+on)\s+the\s+\d{1,2}(?:st|nd|rd|th)\b(?!['’])/i;
+const LOOKUP_GAME_SPEND=/\b(?:spend|pay|budget)(?:s|ing)?\s+(?:up\s+to\s+)?\d+(?:[.,]\d+)?\s+(?:div(?:ine)?s?(?:\s+orbs?)?|ex(?:alted)?s?(?:\s+orbs?)?|chaos(?:\s+orbs?)?|gold|mirrors?(?:\s+of\s+kalandra)?)\b/gi;
 const LOOKUP_ORDINAL_DATE=/\b(?:on|by|after|until|before|from|starting(?:\s+on)?)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b/i;
-const LOOKUP_SCHEDULED_PERIOD=/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?(?:\s+(?:of\s+)?20\d{2}\b|(?=\s*(?:[,;.!?]|$|\b(?:for|about|to\s+find)\b)))|Q[1-4]\b(?:\s+20\d{2}\b)?|20\d{2}\b)|\b(?:next|this)\s+(?:spring|summer|fall|autumn|winter|quarter)\b/i;
+const LOOKUP_SCHEDULED_PERIOD=/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?(?:\s+(?:of\s+)?20\d{2}\b|(?=\s*(?:[,;.!?]|$|\b(?:for|about|to\s+find)\b)))|Q[1-4]\b(?:\s+20\d{2}\b)?)|\b(?:next|this)\s+(?:spring|summer|fall|autumn|winter|quarter)\b/i;
 function defersCoachLookup(text) {
+  // A game-price scenario is a lookup topic, not authorization to spend money.
+  // Remove only the explicit numeric game-currency phrase from billing checks;
+  // independent approval or real billing conditions still veto the turn.
+  const billingText=text.replace(LOOKUP_GAME_SPEND,'game budget');
+  const year=new Date().getUTCFullYear();
+  const futureYear=[...text.matchAll(/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(20\d{2})\b/gi)]
+    .some(match=>Number(match[1])>year);
   if (LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
-      LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(text) || SEARCH_APPROVAL_GATE.test(text) ||
-      SEARCH_BILLING_GATE.test(text) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||
-      LOOKUP_SCHEDULED_CLOCK.test(text) || LOOKUP_ORDINAL_DATE.test(text) || LOOKUP_SCHEDULED_PERIOD.test(text)) return true;
+      LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(billingText) || SEARCH_APPROVAL_GATE.test(text) ||
+      SEARCH_BILLING_GATE.test(billingText) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||
+      LOOKUP_SCHEDULED_CLOCK.test(text) || LOOKUP_ORDINAL_DATE.test(text) || LOOKUP_ORDINAL_DAY.test(text) ||
+      LOOKUP_SCHEDULED_PERIOD.test(text) || futureYear) return true;
   // A time question may be the object: "find out when the league starts."
   // Mask only a clearly introduced question object, never a trailing condition.
   const timing=text.replace(/\b(?:for|about|find\s+out|tell\s+me|check)\s+(?=when\b)/gi,'$&the date ');
-  for (const match of timing.matchAll(new RegExp(LOOKUP_EVENT_GATE,'gi'))) {
-    if (!/\bthe date\s*$/i.test(timing.slice(Math.max(0,match.index-20),match.index))) return true;
+  for (const gate of [LOOKUP_EVENT_GATE,LOOKUP_PLAYER_MILESTONE,LOOKUP_VERSION_MILESTONE]) {
+    for (const match of timing.matchAll(new RegExp(gate,'gi'))) {
+      if (!/\bthe date\s*$/i.test(timing.slice(Math.max(0,match.index-20),match.index))) return true;
+    }
   }
   return /\b(?:not\s+today|wait\s+(?:until|before)|hold\s+off)\b|(?:^|[,;.!?—–]\s*|\bbut\s+)(?:(?:please|actually)\s+)?(?:postpone|delay)(?:\s+(?:it|that|this|(?:the\s+)?(?:web\s+)?(?:search|lookup)))?\s*(?=$|[,;.!?]|\b(?:until|till|for|to)\b)|\b(?:until|till)\s+(?:later|tomorrow|next\s+\w+|i\b|we\b|you\b|(?:the|my|our|this|a)\s+(?:patch|league|season|update|weekend|release|pass|approval|permission)\b)/i.test(text);
 }
@@ -1003,7 +1020,7 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
     utterances.some((part,i)=>(SHORT_WEB_NO_RE.test(part) || WEB_ELLIPTIC_NO_RE.test(part)) &&
       (i>0 && WEB_TOPIC_RE.test(utterances[i-1]) || WEB_ELLIPTIC_NO_RE.test(part) && WEB_TOPIC_RE.test(q)));
   return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) ||
-    WEB_METHOD_PROHIBITED.test(q) || WEB_METHOD_OPT_OUT.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
+    WEB_METHOD_PROHIBITED.test(q) || WEB_METHOD_OPT_OUT.test(q) || WEB_NO_ACCESS.test(raw) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
     SELF_SEARCH_RE.test(q) || SKIP_THIS_SEARCH_RE.test(q) || REFUSED_VERIFY_RE.test(q) ||
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }

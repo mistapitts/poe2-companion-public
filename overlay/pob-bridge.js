@@ -345,7 +345,7 @@ function projectCoachSavedSnapshot(saved,label) {
       return [];
     }
     const selectedIndex=Number.isSafeInteger(group.mainActiveSkill)?coachNumber(group.mainActiveSkill,1,100):undefined;
-    const selectedName=coachLine(group.mainActiveSkillName || savedMainActiveSkillName(group,selectedIndex),100);
+    const selectedName=coachLine(savedMainActiveSkillName(group,selectedIndex),100);
     return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
        ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
@@ -393,7 +393,8 @@ function projectCoachSavedSnapshot(saved,label) {
   const selected=mainSocketGroup===undefined?null:skills.find(row=>row.socketGroupIndex===mainSocketGroup);
   const rawChoice=selected?.mainActiveSkill ?? saved.mainActiveSkill;
   const mainActiveSkill=Number.isSafeInteger(rawChoice)?coachNumber(rawChoice,1,100):undefined;
-  const mainActiveSkillName=coachLine(selected?.mainActiveSkillName || saved.mainActiveSkillName,100);
+  const mainActiveSkillName=coachLine(selected ? savedMainActiveSkillName(selected,mainActiveSkill,
+    selected.mainActiveSkillName || saved.mainActiveSkillName) : saved.mainActiveSkillName,100);
   const version=coachNumber(saved.parserVersion,1,1000);
   const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     ...(version===undefined?{}:{parserVersion:version}),...(saved.coachMutationEvidence===1?{coachMutationEvidence:1}:{}),

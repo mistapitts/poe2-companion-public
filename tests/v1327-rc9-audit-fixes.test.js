@@ -343,6 +343,10 @@ test('RC9 Trade Provenance, Equipment Filters, Unique Variant Warnings, Lab Rune
     level: 70,
     className: 'Huntress',
     mainSkillName: 'Basic Attack',
+    skills: [
+      { index: 1, enabled: true, activeSkill: { name: 'Basic Attack', enabled: true } },
+      { index: 2, enabled: true, activeSkill: { name: 'Lightning Spear', enabled: true } },
+    ],
     stats: { life: 1500, energyShield: 200, combinedDps: 5000, fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 0 },
     equipped: {},
   };

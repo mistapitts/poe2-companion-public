@@ -193,9 +193,11 @@ test('verified receipts preserve original ownership, group and compaction marker
   assert.equal(payload.socketGroupIndex,2);
   assert.equal(payload.payloadCompacted,true);
   const text=verified({pobLab:{nextPassives:[comparison('Own Lab',2,4)]},simulationResults:[other]});
-  assert.match(text,/Local synergy check for OtherHero/);
-  assert.match(text,/highest-ranked results/);
-  assert.doesNotMatch(text,/Local synergy check for FixtureHero|break-even|Own Lab/);
+  assert.match(text,/did not finish/);
+  assert.doesNotMatch(text,/Local synergy check for OtherHero|break-even|Own Lab/);
+  const own=verified({simulationResults:[scan({payloadCompacted:true})]});
+  assert.match(own,/Local synergy check for FixtureHero/);
+  assert.match(own,/highest-ranked results/);
   assert.match(verified({simulationResults:[scan({socketGroupIndex:1})]}),/did not finish/);
 });
 

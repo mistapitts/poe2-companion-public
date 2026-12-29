@@ -547,6 +547,29 @@
       }
     }
 
+    // Never append a raw provider payload to the saved answer. Classify the
+    // failure locally into a fixed message, keeping useful diagnostics without
+    // copying echoed prompts, URLs, credentials, or provider response bodies.
+    function coachFollowupFailureMessage(error) {
+      const detail=String(error?.message || '').slice(0,500);
+      const code=String(error?.code || '').slice(0,80);
+      const status=Number(error?.status);
+      if (/\boverload(?:ed)?\b/i.test(detail+' '+code)) return 'the AI provider is overloaded';
+      if (status===429 || /\b(?:rate[-_\s]+limit(?:ed)?|too many requests|quota)\b/i.test(detail+' '+code))
+        return 'the AI provider reached a rate or quota limit';
+      if (status===408 || status===504 || /\b(?:timed?[-_\s]*out|deadline exceeded)\b/i.test(detail+' '+code))
+        return 'the AI provider timed out';
+      if (status===401 || status===403 || /\b(?:unauthori[sz]ed|authentication failed|invalid api key)\b/i.test(detail+' '+code))
+        return 'the AI provider rejected the connection credentials';
+      if (status===503 || /\b(?:unavailable|temporarily down)\b/i.test(detail+' '+code))
+        return 'the AI provider is temporarily unavailable';
+      if (status===404 || /\b(?:model not found|unknown model|model_not_found)\b/i.test(detail+' '+code))
+        return 'the selected AI model or endpoint was not found';
+      if (Number.isInteger(status) && status>=400 && status<=599)
+        return 'the AI provider returned HTTP '+status;
+      return 'the AI did not finish the follow-up';
+    }
+
     function abortBuildRequests(...paths) {
       for (const [ctrl, path] of buildRequests) {
         if (paths.includes(path)) ctrl.abort();
@@ -6396,7 +6419,8 @@
             if (next?.ok===false || !next || !nextHasAnswer && !clarification &&
                 !next.simRequests?.length && !next.notRunSims?.length) {
               // Do not treat an empty or failed reply as a newer verification.
-              const failure=Object.assign(new Error('the AI did not finish the follow-up'),{code:next?.code});
+              const failure=Object.assign(new Error(typeof next?.error==='string'?next.error:'the AI did not finish the follow-up'),
+                {code:next?.code,status:next?.status});
               throw failure;
             }
             res=!nextHasAnswer && (next.simRequests?.length || next.notRunSims?.length) && String(previous.answer || '').trim()
@@ -6405,7 +6429,7 @@
             const isCancelled = err?.name === 'AbortError' || err?.status === 409 || err?.code === 'PROVIDER_CHANGED';
             if (isCancelled || !String(previous.answer || '').trim()) throw err;
             res=fallbackCoachResponse(previous,previous);
-            followupError = 'the AI did not finish the follow-up';
+            followupError = coachFollowupFailureMessage(err);
           }
           if (isTurnStale()) return endStaleTurn();
           if (followupError) break;

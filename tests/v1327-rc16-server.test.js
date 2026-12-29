@@ -228,11 +228,11 @@ test('RC16 only a hub that watches answers starts to watch them', async (t) => {
 
 test('RC16 a build question without an answer is an error, not an empty answer', async (t) => {
   const { net, call } = await startHub(t, WITH_AI);
-  for (const [reply, why] of [[aiText(''), /sent an empty answer/], [aiText('', 'content_filter'), /refused to answer/], [aiText('Use a focus.'), null]]) {
+  for (const [reply, why] of [[aiText(''), /sent an empty answer/], [aiText('', 'content_filter'), /refused to answer/], [aiText('Your build is ready to review.'), null]]) {
     net.ai = reply;
     const { status, body } = await call('/api/build/ask', { build: BUILD, question: 'Why?' });
     if (why) assert.match(`${status} ${body.error}`, why);
-    else assert.deepEqual([status, body.answer], [200, 'Use a focus.']);
+    else assert.deepEqual([status, body.answer], [200, 'Your build is ready to review.']);
     assert.equal(status === 200, !why);
   }
 });

@@ -4231,3 +4231,155 @@ test('RC20 Opus stat priorities do not displace equipped gear or subtract its at
     assert.equal(result.blockRecommendations,false,answer);
   }
 });
+
+
+test('RC21-01 refusals and milestones beat both checkbox states, without conflating game and provider costs',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const no=[
+    'Do not go online for this. Explain my build.','I refuse to allow web searches. Explain my build.',
+    'Web access denied.','No external sources.','Web search: denied','Web lookup not permitted.',
+    'Leave the web out of this.','Online lookups are not authorised.','Please decline external sources.',
+    'I refuse to allow you to search online.','You are not authorised to go online.',
+    'Search the web for Spark when I hit level 90.','Search the web for upgrades once I reach endgame.',
+    'Search the web for Spark after I finish the campaign.','Search the web once 1.1 is out.',
+    'Search the web on the 15th for prices.','Search the web for prices if I spend 5 div and there is no API charge.',
+    'Search the web for Spark only if I spend 5 div.','Search the web for prices in '+(new Date().getUTCFullYear()+1)+'.',
+  ];
+  const yes=['Search the web for ring prices in 2026.','Search the web for prices if I spend 5 div.',
+    'Search the web for prices if I pay up to 8 chaos orbs.','Verify this online.',
+    'Search the web for the official notes provided by GGG.'];
+  for (const route of ['/api/build/ask','/api/build/chat']) for (const webSearch of [false,true]) {
+    for (const question of no) {
+      assert.equal((await hub.post(route,{build,question,webSearch})).status,200,question);
+      assert.equal(hub.calls.at(-1).tools,undefined,route+': '+question);
+    }
+    for (const question of yes) {
+      assert.equal((await hub.post(route,{build,question,webSearch})).status,200,question);
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],route+': '+question);
+    }
+  }
+});
+
+test('RC21-02/03 coordinated targets check each gem and only the negative clause is skipped',async t=>{
+  const gem=(name,index,reqInt)=>({socketGroupIndex:index,activeSkill:{name,enabled:true,level:9,
+    requirementsByLevel:[{level:18,reqLevel:50,reqStr:0,reqDex:0,reqInt}]}});
+  const own={...build,level:65,stats:{...build.stats,int:120},skills:[rc13Curse(78,137),gem('Spark',2,80),gem('Arc',3,90)]};
+  const cases=[
+    'Raise Elemental Weakness and Spark to level 18.',
+    'Level Elemental Weakness, Spark, and Arc up to 18.',
+    'You can safely level Elemental Weakness up to 18.',
+    'You can afford level 18 on Elemental Weakness.',
+    'You can afford 18 for Elemental Weakness.',
+    'Raise Elemental Weakness to level 18 but do not level Spark.',
+    "Spark should not be level 18, whereas Elemental Weakness can safely go to level 18.",
+  ];
+  let answer='';
+  const hub=await makeHub(t,{response:()=>({answer,tldr:answer,recommendationSummary:answer})});
+  for (answer of cases) for (const route of ['/api/build/ask','/api/build/chat']) {
+    const result=await (await hub.post(route,{build:own,question:'Which gems may I raise?'})).json();
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]).sort(),
+      [['gem_attribute_shortfall',120,137],['gem_level_shortfall',65,78]],answer);
+    assert.equal(result.recommendationBlocked,true,answer);
+    assert.notEqual(result.recommendationSummary||result.tldr,answer);
+  }
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  for (const [answer,count] of [[cases[0],2],[cases[1],3],[cases.at(-2),1],[cases.at(-1),1]]) {
+    assert.equal(verifyCoachRecommendations({build:own,answer}).checkedCount,count,answer);
+  }
+});
+
+test('RC21-04 a wrong socket group cannot narrow a shared gem to one weapon set',async t=>{
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
+    skills:[{...rc13Curse(78,137),weaponSets:[1,2]},
+      {socketGroupIndex:2,weaponSets:[1],activeSkill:{name:'Spark',enabled:true,level:9}}],
+    stats:{...build.stats,int:150}};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
+  const simulationResults=simRequests.map(request=>({...request,ok:true,characterName:own.characterName,
+    weaponSetApplied:true,measuredWeaponSet:request.weaponSet,weaponSetCount:2,
+    stats:{...own.stats,int:request.weaponSet===1?150:95}}));
+  for (const socketGroupIndex of [1,2,undefined]) {
+    const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:'Raise Elemental Weakness to level 18.',
+      changes:[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18,socketGroupIndex}]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===95&&
+      w.required===137&&/Weapon Set 2/.test(w.message)),String(socketGroupIndex));
+    assert.equal(result.recommendationBlocked,true);
+  }
+});
+
+test('RC21-05 priority equipment and passive choices must have their own evidence',async t=>{
+  const receipt=positiveRingProof();
+  const {result}=await askWithSims(t,{...ringPlan,simulationResults:[receipt],
+    answer:'Equip Better Band in Ring 1. Your next amulet should be Astramentis. Spend your next point on Mental Perseverance. This is a straight upgrade.'});
+  assert.ok(result.verificationWarnings.some(w=>w.code==='gear_unverified'&&/amulet/i.test(w.message)));
+  assert.ok(codesOf(result).includes('passives_unverified'));
+  assert.equal(result.recommendationBlocked,true);
+  assert.doesNotMatch(result.answer,/This is a straight upgrade/);
+  const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
+    equipped:{...build.equipped,Helmet:{name:'Doom Crown',mods:['+30 to Intelligence']}}};
+  const hub=await makeHub(t,{response:{answer:'Your next helmet should be Goldrim. Raise Elemental Weakness to level 18.'}});
+  for (const route of ['/api/build/ask','/api/build/chat']) {
+    const result=await (await hub.post(route,{build:own,question:'Which gear and gems should I change?'})).json();
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gear_unverified'&&/helmet/i.test(w.message)));
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120&&w.required===137));
+    assert.equal(result.recommendationBlocked,true);
+  }
+});
+
+test('RC21-06 a disabled trigger gem is not restored as the selected skill in a saved comparison',async t=>{
+  const xml=(index,flags)=>rc16TriggerXml(flags).replace('<Skill enabled="true">','<Skill enabled="true" mainActiveSkill="'+index+'">');
+  const current=parsePobXml(xml(2,'set1="false" set2="false"'),{overrideCharacterName:'Hero'});
+  const archived=parsePobXml(xml(3,'set1="false" set2="false"'),{overrideCharacterName:savedName});
+  assert.equal(archived.skills[0].mainActiveSkillName,'Comet');
+  assert.equal(archived.mainActiveSkillName,'Comet');
+  assert.equal(parsePobXml(xml(3,'enabled="false"')).mainActiveSkillName,'Comet');
+  const legacy={...archived,mainActiveSkillName:'Arc',
+    skills:[{...archived.skills[0],mainActiveSkillName:'Arc'}],importSource:'pob2'};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),legacy]});
+  const snapshot=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.equal(snapshot.mainActiveSkillName,'Comet');
+  assert.equal(snapshot.skills.skills[0].mainActiveSkillName,'Comet');
+  assert.deepEqual(snapshot.skills.skills[0].gems.find(gem=>gem.name==='Arc').weaponSets,[]);
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  for (const old of [snapshot,legacy]) assert.equal(diffBuildsForCoach(current,old,savedName).skills.mainSkillChange,null);
+});
+
+test('RC21-07 both alternate hand slot spellings contribute caps only to Set II',()=>{
+  const readBuild=(slot,set)=>parsePobXml(
+    '<PathOfBuilding2><Build level="82" mainSocketGroup="1"><PlayerStat stat="FireResist" value="75"/></Build>'+
+    '<Skills><Skill enabled="true"><Gem nameSpec="Spark" skillId="SparkPlayer" level="9" enabled="true"/></Skill></Skills>'+
+    '<Items activeItemSet="1"><Item id="1">Rarity: RARE\nFixture Aegis\nCrest Shield\n--------\nItem Level: 70\n+2% to Maximum Fire Resistance</Item>'+
+    '<ItemSet id="1" weaponSet="'+set+'"><Slot name="'+slot+'" itemId="1"/></ItemSet></Items></PathOfBuilding2>');
+  for (const slot of ['Weapon Swap 2','Weapon 2 Swap','Weapon Swap 1','Weapon 1 Swap']) {
+    assert.equal(readBuild(slot,1).stats.fireResMax??75,75,slot);
+    assert.equal(readBuild(slot,2).stats.fireResMax,77,slot);
+  }
+});
+
+test('RC21 Opus P3-3 the failed follow-up keeps useful error context without copying the payload',async t=>{
+  let calls=0;
+  const page=await openHero(t,{subTab:'coach',settings,answers:{
+    'POST /api/build/chat':()=>++calls===1?{...reply('Keep the first answer.'),simRequests:[{kind:'whatif',addSupportName:'Arc',label:'Arc'}]}:
+      {httpStatus:500,body:{error:'Provider overloaded while processing '+privateFixture+' token=fixture-secret'}},
+    'pob:engine-simulate-whatif':{ok:true,dpsDeltaPct:12,ehpDeltaPct:0},
+  }});
+  await ask(page,'Can my character use Arc?');
+  assert.equal(calls,2);
+  const thread=page.text('build-coach-thread');
+  assert.match(thread,/Written before the calculations.*overloaded.*Keep the first answer\./);
+  assert.doesNotMatch(thread,/DO_NOT_SEND_TEST_TEXT|fixture-secret/);
+  assert.match(page.el('.coach-sim-receipt').textContent,/DPS \+12%/);
+});
+
+test('RC21 Opus P3-4 owned gear usage and map levels are not replacements or gem upgrades',async t=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  for (const answer of ['Use your flask when low on life.','Use your charms.','Swap to your bow for clearing.',
+    'Run maps at level 80 for more XP.','Run maps at level 18 for more XP.']) {
+    const result=verifyCoachRecommendations({build,answer});
+    assert.deepEqual(result.warnings,[],answer);
+    assert.equal(result.blockRecommendations,false,answer);
+  }
+  const hub=await makeHub(t,{response:{answer:'Use a focus.'}});
+  const answer=await hub.ask({question:'What equipment should I switch to?'});
+  assert.ok(answer.verificationWarnings.some(w=>['gear_unverified','unstructured_advice'].includes(w.code)));
+  assert.equal(answer.recommendationBlocked,true);
+});

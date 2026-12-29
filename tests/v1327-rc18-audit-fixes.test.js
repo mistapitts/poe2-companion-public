@@ -254,8 +254,10 @@ test('RC18 Ritual OCR ignores edits that return to the starting text', async (t)
 
 test('RC18 the picker accepts an enabled sibling and Shopper sends the higher of live and import levels', async (t) => {
   const gems = [{ name: 'Spark', enabled: false, isSupport: false }, { name: 'Fireball', enabled: true, isSupport: false }];
-  const skills = [{ index: 1, activeSkill: gems[0], displayLabel: 'Spark → Fireball', gems, supports: [], enabled: true }];
+  // The XML parser resolves the enabled sibling as this group's active skill.
+  const skills = [{ index: 1, activeSkill: gems[1], displayLabel: 'Fireball', gems, supports: [], enabled: true, weaponSets: [1, 2] }];
   const page = await openHero(t, { clientLog: playing(enter('Isle of Kin')), builds: [savedBuild('Hero', { level: 44, build: { skills } })],
+    beforeOpen: (app) => { app.pobBridge.saveCharacterMemory('Hero', { playstyle: { primarySkills: ['Fireball'] } }); },
     answers: { 'POST /api/build/advise': { ok: true, plan: { summary: 'Plan', shoppingOptions: {} } } } });
   assert.ok(page.all('.rotation-skill-chk').some((box) => box.dataset.skillGroup === '1'));
   await page.click('.build-subtab-btn[data-bsub="shopper"]');

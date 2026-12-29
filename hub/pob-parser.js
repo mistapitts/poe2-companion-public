@@ -1517,15 +1517,46 @@ function inferFlaskType(item) {
   return labels.some(label=>/\bflask\b/i.test(label)) ? 'utility' : '';
 }
 
+function isMetaTriggerGem(g) {
+  const nm = String(g?.name || '').toLowerCase();
+  const sid = String(g?.skillId || '').toLowerCase();
+  return (
+    /^meta/i.test(sid) ||
+    /^cast on\b/i.test(nm) ||
+    /\binvocation\b/i.test(nm) ||
+    /\bblasphemy\b/i.test(nm) ||
+    /\bcast when\b/i.test(nm) ||
+    /\btriggers?\b/i.test(nm)
+  );
+}
+
 // A socket-group choice is an index among enabled active skills, not all
 // sockets. Support gems never take a slot in this ordering. Use saved name
 // metadata when available, and leave choices without a reported name unknown.
-function savedMainActiveSkillName(group, index=group?.mainActiveSkill) {
-  if (!Number.isSafeInteger(index) || index<1 || index>100) return '';
-  const list=Array.isArray(group?.gems)?group.gems:[];
-  const active=list.filter(gem=>gem && gem.isSupport===false && gem.enabled!==false);
-  const selected=active[index-1] ?? (index===1 && !active.length && group?.activeSkill?.enabled!==false ? group?.activeSkill : null);
-  return typeof selected?.name==='string' ? selected.name.trim().slice(0,100) : '';
+function savedMainActiveSkillName(group, index=group?.mainActiveSkill, reported=group?.mainActiveSkillName) {
+  const indexKnown=Number.isSafeInteger(index) && index>=1 && index<=100;
+  const name=value=>typeof value==='string'?value.trim().slice(0,100):'';
+  const selectedName=name(reported);
+  if (!group || group.enabled===false || Array.isArray(group.weaponSets) && !group.weaponSets.length ||
+      !indexKnown && !selectedName) return '';
+  const list=Array.isArray(group.gems)?group.gems:[];
+  const others=Array.isArray(group.otherActiveGems)?group.otherActiveGems:[];
+  const rows=[...list,...others,group.activeSkill].filter(gem=>gem && gem.isSupport!==true && name(gem.name));
+  const enabled=gem=>gem?.enabled!==false && (!Array.isArray(gem?.weaponSets) || gem.weaponSets.some(
+    set=>[1,2,3].includes(Number(set)) && (!Array.isArray(group.weaponSets) || group.weaponSets.includes(Number(set)))));
+  const identifiable=gem=>gem && rows.filter(row=>name(row.name).toLowerCase()===name(gem.name).toLowerCase()).every(enabled);
+  const recorded=rows.find(gem=>name(gem.name).toLowerCase()===selectedName.toLowerCase());
+  if (selectedName && identifiable(recorded)) return name(recorded.name);
+  if (selectedName && !rows.length) return selectedName;
+  // Keep the original index mapping until eligibility is checked. Filtering
+  // first can shift the index onto another socket instead of resolving safely.
+  const active=list.filter(gem=>gem?.isSupport===false && gem.enabled!==false);
+  const indexed=indexKnown?(active[index-1] ?? (index===1 && !active.length?group.activeSkill:null)):null;
+  if (identifiable(indexed)) return name(indexed.name);
+  const primary=group.activeSkill;
+  const trigger=group.isMetaGroup===true || primary && isMetaTriggerGem(primary);
+  return name((trigger && rows.find(gem=>name(gem.name)!==name(primary?.name) && identifiable(gem)) ||
+    (identifiable(primary)?primary:rows.find(identifiable)))?.name);
 }
 
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
@@ -1587,18 +1618,6 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const skillsNode = xmlChild(root, 'Skills');
   const skillSource = activeXmlSet(skillsNode, 'SkillSet', skillsNode?.attrs.activeSkillSet) || skillsNode;
   let groupIdx = 0;
-  const isMetaTriggerGem = (g) => {
-    const nm = String(g?.name || '').toLowerCase();
-    const sid = String(g?.skillId || '').toLowerCase();
-    return (
-      /^meta/i.test(sid) ||
-      /^cast on\b/i.test(nm) ||
-      /\binvocation\b/i.test(nm) ||
-      /\bblasphemy\b/i.test(nm) ||
-      /\bcast when\b/i.test(nm) ||
-      /\btriggers?\b/i.test(nm)
-    );
-  };
   const isSupportGemAttr = (ga, gName) => {
     const sid = String(ga.skillId || '');
     const gid = String(ga.gemId || '');
@@ -1669,7 +1688,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         enabled: enabled && primaryActive.enabled !== false,
         weaponSets:setsFor(sa).filter(set=>!Array.isArray(primaryActive.weaponSets) || primaryActive.weaponSets.includes(set)),
         mainActiveSkill,
-        mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive},mainActiveSkill),
+        mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive,enabled,weaponSets:visibleSets,isMetaGroup},mainActiveSkill),
         isMetaGroup,
         triggeredSkills: triggeredNames,
         activeSkill: primaryActive,
@@ -1792,7 +1811,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   }
   const allocatedInSet = (set, id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id).has(set));
   const allocatedHere = (id) => allocatedInSet(measuredSet, id);
-  const wearsInSet = (set) => ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === set;
+  const wearsInSet = (set) => ({ slot }) => {
+    const bound=coachWeaponSet(String(slot || '').trim());
+    return bound===null || bound===set;
+  };
   const wears = wearsInSet(measuredSet);
   const bondedModRe = /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?)$/i;
   const bondedForSet = (set) => allocatedInSet(set, '42253') || [...Object.values(equipped), ...jewels].filter(wearsInSet(set)).some(item =>

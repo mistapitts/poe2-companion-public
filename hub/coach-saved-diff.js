@@ -309,8 +309,8 @@ function skillShape(build, hasThirdSet) {
     nameOf(selected?.activeSkill)||quote(selected?.displayLabel||selected?.label,100);
   const activeIndex=selected?.mainActiveSkill ?? build?.mainActiveSkill ?? section?.mainActiveSkill;
   const subIndex=Number.isSafeInteger(activeIndex)&&activeIndex>=1&&activeIndex<=100?activeIndex:null;
-  const subName=quote(selected?.mainActiveSkillName || build?.mainActiveSkillName ||
-    section?.mainActiveSkillName || savedMainActiveSkillName(selected,subIndex),100);
+  const recorded=selected?.mainActiveSkillName || build?.mainActiveSkillName || section?.mainActiveSkillName;
+  const subName=quote(selected ? savedMainActiveSkillName(selected,subIndex,recorded) : recorded,100);
   const triggerName=selected?.isMetaGroup || /(?:→|->)/.test(name)
     ? nameOf(selected?.activeSkill) || name.split(/\s+(?:→|->)\s+/)[0] : '';
   return {rows,complete,main:(name||index!==null)?{name:triggerName || name,index,subName,subIndex}:null};
