@@ -35,6 +35,7 @@ const {
   parsePobXml,
   analyzeBuild,
   summarizeBuildForAi,
+  coachSkillSelection,
   preferredWeaponSkillGroup,
   coachActiveWeaponSet,
   formatShopperPlanForCoach,
@@ -3753,10 +3754,11 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
-      const coachPlaystyle = playstyle
-        ? { ...playstyle, ...(playstyle.primarySkills?.length ? {} : { primarySkills: textList(selectedMainSkills) }) }
-        : { primarySkills: textList(selectedMainSkills) };
+      const {selectedPrimary,selectedGroupSet,enabledChoices}=coachSkillSelection(build,{...playstyle,
+        primarySkills:playstyle?.primarySkills?.length?playstyle.primarySkills:textList(selectedMainSkills)});
+      const coachPlaystyle={...playstyle,primarySkills:selectedPrimary,selectedSkillGroups:[...selectedGroupSet]};
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab,
+        selectedSkillGroups:coachPlaystyle.selectedSkillGroups, primarySkills:selectedPrimary });
       const preferredSkill = preferredWeaponSkillGroup(build, coachPlaystyle);
       const savedCoachSet = coachActiveWeaponSet(preferredSkill ? { activeWeaponSet: build.activeWeaponSet, useSecondWeaponSet: build.useSecondWeaponSet } : build);
       const allowedCoachSets = (preferredSkill?.weaponSets || []).filter(set => set !== 3 || hasThirdWeaponSet(build));
@@ -3767,12 +3769,15 @@ function createLocalHubServer({
         equipped: undefined,
         activeWeaponSet: activeCoachSet,
         measuredWeaponSet: activeCoachSet,
-        selectedMainSkills: textList(selectedMainSkills),
-        ...(coachPlaystyle?.selectedSkillGroups?.length ? { selectedSkillGroups: coachPlaystyle.selectedSkillGroups } : {}),
+        selectedMainSkills:selectedPrimary,
+        selectedSkillGroups:coachPlaystyle.selectedSkillGroups,
       });
       const snapshot = summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
         analysis, coachPlaystyle, pobLab);
-      const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes }, { maxChars: 2400 });
+      const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory
+        ? {...characterMemory,playstyle:{...characterMemory.playstyle,primarySkills:selectedPrimary,
+          selectedSkillGroups:coachPlaystyle.selectedSkillGroups}}
+        : {playstyle:coachPlaystyle,dreamNotes}, { maxChars: 2400 });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
         : formatShopperPlanForCoach(shopperPlan, bundleSimB);
@@ -3781,8 +3786,8 @@ function createLocalHubServer({
         .slice(0, 8)
         .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
         .join('\n');
-      const checkedSkillsText = Array.isArray(selectedMainSkills) && selectedMainSkills.length
-        ? selectedMainSkills.join(', ')
+      const checkedSkillsText = selectedPrimary.length
+        ? selectedPrimary.join(', ')
         : 'NONE SELECTED (Detect their real damage skill(s) yourself and offer recommendedMainSkills so Shopper & PoB2 Lab work accurately!)';
       const attachText = (attachments || []).map((a, i) => {
         const rawSnippet = a.itemText ? `\n   Item text:\n   ${String(a.itemText).slice(0, 1200).replace(/\r?\n/g, '\n   ')}` : '';
@@ -4071,8 +4076,8 @@ function createLocalHubServer({
           question: groundedPrompt,
           coachTradeContext: { mainSkillName: build.mainSkillName,
             ...(mustKeep ? { coreProfile: { mustKeep: mustKeep.slice(0, 400) } } : {}),
-            selectedMainSkills: Array.isArray(selectedMainSkills) ? selectedMainSkills.slice(0, 12) : [],
-            skills: (Array.isArray(build.skills) ? build.skills : []).slice(0, 100).map(group => ({
+            selectedMainSkills:selectedPrimary.slice(0,12),
+            skills:enabledChoices.map(row=>row.group).slice(0,100).map(group=>({
               activeSkill: group?.activeSkill?.name, enabled: group?.enabled !== false && group?.activeSkill?.enabled !== false,
               spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
               isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
@@ -4217,7 +4222,7 @@ Return STRICT JSON ONLY (no markdown fences):
         : rawFallbackText;
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
       const proof = checkCoachTradeOff({ answer: writtenAnswer ? [writtenAnswer,...summaries].join('\n') : '', question, changes: parsed?.changes,
-        build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
+        build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },
         lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
       const verification=verifyCoachRecommendations({build:verificationBuild,lookups:gemLookups,answer:writtenAnswer,summaries,
         changes:parsed?.changes,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet});
@@ -4246,7 +4251,7 @@ Return STRICT JSON ONLY (no markdown fences):
         ...(canRequestMoreSims ? [] : askedSims.map((sim) => `${oneLine(sim?.label || sim?.queryType, 80) || 'PoB2 Check'}: Not calculated, because one question gets at most two rounds of calculations.`)),
       ])].slice(0, 20);
       const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
-      const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedMainSkills);
+      const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedPrimary);
       const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
         ? parsed.clarifyingQuestions
             .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())

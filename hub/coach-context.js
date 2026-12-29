@@ -91,7 +91,15 @@ function findCoachSynergies(results) {
   });
 }
 const findCoachSynergy = results => findCoachSynergies(results)[0] || null;
-const characterLabel = value => clean(typeof value === 'string' ? value : value?.characterName || value?.name);
+// Evidence identity is not a Markdown label: "[Storm]" and "Storm" are
+// different characters. Reject malformed identities rather than flattening them.
+const characterLabel=value=>{
+  const name=typeof value==='string'?value:value?.characterName || value?.name;
+  if (typeof name!=='string') return '';
+  const label=name.normalize('NFKC').trim();
+  return label.length<=120 && !/[\u0000-\u001f\u007f-\u009f<>{}\u202a-\u202e\u2066-\u2069]/u.test(label)?label:'';
+};
+const characterKey=value=>characterLabel(value).toLowerCase();
 const groupIndex = value => {
   if (typeof value!=='number' && !(typeof value==='string' && /^\d+$/.test(value.trim()))) return null;
   const group=Number(value);
@@ -410,10 +418,10 @@ function finishCoachBuild(build) {
 function mergeLabPassiveWording(build,lab) {
   if (!plain(lab) || lab.ok===false || lab.baseline?.ok===false || lab.stale===true || lab.outdated===true ||
       !Array.isArray(lab.allocatedPassives)) return;
-  const owner=nameKey(characterLabel(build).normalize('NFKC'));
+  const owner=characterKey(build);
   const snapshots=[lab.importedAt,lab.baseline?.importedAt,lab.calculatedFor?.importedAt,lab.baseline?.calculatedFor?.importedAt];
   if (!owner || [lab.characterName,lab.baseline?.characterName,lab.calculatedFor?.characterName,lab.baseline?.calculatedFor?.characterName]
-      .some(value=>value!=null && nameKey(characterLabel(value).normalize('NFKC'))!==owner) ||
+      .some(value=>value!=null && characterKey(value)!==owner) ||
       snapshots.some(value=>value!=null && value!==build.importedAt) ||
       build.importedAt && !snapshots.includes(build.importedAt)) return;
   const allocated=new Set(build.passiveNodes.map(String));
@@ -437,11 +445,10 @@ function mergeLabPassiveWording(build,lab) {
 // enriches the original build's passives; it must not replace gear or skills.
 function coachVerificationBuild(input,lab) {
   if (!plain(input)) return input;
-  const key=value=>typeof value==='string'?nameKey(value.normalize('NFKC')):'';
-  const owner=key(characterLabel(input));
+  const owner=characterKey(input);
   const owners=[lab?.characterName,lab?.baseline?.characterName,lab?.calculatedFor?.characterName,lab?.baseline?.calculatedFor?.characterName];
   const imports=[lab?.importedAt,lab?.baseline?.importedAt,lab?.calculatedFor?.importedAt,lab?.baseline?.calculatedFor?.importedAt];
-  const matched=owner && owners.some(value=>key(value)===owner) &&
+  const matched=owner && owners.some(value=>characterKey(value)===owner) &&
     input.importedAt && imports.includes(input.importedAt);
   const evidence={...input,passiveNodes:[],allocatedPassives:[]};
   collectAllocated(evidence,input);
@@ -467,11 +474,12 @@ function normalizeBuildEvidence(input,lab) {
 /** A copy of the build with what this turn's own passive, skill and stat lookups returned. */
 function withVerifiedQueries(build, requests, submitted) {
   if (!plain(build) || submitted.length!==requests.length) return build;
-  const owner=characterLabel(build).toLowerCase();
+  const owner=characterKey(build);
   const rows=requests.flatMap((request,i)=>{
     const type=request?.kind==='query' ? normalizeQueryType(request.queryType) : '';
     const result=submitted[i];
-    const measuredOwner=characterLabel(result?.characterName || result?.character).toLowerCase();
+    const submittedOwner=result?.characterName ?? result?.character;
+    const measuredOwner=characterKey(submittedOwner);
     if (type==='stats') {
       const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;
       const active=Number(build.measuredWeaponSet ?? build.activeWeaponSet ?? 1);
@@ -479,7 +487,7 @@ function withVerifiedQueries(build, requests, submitted) {
           request.weaponSet!==undefined && (request.weaponSet!==active || set!==active || result?.weaponSetApplied!==true)) return [];
     }
     return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&
-      result.label===String(request.label || request.queryType).slice(0,80) && (!measuredOwner || measuredOwner===owner) ? [{type,result}] : [];
+      result.label===String(request.label || request.queryType).slice(0,80) && (submittedOwner==null || measuredOwner && measuredOwner===owner) ? [{type,result}] : [];
   });
   if (!rows.length) return build;
   const next=normalizeBuildEvidence(build);
@@ -518,7 +526,8 @@ function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simu
     const buildOwner=characterLabel(context.build);
     const reportedOwner=characterLabel(result?.character);
     const owner=reportedOwner ? result.character : buildOwner;
-    return [accepted && buildOwner && (!reportedOwner || nameKey(reportedOwner)===nameKey(buildOwner))
+    return [accepted && buildOwner && (result?.character==null || reportedOwner &&
+      characterKey(reportedOwner)===characterKey(buildOwner))
       ? compactCoachScan({...result,character:owner,socketGroupIndex:measured ?? undefined}) : {ok:false}];
   });
   return [formatCoachContext({...context,synergyScan:verified,clipContext:'no_builtin_clip_control'}),
@@ -537,7 +546,7 @@ function activeLinkedSupports(group,set) {
 function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans=[]) {
   if (!plain(build)) return [];
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
-  const owner = nameKey(characterLabel(build));
+  const owner=characterKey(build);
   const melee = [], frenzySpenders = [];
   const spendsFrenzy=gem=>{
     if (gem?.frenzyChargeSpender===true) return true;
@@ -571,7 +580,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       group?.isMetaGroup!==true && gem?.enabled!==false && onWeaponSet(group,weaponSet) && onWeaponSet(gem,weaponSet));
   };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
-    nameKey(characterLabel(scan.character))===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
+    characterKey(scan.character)===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
       array(compactCoachScan(scan).states).filter(row=>row.switchId==='conditionHitMeleeRecently' &&
         (row.status==='build_attainable' || row.status==='already_on') &&
         row.triggerCheck!==true && row.consumed!==true)
@@ -735,8 +744,11 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
     ...array(build?.flasks).map(row=>row?.name)];
   const mechanicRows=pack.wordingRules.matchingChecks(names.filter(Boolean)).map(rule=>
     rule.id+' · '+clean(rule.question,180)+' PoB2: '+clean(rule.pob2Behavior,310)+' '+clean(rule.coachRule,280));
-  const conditions=buildConditionSatisfactionSummary(build ? {...build,habitNotes} : build,pack,scans).map(row =>
-    row.passive+' — '+row.status+': '+row.detail);
+  const conditionRows=buildConditionSatisfactionSummary(build ? {...build,habitNotes} : build,pack,scans);
+  const conditionCounts=new Map();
+  for (const row of conditionRows) conditionCounts.set(row.passive,(conditionCounts.get(row.passive) || 0)+1);
+  const conditions=conditionRows.map(row=>row.passive+' — '+row.status+': '+row.detail+
+    (conditionCounts.get(row.passive)>1 && row.text?' (Condition: '+clean(row.text,180)+')':''));
   const patches=matchPatchDiffs(pack, array(activeSources).slice(0,1024),q).filter(row=>clean(row.name))
     .map(row=>'Patch change: '+clean(row.name)+'. Verify the current wording before comparing it.');
   const summary=[];

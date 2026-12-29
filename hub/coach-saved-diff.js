@@ -12,6 +12,7 @@ const safeLabel = v => typeof v === 'string' && !/[\u0000-\u001f\u007f-\u009f\\]
   v.length <= 100 && !/^[a-z]:|^(?:file:|[~/])|\/$|\S\/|\/\S|%2f|%5c|<\/?[a-z!?]/i.test(v.trim()) &&
   !/(?:^|\/)\s*\.{1,2}\s*(?:\/|$)/.test(v) ? v.trim() : '';
 const words = v => v.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+const buildWords=value=>value.match(/[\p{L}\p{N}]+|[\[\]]/gu) || [];
 const literalLabel=value=>value.normalize('NFKC').toLowerCase().replace(/[^\S\u0000]+/g,' ').trim();
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const sorted = v => [...new Set(v)].sort(compare);
@@ -21,14 +22,14 @@ const norm = v => words(clean(v)).join(' ');
 
 function normalizeSavedBuildKey(name) {
   const label = safeLabel(name);
-  return label && words(label).join(' ');
+  return label && words(label).length && buildWords(literalLabel(label)).join(' ') || '';
 }
 
 // Middle dots, semicolons and pipes can be part of an app-owned saved name, rather than
 // list metadata. Keep their position when disambiguating otherwise matching names.
 function normalizeCoachSavedIdentity(name) {
   const label=safeLabel(name);
-  return label && (literalLabel(label).match(/[\p{L}\p{N}]+|[·;|]/gu) || []).join(' ');
+  return label && (literalLabel(label).match(/[\p{L}\p{N}]+|[·;|\[\]]/gu) || []).join(' ');
 }
 
 function findMentionedSavedBuilds(question, savedBuildNames) {
@@ -37,7 +38,7 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
     .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
   // A masked filename/path is a boundary, not a space that can join two parts of a saved name.
   const literal=literalLabel(q);
-  const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|\u0000/gu)];
+  const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)];
   const names = new Map();
   for (const raw of array(savedBuildNames).slice(0, 500)) {
     const item = typeof raw === 'string' ? raw : raw?.characterName;
@@ -53,9 +54,11 @@ function findMentionedSavedBuilds(question, savedBuildNames) {
     const needle = key.split(' ');
     for (let i = 0; i + needle.length <= tokens.length; i += 1) {
       if (!needle.every((part,j)=>part===tokens[i+j][0])) continue;
+      // A short bare name cannot borrow the boundaries of a bracketed name.
+      if (needle[0]!=='[' && tokens[i-1]?.[0]==='[' || needle.at(-1)!==']' && tokens[i+needle.length]?.[0]===']') continue;
       const literalMatches=[...matches].filter(name=>{
         const label=literalLabel(name);
-        const lead=label.search(/[\p{L}\p{N}]/u);
+        const lead=label.search(/[\p{L}\p{N}\[\]]/u);
         const start=tokens[i].index-lead;
         return lead>=0 && start>=0 && literal.slice(start,start+label.length)===label;
       });
@@ -82,6 +85,8 @@ const listKind = key => /^flask\b/.test(key) ? 'flask' : /^charm\b/.test(key) ? 
 function normalizeCoachSavedSlot(value) {
   if (typeof value!=='string' || value.length>45 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) return '';
   const slot=value.trim().replace(/\s+/g,' ').replace(/’/g,"'");
+  const swap=/^weapon\s*(?:([12])\s+swap|swap\s+([12]))$/i.exec(slot);
+  if (swap) return 'Weapon '+(swap[1] || swap[2])+' Swap';
   const arm=/^(?:arm|(?:transcendent )?limb)\s*([12])$/i.exec(slot);
   if (arm) return 'Arm '+arm[1];
   const leg=/^(?:transcendent )?leg\s*([12])$/i.exec(slot);

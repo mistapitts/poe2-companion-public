@@ -630,7 +630,9 @@ function weaponNeededBySkill(text) {
 }
 
 function hasThirdWeaponSet(build) {
-  return build?.weaponSetCount===3 || Array.isArray(build?.passiveNodes) && build.passiveNodes.some((id) => String(id) === '50042');
+  return build?.weaponSetCount===3 || [build?.passiveNodes,build?.allocatedPassives,
+    build?.passives?.nodeIds,build?.passives?.allocatedPassives].some(rows=>Array.isArray(rows) &&
+    rows.some(node=>node?.allocated!==false && String(node?.nodeId ?? node?.id ?? node)==='50042'));
 }
 
 function availableGear(build) {
@@ -642,11 +644,11 @@ function preferredWeaponSkillGroup(build, playstyle = null) {
   const rawGroups = playstyle?.selectedSkillGroups?.length ? playstyle.selectedSkillGroups : build?.selectedSkillGroups;
   const groups = new Set((Array.isArray(rawGroups) ? rawGroups : []).map(Number));
   const rawNames = playstyle?.primarySkills?.length ? playstyle.primarySkills : build?.selectedMainSkills;
-  const names = new Set((Array.isArray(rawNames) ? rawNames : []).filter(name => typeof name === 'string').map(name => name.toLowerCase()));
-  const enabled = (build?.skills || []).filter(group => group?.enabled !== false && group?.activeSkill?.enabled !== false);
-  return enabled.find(group => groups.has(Number(group.index))) ||
-    enabled.find(group => [group.activeSkill?.name, group.displayLabel, ...(group.triggeredSkills || [])]
-      .some(label => typeof label === 'string' && names.has(label.toLowerCase())));
+  const names = new Set((Array.isArray(rawNames) ? rawNames : []).map(coachSkillLabelKey).filter(Boolean));
+  const enabled=eligibleCoachSkillChoices(build);
+  const namedChoice=row=>[...names].some(name=>row.labels.has(name));
+  return (enabled.find(row=>groups.has(Number(row.group.index ?? row.group.socketGroupIndex)) &&
+    (!names.size || namedChoice(row))) || enabled.find(namedChoice))?.group;
 }
 
 /** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
@@ -1642,14 +1644,21 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     if (gems.length) {
       const activeGems = gems.filter((g) => !g.isSupport);
       if (!activeGems.length) continue;
-      const primaryActive = activeGems.find((g) => g.enabled) || activeGems[0];
+      const socketSet=coachWeaponSet(sa.slot || '');
+      const groupSets=setsFor(sa).filter(set=>socketSet===null || socketSet===set);
+      const canUse=(gem,set)=>gem.enabled!==false && (!Array.isArray(gem.weaponSets) || gem.weaponSets.includes(set));
+      const firstActive=activeGems[0];
+      const primaryActive=isMetaTriggerGem(firstActive)?firstActive:
+        activeGems.find(gem=>groupSets.some(set=>canUse(gem,set))) || activeGems.find(gem=>gem.enabled) || firstActive;
+      const visibleSets=groupSets.filter(set=>canUse(primaryActive,set));
       const isMetaGroup = isMetaTriggerGem(primaryActive);
       // The skill inside a meta gem or a totem is no support, although it shares the group.
       const triggeredActiveGems = gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false);
       const supportGems = gems.filter((g) => g.isSupport);
       const triggeredNames = triggeredActiveGems.map((g) => g.name);
-      const displayLabel = triggeredNames.length
-        ? `${primaryActive.name} → ${triggeredNames.join(', ')}`
+      const visibleTriggerNames=triggeredActiveGems.filter(gem=>visibleSets.some(set=>canUse(gem,set))).map(gem=>gem.name);
+      const displayLabel = visibleTriggerNames.length
+        ? `${primaryActive.name} → ${visibleTriggerNames.join(', ')}`
         : primaryActive.name;
 
       skills.push({
@@ -1658,7 +1667,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         displayLabel,
         slot: sa.slot || '',
         enabled: enabled && primaryActive.enabled !== false,
-        weaponSets: setsFor(sa).filter(set=>!Array.isArray(primaryActive.weaponSets) || primaryActive.weaponSets.includes(set)),
+        weaponSets:setsFor(sa).filter(set=>!Array.isArray(primaryActive.weaponSets) || primaryActive.weaponSets.includes(set)),
         mainActiveSkill,
         mainActiveSkillName:savedMainActiveSkillName({gems,activeSkill:primaryActive},mainActiveSkill),
         isMetaGroup,
@@ -1735,10 +1744,6 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     && (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id)))), ...grantedSockets])]
     .filter(id => !seenJewelSockets.has(id));
 
-  const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
-  const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills.find((s) => s.enabled && s.activeSkill.enabled) || skills[0] || null;
-  const mainSkillName = mainSkillGroup?.displayLabel || mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
-
   // Keep the Public XML summary's separate DPS and average-hit fields.
   const playerOffense = readSavedOffense(stats);
   const offense = playerOffense.value > 0 ? playerOffense : readSavedOffense(minionStats);
@@ -1759,12 +1764,19 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const savedWeaponSet = Number(slotSource?.attrs.weaponSet ?? itemsNode?.attrs.weaponSet);
   const legacySwap = slotSource?.attrs.useSecondWeaponSet ?? itemsNode?.attrs.useSecondWeaponSet;
   const activeWeaponSet = [1, 2, 3].includes(savedWeaponSet) ? savedWeaponSet : legacySwap === 'true' ? 2 : 1;
-  // PoB selects the active set even if both hands are empty, unless the
-  // measured group explicitly excludes it. Shopping can infer a weapon separately.
-  const available = (set) => set !== 3 || hasThirdWeaponSet({passiveNodes});
-  const allowedSets = (mainSkillGroup?.weaponSets || []).filter(available);
-  const selected = available(activeWeaponSet) ? activeWeaponSet : 1;
-  const measuredSet = allowedSets.includes(selected) ? selected : allowedSets[0] || selected;
+  // Prefer the declared group if it can actually be used. Keep its measured
+  // set even if both hands are empty; an eligible fallback replaces only an
+  // unavailable main skill.
+  const available = set=>set!==3 || hasThirdWeaponSet({passiveNodes});
+  const selected=available(activeWeaponSet)?activeWeaponSet:1;
+  const mainGroupIdx=Number(buildAttrs.mainSocketGroup || 1);
+  const main=coachDefaultSkill({skills,passiveNodes,activeWeaponSet:selected,mainSocketGroup:mainGroupIdx},selected);
+  const mainSkillGroup=main?.group || null;
+  const mainSkillName=main?.evidence.display || (!skills.length?skillDpsBreakdown[0]?.name:'') || 'Unknown Skill';
+  const recorded=mainSkillGroup?.mainActiveSkillName;
+  const enabledNames=main?[main.evidence.primary.name,...main.evidence.aliases]:[];
+  const mainActiveSkillName=enabledNames.includes(recorded)?recorded:main?.evidence.aliases[0] || main?.evidence.primary.name || '';
+  const measuredSet=main?.set ?? selected;
   const passiveWeaponSets = new Map();
   const weaponSetNodes = {};
   let weaponSetsComplete=Boolean(activeSpec) && passiveNodes.length<=260;
@@ -1870,7 +1882,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     mainSkillName,
     mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
     mainActiveSkill:mainSkillGroup?.mainActiveSkill ?? null,
-    mainActiveSkillName:mainSkillGroup?.mainActiveSkillName || '',
+    mainActiveSkillName,
     activeWeaponSet, measuredWeaponSet: measuredSet, weaponSetCount: available(3) ? 3 : 2,
     bondedRunesChecked: true, bondedRunesActive: bonded, bondedRunesBySet,
     treeVersion,
@@ -3190,7 +3202,57 @@ function coachSkillEvidence(group,set) {
   // A raw display label may list inactive siblings, so build it from eligible names when we have them.
   const display=aliases.length?name(primary)+' → '+aliases.join(', '):name(primary);
   const measured=active(group.measuredSkill)?name(group.measuredSkill):'';
-  return {primary:labelled(primary),display,supports,measured,gems:gemRows.filter(active)};
+  return {primary:labelled(primary),display,aliases,supports,measured,gems:gemRows.filter(active)};
+}
+
+const coachSkillLabelKey=value=>typeof value==='string'?value.trim().normalize('NFKC').toLowerCase():'';
+function coachDefaultSkill(build,wanted=coachActiveWeaponSet(build)) {
+  const groups=Array.isArray(build?.skills)?build.skills:[];
+  const unlocked=hasThirdWeaponSet(build)?[1,2,3]:[1,2];
+  const sets=unlocked.includes(wanted)?[wanted,...unlocked.filter(set=>set!==wanted)]:unlocked;
+  const declared=groups.find(group=>Number(group?.index ?? group?.socketGroupIndex)===Number(build?.mainSocketGroup));
+  const project=(group,set)=>{
+    const evidence=!group?.pendingNoteOnly && coachSkillEvidence(group,set);
+    return evidence?{group,evidence,set}:null;
+  };
+  for (const set of sets) {
+    const selected=project(declared,set);
+    if (selected) return selected;
+  }
+  for (const set of sets) for (const group of groups) {
+    const fallback=project(group,set);
+    if (fallback) return fallback;
+  }
+  return null;
+}
+function eligibleCoachSkillChoices(build) {
+  const sets=hasThirdWeaponSet(build)?[1,2,3]:[1,2];
+  return (Array.isArray(build?.skills)?build.skills:[]).flatMap(group=>{
+    if (group?.pendingNoteOnly) return [];
+    const labels=new Set(sets.flatMap(set=>{
+      const evidence=coachSkillEvidence(group,set);
+      return evidence?[evidence.primary.name,evidence.display,...evidence.aliases].map(coachSkillLabelKey).filter(Boolean):[];
+    }));
+    return labels.size?[{group,labels}]:[];
+  });
+}
+
+function coachSkillSelection(build,playstyle) {
+  const toSafeStrings = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
+  const requestedPrimary=toSafeStrings(playstyle?.primarySkills).length
+    ? toSafeStrings(playstyle?.primarySkills) : toSafeStrings(build?.selectedMainSkills);
+  const enabledChoices=eligibleCoachSkillChoices(build);
+  const selectedPrimary=requestedPrimary.filter(name=>enabledChoices.some(({labels})=>labels.has(coachSkillLabelKey(name))));
+  const selectedGroupSet = new Set(
+    (Array.isArray(playstyle?.selectedSkillGroups) && playstyle.selectedSkillGroups.length
+      ? playstyle.selectedSkillGroups
+      : (Array.isArray(build?.selectedSkillGroups) ? build.selectedSkillGroups : []))
+      .map((n) => Number(n))
+      .filter(n=>Number.isInteger(n) && n>0 && enabledChoices.some(({group,labels})=>
+        Number(group.index ?? group.socketGroupIndex)===n &&
+        (!requestedPrimary.length || selectedPrimary.some(name=>labels.has(coachSkillLabelKey(name))))))
+  );
+  return {selectedPrimary,selectedGroupSet,enabledChoices};
 }
 
 function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
@@ -3200,17 +3262,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const missing = fields.filter((f) => xmlFallbackFields.has(f));
     return missing.length ? ` [XML snapshot fallback for: ${missing.join(', ')}]` : '';
   };
-  const toSafeStrings = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
-  const selectedPrimary = toSafeStrings(playstyle?.primarySkills).length
-    ? toSafeStrings(playstyle?.primarySkills)
-    : toSafeStrings(build.selectedMainSkills);
-  const selectedGroupSet = new Set(
-    (Array.isArray(playstyle?.selectedSkillGroups) && playstyle.selectedSkillGroups.length
-      ? playstyle.selectedSkillGroups
-      : (Array.isArray(build.selectedSkillGroups) ? build.selectedSkillGroups : []))
-      .map((n) => Number(n))
-      .filter((n) => Number.isInteger(n) && n > 0)
-  );
+  const {selectedPrimary,selectedGroupSet,enabledChoices}=coachSkillSelection(build,playstyle);
   const xmlMainDiffers = Boolean(
     selectedPrimary.length &&
     build.mainSkillName &&
@@ -3221,8 +3273,10 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const evidence=coachSkillEvidence(group,reviewedSet);
     return evidence?[{group,evidence}]:[];
   });
-  const declaredMain=eligibleSkillRows.find(({group})=>(group.index ?? group.socketGroupIndex)===build.mainSocketGroup);
-  const confirmedMain=declaredMain?.evidence.display || (!Array.isArray(build.skills)||!build.skills.length?build.mainSkillName:'not available on this weapon set');
+  const declaredMain=eligibleSkillRows.find(({group})=>Number(group.index ?? group.socketGroupIndex)===Number(build.mainSocketGroup)) ||
+    eligibleSkillRows.find(({evidence})=>coachSkillLabelKey(evidence.primary.name)===coachSkillLabelKey(build.mainSkillName));
+  const confirmedMain=(declaredMain || eligibleSkillRows[0])?.evidence.display ||
+    (!Array.isArray(build.skills)||!build.skills.length?build.mainSkillName:'not available on this weapon set');
   const mainSkillLine = selectedPrimary.length
     ? `Player-Selected Main Damage Skill(s): ${selectedPrimary.join(', ')}${xmlMainDiffers ? ` (ignore PoB XML default "${build.mainSkillName}" — player explicitly chose ${selectedPrimary.join(', ')})` : ''}`
     : `Main Skill: ${confirmedMain}`;
@@ -3256,9 +3310,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
 
   if (build.skills?.length) {
     lines.push('\nEquipped Skills & Support Gems:');
-    const isSelectedMain = (sk) => (selectedGroupSet.size > 0
-      ? selectedGroupSet.has(Number(sk.index))
-      : selectedPrimary.some((p) => [sk.displayLabel, sk.activeSkill?.name].some((name) => p.toLowerCase() === String(name || '').toLowerCase())));
+    const isSelectedMain=sk=>selectedGroupSet.size>0
+      ? selectedGroupSet.has(Number(sk.index ?? sk.socketGroupIndex))
+      : selectedPrimary.some(name=>enabledChoices.find(row=>row.group===sk)?.labels.has(coachSkillLabelKey(name)));
     const enabledSkills=eligibleSkillRows.map(row=>row.group);
     const evidenceByGroup=new Map(eligibleSkillRows.map(({group,evidence})=>[group,evidence]));
     const mainSkills = enabledSkills.filter((sk) => isSelectedMain(sk) || sk.index === build.mainSocketGroup);
@@ -4674,6 +4728,8 @@ module.exports = {
   getEffectiveActResistances,
   analyzeBuild,
   summarizeBuildForAi,
+  coachSkillSelection,
+  coachDefaultSkill,
   formatShopperPlanForCoach,
   formatSimulationResultsForCoach,
   normalizeCoachAppFeedback,

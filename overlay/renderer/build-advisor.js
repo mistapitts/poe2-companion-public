@@ -45,15 +45,48 @@
     return copy;
   }
 
+  function eligibleBuildSkillLabels(sk,build) {
+    if (!sk?.activeSkill || sk.pendingNoteOnly) return [];
+    const third=build?.weaponSetCount===3 || build?.passiveNodes?.some?.(id=>String(id)==='50042');
+    const slot=String(sk.slot || '').trim();
+    const bound=/^weapon\s*[12]\s+set 3$/i.test(slot)?3:/^weapon\s*(?:[12]\s+swap|swap\s+[12])$/i.test(slot)?2:
+      /^weapon\s*[12]$/i.test(slot)?1:null;
+    const eligible=(row,set)=>row?.enabled!==false && row?.active!==false && row?.weaponSetActive!==false &&
+      (Array.isArray(row?.weaponSets)?row.weaponSets.some(n=>Number(n)===set):
+        ![1,2,3].includes(Number(row?.weaponSet)) || Number(row.weaponSet)===set);
+    const nameOf=value=>typeof value==='string'?value.trim():String(value?.name || '').trim();
+    const keyOf=value=>nameOf(value).normalize('NFKC').toLowerCase();
+    const list=value=>Array.isArray(value)?value:[];
+    const detailed=[sk.activeSkill,...list(sk.gems),...list(sk.otherActiveGems)].filter(row=>row && typeof row==='object');
+    const primary=nameOf(sk.activeSkill), aliases=[...list(sk.triggeredSkills),...list(sk.otherActiveGems)];
+    if (!primary || sk.activeSkill.isSupport===true) return [];
+    return [...new Set((third?[1,2,3]:[1,2]).flatMap(set=>{
+      if (bound && bound!==set || !eligible(sk,set)) return [];
+      const available=value=>Boolean(keyOf(value)) && eligible(value,set) &&
+        detailed.filter(row=>keyOf(row)===keyOf(value)).every(row=>eligible(row,set));
+      if (!available(sk.activeSkill)) return [];
+      const active=[...new Set(aliases.filter(available).map(nameOf))];
+      return [active.length?primary+' → '+active.join(', '):primary,primary,...active];
+    }))];
+  }
+
   function buildPayloadForAi(build, playstyle) {
     const clean = stripRawXml(build);
     if (!clean || typeof clean !== 'object') return clean;
-    const primary = Array.isArray(playstyle?.primarySkills)
-      ? playstyle.primarySkills.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
-      : [];
-    const groups = Array.isArray(playstyle?.selectedSkillGroups)
-      ? playstyle.selectedSkillGroups.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
-      : [];
+    // Do not carry a stale preference from the imported snapshot when the
+    // current player's valid selection is empty.
+    delete clean.selectedMainSkills;
+    delete clean.selectedSkillGroups;
+    const choices=(Array.isArray(build?.skills)?build.skills:[]).map(sk=>({
+      index:Number(sk?.index ?? sk?.socketGroupIndex),
+      names:eligibleBuildSkillLabels(sk,build).map(name=>name.toLowerCase()),
+    })).filter(row=>row.names.length);
+    const wanted=(Array.isArray(playstyle?.primarySkills)?playstyle.primarySkills:[])
+      .filter(value=>typeof value==='string' && value.trim()).map(value=>value.trim());
+    const primary=wanted.filter(value=>choices.some(row=>row.names.includes(value.toLowerCase())));
+    const groups=(Array.isArray(playstyle?.selectedSkillGroups)?playstyle.selectedSkillGroups:[]).map(Number)
+      .filter(id=>Number.isInteger(id) && id>0 && choices.some(row=>row.index===id &&
+        (!wanted.length || primary.some(value=>row.names.includes(value.toLowerCase())))));
     if (primary.length) {
       clean.selectedMainSkills = [...primary];
       // Keep build.mainSkillName intact so deterministic gem checks stay accurate; summarizeBuildForAi prioritizes selectedMainSkills!
@@ -739,17 +772,16 @@
       return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleString();
     }
 
+    const eligibleSkillLabels=sk=>eligibleBuildSkillLabels(sk,bState.build);
+
     function getEnabledSkillGroups() {
-      return (bState.build?.skills || []).filter((sk) => sk && sk.enabled !== false && sk.activeSkill && !sk.pendingNoteOnly
-        && (sk.gems?.length ? sk.gems.some((gem) => !gem.isSupport && gem.enabled !== false) : sk.activeSkill.enabled !== false));
+      return (bState.build?.skills || []).filter(sk=>eligibleSkillLabels(sk).length);
     }
 
     function skillMatchesName(sk, targetName) {
       const t = String(targetName || '').trim().toLowerCase();
       if (!t || !sk) return false;
-      const nm = String(sk.activeSkill?.name || '').trim().toLowerCase();
-      const disp = String(sk.displayLabel || '').trim().toLowerCase();
-      return t === nm || (disp !== '' && t === disp);
+      return eligibleSkillLabels(sk).some(name=>name.toLowerCase()===t);
     }
 
     /** Two groups of the same skill need their number in PoB2 to be told apart. */
@@ -828,7 +860,7 @@
 
     function getResolvedSelectedSkillLabels() {
       return getResolvedSelectedSkillEntries()
-        .map((sk) => sk.displayLabel || sk.activeSkill?.name || '')
+        .map(sk=>eligibleSkillLabels(sk)[0] || '')
         .filter(Boolean);
     }
 
@@ -1402,7 +1434,9 @@
       const { economyMode, mustKeep, avoidThings, plannedGoal, playstyleFeel } = bState.memory?.coreProfile || {};
       return {
         ...bState.playstyle,
+        primarySkills: getResolvedSelectedSkillLabels(),
         selectedSkillGroups: getResolvedSelectedSkillGroups(),
+        selectedSkillEntries: getResolvedSelectedSkillEntries().map(sk=>({index:sk.index,name:eligibleSkillLabels(sk)[0]})),
         focusTick: getEffectiveFocusTick(),
         waystoneTier: getEffectiveWaystoneTier(),
         economyMode, mustKeep, avoidThings, plannedGoal, playstyleFeel,

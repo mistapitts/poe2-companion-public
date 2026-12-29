@@ -860,6 +860,9 @@ const REFUSED_CHECK_RE = new RegExp(WEB_REFUSAL + "(?:check(?:ing)?|verify(?:ing
 const NO_WEB_RE = /\b(?:no|not)\s+(?:the\s+|any\s+|more\s+)?(?:web|internet|online|google|googling|browsing|search(?:es|ing)?|look(?:ing)?[\s-]?(?:it |this |that |things |anything )?ups?)\b(?!\s+(?:version|app|client|build|planner|tool)\b)|\boffline[- ]only\b|\bonly offline\b|\b(?:stay|keep|remain|work|answer|reply)\b[^.!?\r\n]{0,30}\boffline\b|\b(?:stay|keep)\s+off\s+(?:of\s+)?(?:the\s+)?(?:web|internet|google)\b/i;
 const WEB_SWITCH_OFF_RE = /\b(?:(?:web|online|internet)\s+)?(?:search(?:ing)?|browsing)(?:\s*[:=–—-]\s*|\s+)(?:(?:is|are|was|were|stays?|remains?|will|would|should|must|can|needs?\s+to)\s+)?(?:(?:be|stay|remain|be\s+kept)\s+)?(?:off|disabled|turned\s+off|switched\s+off|not\s+(?:be\s+)?(?:allowed|permitted|enabled|turned\s+on|used)|cannot\s+(?:be\s+)?(?:used|enabled)|disallowed|forbidden|prohibited)\b/i;
 const WEB_PROHIBITED_RE = /\b(?:(?:web|internet|search(?:es|ing)?|browsing|online)(?:\s+(?:search(?:es|ing)?|access|lookups?))?\s+(?:is|are|remains?)\s+(?:not\s+(?:allowed|permitted|enabled)|disallowed|forbidden|prohibited)|(?:prohibit(?:ed)?|forbid(?:den)?|disallow(?:ed)?)\s+(?:the\s+)?(?:web|internet|online|search(?:es|ing)?|browsing))\b/i;
+// The scope, not the spelling of a refusal, is what overrides a checked box.
+const WEB_METHOD_PROHIBITED=/\b(?:(?:web|online|live|external|internet)\s+)?(?:search(?:es|ing)?|brows(?:e|ing)|lookups?|grounding)\s+(?:(?:is|are|remains?|stays?)|(?:must|should|will)\s+be)\s+(?:not\s+(?:authori[sz]ed|allowed|permitted|approved|enabled|ok(?:ay)?)|unauthori[sz]ed|disallowed|forbidden|prohibited|disabled|off(?:[\s-]+limits)?|declined|denied|refused)\b/i;
+const WEB_METHOD_OPT_OUT=/\b(?:(?:decline|refuse|reject|deny|forbid|disallow|prohibit|revoke|veto|block|disable|skip|forgo|opt\s+out\s+of|turn\s+off)\s+(?:(?:any|all|the|using|to\s+use)\s+){0,3}|(?:no|without|zero|never\s+use)\s+(?:(?:any|the)\s+)?)\b(?:(?:web|online|live|external|internet)\s+)?(?:search(?:es|ing)?|brows(?:e|ing)|lookups?|grounding)\b/i;
 const FIRST_PERSON = /\b(?:i|we)(?=\s|['’]|$)/i;
 const SELF_SEARCH_RE = /\b(?:i|we)\b[^.!?;\r\n]{0,130}\b(?:search|look(?:\s+(?:it|this|that))?\s+(?:up|online)|browse|check|verify|read|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
@@ -868,7 +871,9 @@ const SEARCH_META_RE = /^(?:\s*(?:why|when|how|what)\s+)?(?:do|does|is|are|can|c
 const WEB_CONVERSATIONAL_NO_RE = /(?:^|[.!?;]\s*)(?:please\s+)?(?:(?:absolutely|definitely|certainly|of\s+course)\s+not|no\s+way|(?:i\s+)?do\s+not\s+want\s+you\s+to|i\s+(?:said|say|meant)\s+no|(?:(?:i'd|i\s+would)\s+)?(?:rather|prefer)\s+(?:not|(?:that\s+)?you\s+(?:did\s+not|do\s+not|would\s+not))|no[\s,:\-–—]+(?:thanks|thank you))\b/i;
 const WEB_TOPIC_RE = /\b(?:web|internet|online|search(?:ing)?|browsing|look\s+up|patch\s+notes)\b/i;
 const SHORT_WEB_NO_RE = /^\s*["'“”]*(?:(?:actually|well|please)\s*,?\s+)?(?:no|nope|nah|never|not\s+(?:now|today|this\s+time))(?=\s*[,.:;!?—–\-]|$)/i;
-const webUtterances = value=>value.match(/[^.!?;\r\n]+[.!?;]?/g) || [];
+// A dot inside a version number is not a sentence or consent boundary.
+const coachWebSentences=value=>value.split(/[\r\n]+|(?<=[.!?\u2026])(?=\s|$)/u).filter(part=>part.trim());
+const webUtterances=value=>coachWebSentences(value).flatMap(part=>part.split(/(?<=;)/)).filter(part=>part.trim());
 // A terse reply takes its subject from the preceding lookup, rather than from its own wording.
 const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d)?\s+(?:(?:would|really|strongly|much)\s+)*(?:prefer|rather|wish|want)\b[^.!?;]{0,80}\b(?:not|never)\b(?:\s+to)?|(?:(?:you|we)\s+)?(?:do|did|will|should|would|could|can|must)\s+not(?:\s+(?:to|do\s+(?:it|that|so)))?|(?:absolutely|definitely|certainly)\s+not|skip\s+(?:it|that|this))\s*[.!?;]*\s*$/i;
 // A search left pending on a future approval is not permission now.
@@ -930,20 +935,24 @@ const LOCAL_NO_LOOKUP=/\b(?:do\s+not|never|avoid|without)\s+(?:look(?:ing)?\s+(?
 const LOOKUP_CALENDAR=String.raw`(?:next\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week(?:end)?|month|year|season|league|session|turn|time)|this\s+(?:weekend|evening|afternoon)|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow|tonight|later|afterwards)`;
 const LOOKUP_CALENDAR_TAIL=new RegExp('\\b'+LOOKUP_CALENDAR+'\\b(?![\\x27’])(?=\\s*(?:[,;.!?]|$|(?:morning|afternoon|evening|night|instead|please|after|before|when|at\\s+\\d)\\b))','i');
 const LOOKUP_CALENDAR_PREFIX=new RegExp('(?:^|[.!?;,:—–]\\s*)'+LOOKUP_CALENDAR+'\\b(?![\\x27’])(?:\\s*[,;:—–]|\\s+(?:please\\s+)?(?:search|browse|look\\s+up|check|verify|use)\\b)','i');
-const LOOKUP_EVENT_GATE=/\b(?:when|once|until|after)\s+(?:the|my|our|next|new|a|this|patch|league|season|update|it|we|you)\b[^.!?;\r\n]{0,65}?\b(?:starts?|launch(?:es)?|drops?|releases?|comes?\s+out|arrives?|(?:is|are|go(?:es)?)\s+live|begins?|opens?|(?:finish(?:es)?|end(?:s)?)\s+(?:the|my|our)\b)/i;
+const LOOKUP_EVENT_GATE=/\b(?:when|once|until|after)\s+(?:the|my|our|next|new|a|this|patch|league|season|update|version|it|we|you)\b(?:[^.!?;\r\n]|(?<=\d)\.(?=\d)){0,65}?\b(?:starts?|launch(?:es)?|drops?|releases?|comes?\s+out|arrives?|(?:is|are|go(?:es)?)\s+live|begins?|opens?|(?:finish(?:es)?|end(?:s)?)\s+(?:the|my|our)\b)/i;
 const LOOKUP_CONDITION_GATE=/\b(?:provided(?:\s+that\b|(?=\s+(?:there|it|this|i|we|you|no|the\s+(?:cost|price|fee|charge|lookup|search))\b))|(?:as|so)\s+long\s+as|on\s+(?:the\s+)?condition(?:\s+that)?|assuming(?:\s+that)?|contingent\s+on|only\s+(?:if|when|after|once|with)|unless)\s+(?=[\p{L}\p{N}])/iu;
 const LOOKUP_PRICE_GATE=/\b(?:if\s+(?:it|there|this|that|i|we)\b[^.!?;\r\n]{0,80}\b(?:costs?|charg\w*|fees?|bill\w*|free|extra|paid|pay|spend\w*|money|credits?|permission|allow\w*|approv\w*|okay|ok)|(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:costs?|charges?|fees?|billing)|(?:with|after)\s+(?:(?:getting|asking(?:\s+for)?|obtaining|receiving)\s+)?(?:my|our)\s+(?:permission|approval|consent)|ask\s+(?:me\s+)?(?:first|before|permission))\b/i;
 
 // Conditions reserve the decision for a later approval. A source attribution
 // ("notes provided by ...") is not a conditional clause.
-const SEARCH_APPROVAL_GATE=/\b(?:(?:subject\s+to|pending|awaiting|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:(?:my|our|your|an?|the|later|further|additional|explicit|prior|final|getting|receiving)\s+){0,5}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?|decision|sign[-\s]*off)|(?:subject\s+to|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:whether|if)\b|(?:require[sd]?|requiring|with)\s+(?:(?:my|our|prior|explicit|further)\s+){0,4}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?))\b/i;
+const SEARCH_APPROVAL_GATE=/\b(?:(?:subject\s+to|pending|awaiting|following|upon|after|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:(?:my|our|your|user(?:['’]s)?|an?|the|later|further|additional|explicit|prior|final|getting|receiving)\s+){0,5}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?|decision|sign[-\s]*off)|(?:subject\s+to|contingent\s+(?:on|upon)|conditional\s+(?:on|upon)|depending\s+on)\s+(?:whether|if)\b|(?:require[sd]?|requiring|with)\s+(?:(?:my|our|prior|explicit|further)\s+){0,4}(?:approval|permission|consent|confirmation|authorization|go[-\s]+ahead|ok(?:ay)?))\b/i;
 const SEARCH_CONDITION_CLAUSE=/(?:^|[,;.!?—–]\s*|\bbut\s+)(?:subject\s+to|pending|awaiting|(?:contingent|conditional|depending)\s+(?:on|upon))\s+(?=[\p{L}\p{N}])/iu;
 const SEARCH_BILLING_GATE=/\b(?:if|unless|only(?:\s+(?:if|when|once|after|with))?|provided(?!\s+(?:by|for|in|on|to|with|from)\b))\s+[^.!?;\r\n]{0,105}\b(?:cost\w*|charg\w*|surcharg\w*|fees?|tariffs?|bill\w*|expens\w*|paid|pay\w*|spend\w*|credits?|quota|free|extra|money)\b|\b(?:no|without(?:\s+any)?)\s+(?:(?:extra|additional)\s+)?(?:surcharges?|tariffs?|expenses?|fees?|charges?|costs?|billing)\b/i;
 const LOOKUP_SCHEDULED_DATE=/\b(?:(?:on|by|after|until|before|starting(?:\s+on)?|from)\s+(?:(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)|20\d{2}-\d{2}-\d{2}\b|(?:on|next|this|until|after|by)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)(?!['’])/i;
+const LOOKUP_SCHEDULED_CLOCK=/\b(?:at|after|before|by|until)\s+(?:\d{1,2}(?::[0-5]\d)?\s*(?:[ap]m\b|[ap]\.m(?:\.|(?=\W|$)))|(?:[01]?\d|2[0-3]):[0-5]\d\b|noon\b|midnight\b)|\b(?:after|before|until)\s+(?:(?:my|our|the)\s+)?(?:lunch|dinner|work|stream|reset|maintenance)\b|\b(?:this|tomorrow)\s+(?:morning|afternoon|evening|night)\b/i;
+const LOOKUP_ORDINAL_DATE=/\b(?:on|by|after|until|before|from|starting(?:\s+on)?)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b/i;
+const LOOKUP_SCHEDULED_PERIOD=/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?(?:\s+(?:of\s+)?20\d{2}\b|(?=\s*(?:[,;.!?]|$|\b(?:for|about|to\s+find)\b)))|Q[1-4]\b(?:\s+20\d{2}\b)?|20\d{2}\b)|\b(?:next|this)\s+(?:spring|summer|fall|autumn|winter|quarter)\b/i;
 function defersCoachLookup(text) {
   if (LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
       LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(text) || SEARCH_APPROVAL_GATE.test(text) ||
-      SEARCH_BILLING_GATE.test(text) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text)) return true;
+      SEARCH_BILLING_GATE.test(text) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||
+      LOOKUP_SCHEDULED_CLOCK.test(text) || LOOKUP_ORDINAL_DATE.test(text) || LOOKUP_SCHEDULED_PERIOD.test(text)) return true;
   // A time question may be the object: "find out when the league starts."
   // Mask only a clearly introduced question object, never a trailing condition.
   const timing=text.replace(/\b(?:for|about|find\s+out|tell\s+me|check)\s+(?=when\b)/gi,'$&the date ');
@@ -993,7 +1002,8 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   const refusedReply=WEB_CONVERSATIONAL_NO_RE.test(q) && WEB_TOPIC_RE.test(q) ||
     utterances.some((part,i)=>(SHORT_WEB_NO_RE.test(part) || WEB_ELLIPTIC_NO_RE.test(part)) &&
       (i>0 && WEB_TOPIC_RE.test(utterances[i-1]) || WEB_ELLIPTIC_NO_RE.test(part) && WEB_TOPIC_RE.test(q)));
-  return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
+  return refusedReply || WEB_SWITCH_OFF_RE.test(q) || WEB_PROHIBITED_RE.test(q) ||
+    WEB_METHOD_PROHIBITED.test(q) || WEB_METHOD_OPT_OUT.test(q) || NO_WEB_RE.test(q) || REFUSED_WEB_RE.test(q) ||
     SELF_SEARCH_RE.test(q) || SKIP_THIS_SEARCH_RE.test(q) || REFUSED_VERIFY_RE.test(q) ||
     ONLY_MY_BUILD_RE.test(q) || (!webOnly && REFUSED_CHECK_RE.test(q));
 }
@@ -1035,7 +1045,7 @@ function coachSearchDirection(question) {
   // choice left the box ticked. A separate, direct request may still quote its topic.
   // Count sentences before removing non-search uses of words like "online".
   // A short or quoted final sentence is still part of the turn.
-  const sentences=q.split(/[\r\n]+|(?<=[.!?\u2026])\s+/).filter(sentence=>/[\p{L}\p{N}]/u.test(sentence));
+  const sentences=coachWebSentences(q).filter(sentence=>/[\p{L}\p{N}]/u.test(sentence));
   if (sentences.some(sentence=>LOCAL_CHECK_ABOUT_WEB.test(sentence))) direction.capability=true;
   const utterances=sentences.flatMap((sentence,index)=>{
     const clauses=sentence.split(WEB_CLAUSE_BOUNDARY).filter(part=>/[\p{L}\p{N}]/u.test(part));

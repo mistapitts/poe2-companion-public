@@ -12,7 +12,7 @@ const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const {
   POB_PARSER_VERSION, looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild,
   hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
-  savedMainActiveSkillName,
+  savedMainActiveSkillName, coachDefaultSkill,
 } = require('../hub/pob-parser');
 const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
@@ -1215,7 +1215,8 @@ class Pob2Bridge {
               characterName: parsed.characterName || f.replace(/\.json$/, ''),
               level: parsed.level || 1,
               className: parsed.ascendClassName || parsed.className || 'Exile',
-              mainSkillName: parsed.mainSkillName || '',
+              mainSkillName: Array.isArray(parsed.skills) && parsed.skills.length ?
+                coachDefaultSkill(parsed)?.evidence.display || '' : parsed.mainSkillName || '',
               pobCharacterHash: savedCharacterHash(parsed),
               formerNames: parsed.formerNames || [],
               importedAt: parsed.importedAt || null,
