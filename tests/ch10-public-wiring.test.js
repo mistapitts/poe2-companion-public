@@ -4662,6 +4662,7 @@ test('RC24 explicit modal refusals and permission deferred to another turn outra
   const {coachWebConsent}=require('../hub/ai');
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
   const no=["You may not go online. Explain my build.","Don't ever go online.","You can't ever go online.",
+    "You can't go back online. Explain my build.","You can't go fully online. Explain my build.",
     "You cannot ever go online.","You could not really go online.","Please do not go online.",
     "Search the web for Spark when you have my permission.",
     "Search the web only after the assistant receives my explicit approval."];
@@ -4771,5 +4772,46 @@ test('RC24 gear headings are recommendations, unlike descriptive inventory headi
   for (const label of ['Current gear','Equipped gear','Your gear']) {
     const answer='### '+label+'\n- **Helmet:** Old Crown\nRaise Elemental Weakness to level 18.';
     assert.deepEqual(verifyCoachRecommendations({build:own,answer}).warnings,[],label);
+  }
+});
+
+test('RC24 an active skill or worn item comparison does not look up a same-named save',async t=>{
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const catalog=['Spark','Doom Crown'];
+  const own={...build,mainSkillName:'Spark',
+    skills:[{socketGroupIndex:1,enabled:true,activeSkill:{name:'Spark',enabled:true,level:9}}],
+    equipped:{...build.equipped,Helmet:{name:'Doom Crown'}}};
+  const opts={currentBuildNames:['Spark','Doom Crown']};
+  const hub=await makeHub(t,{catalog});
+  const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?'];
+  const explicit=['Compare my build with Spark.','Compare with my saved Spark build.'];
+  for (const question of local) {
+    assert.deepEqual(findMentionedSavedBuilds(question,catalog,opts),[],question);
+    await hub.ask({build:own,question,savedBuildNames:catalog});
+    assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/\[Saved Build Comparison\]/,question);
+  }
+  assert.deepEqual(hub.catalogReads,[]);
+  assert.deepEqual(hub.lookedUp,[]);
+  for (const question of explicit) {
+    assert.deepEqual(findMentionedSavedBuilds(question,catalog,opts),['Spark'],question);
+    await hub.ask({build:own,question});
+    assert.match(JSON.stringify(hub.calls.at(-1)),/Compared with Spark \(/,question);
+  }
+  assert.deepEqual(hub.lookedUp,['Spark','Spark']);
+  assert.deepEqual(findMentionedSavedBuilds('Compare Storm and [Storm].',['Storm','[Storm]'],opts),['Storm','[Storm]']);
+
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero'),savedBuild('Spark')],
+    answers:{'POST /api/build/chat':reply('Try a separate comparison.')}});
+  const sent=()=>page.sent('POST /api/build/chat');
+  await ask(page,local[0]);
+  assert.equal(sent().at(-1).savedBuildNames,undefined);
+  await ask(page,explicit[0]);
+  assert.deepEqual(sent().at(-1).savedBuildNames,['Spark']);
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  for(const [question,expected] of [[explicit[0],['Spark']],[local[0],undefined]]) {
+    await page.type('ask-input',question);
+    await page.click('ask-send-btn');
+    assert.equal(sent().at(-1).question,question);
+    assert.deepEqual(sent().at(-1).savedBuildNames,expected);
   }
 });

@@ -47,8 +47,44 @@ function savedBuildReferences(question) {
   return {text,excluded};
 }
 
-function hasSavedBuildReferenceIntent(question) {
+function bareCoachComparison(text) {
+  // "Compare with X" and explicitly named build/save references still opt in.
+  if (/\b(?:saved|saves?|builds?|characters?|snapshots?|backups?|archives?|versus|vs|diff(?:s|er(?:ence)?)?|switch\s+back\s+to|revert\s+to)\b|\bcompar(?:e|ing)\s+(?:with|to|against)\b|\b(?:changed|change)\s+(?:from|since|between)\b/i.test(text)) return '';
+  return /\bcompar(?:e|ing)\s+([^.!?\r\n\u0000]{1,500})/i.exec(text)?.[1]?.trim() || '';
+}
+
+function coachComparisonName(value) {
+  return typeof value==='string' ? value.normalize('NFKC').trim().replace(/^[("'\x60\u2018\u201c]+|[)"'\x60\u2019\u201d]+$/g,'')
+    .trim().replace(/\s+/g,' ').toLowerCase() : '';
+}
+
+function isCurrentBuildComparison(text,currentBuildNames) {
+  const target=bareCoachComparison(text);
+  if (!target || !Array.isArray(currentBuildNames) || !currentBuildNames.length) return false;
+  const known=new Set(currentBuildNames.map(coachComparisonName).filter(Boolean));
+  // A directly compared equipped skill or item makes this an ambiguous saved
+  // reference. Don't open the catalog until the player asks for a save explicitly.
+  return target.split(/\s+(?:and|or|with)\s+|\s*,\s*(?:and\s+)?/i).some(part=>known.has(coachComparisonName(part)));
+}
+
+function currentCoachBuildNames(build) {
+  const list=value=>Array.isArray(value)?value:[];
+  const enabled=row=>row?.enabled!==false && row?.weaponSetActive!==false &&
+    (!Array.isArray(row?.weaponSets) || row.weaponSets.length>0);
+  const name=row=>typeof row==='string'?row:row?.name;
+  const skills=[...list(build?.skills),...list(build?.skills?.skills),...list(build?.skillGroups)].filter(enabled);
+  const gear=[...Object.values(build?.equipped || {}),...list(build?.flasks),...list(build?.charms),...list(build?.jewels)];
+  return [...new Set([
+    build?.mainSkillName, build?.mainActiveSkillName,
+    ...skills.flatMap(row=>[row?.activeSkill,...list(row?.otherActiveGems),...list(row?.triggeredSkills),...list(row?.gems)]
+      .filter(gem=>gem?.isSupport!==true && enabled(gem)).map(name)),
+    ...gear.flatMap(item=>[name(item),item?.baseType]),
+  ].filter(value=>typeof value==='string'&&value.trim()))];
+}
+
+function hasSavedBuildReferenceIntent(question, {currentBuildNames=[]}={}) {
   const {text}=savedBuildReferences(question);
+  if (isCurrentBuildComparison(text,currentBuildNames)) return false;
   // A combat matchup is not evidence that a saved build is being requested.
   const q=text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
   // A plain reference to "my build" is current-build context, not a save request.
@@ -61,11 +97,12 @@ function hasSavedBuildReferenceIntent(question) {
   return namedSave || explicitSave.test(q) || directComparison.test(q) || buildComparison || pastChangeComparison.test(q);
 }
 
-function findMentionedSavedBuilds(question, savedBuildNames) {
-  if (!hasSavedBuildReferenceIntent(question)) return [];
+function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
+  if (!hasSavedBuildReferenceIntent(question,{currentBuildNames})) return [];
   const {text,excluded}=savedBuildReferences(question);
   const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
-  return matchSavedBuildNames(text,savedBuildNames).filter(name=>!refused.has(name));
+  const current=bareCoachComparison(text) ? new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean)) : null;
+  return matchSavedBuildNames(text,savedBuildNames).filter(name=>!refused.has(name) && !current?.has(coachComparisonName(name)));
 }
 
 function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false) {
@@ -535,4 +572,4 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+module.exports = { currentCoachBuildNames, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

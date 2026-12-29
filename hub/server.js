@@ -17,7 +17,7 @@ const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
-const { hasSavedBuildReferenceIntent, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
+const { currentCoachBuildNames, hasSavedBuildReferenceIntent, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
@@ -3466,7 +3466,8 @@ function createLocalHubServer({
   // A renderer may hint at a saved name, never at a path or an authoritative build.
   // Use only the desktop's read-only catalog and registered snapshot access.
   async function savedCoachComparison(req, question, build, savedBuildNames) {
-    if (!hasValidLocalToken(req) || !hasSavedBuildReferenceIntent(question) ||
+    const matchOptions={currentBuildNames:currentCoachBuildNames(build)};
+    if (!hasValidLocalToken(req) || !hasSavedBuildReferenceIntent(question,matchOptions) ||
         typeof pobService?.listCoachSavedBuilds !== 'function' ||
         typeof pobService?.readCoachSavedBuild !== 'function') return '';
     let catalog;
@@ -3478,7 +3479,7 @@ function createLocalHubServer({
     const activeKey=active.normalize('NFKC').toLowerCase();
     const known=names.map(row=>typeof row==='string'?row:row?.characterName)
       .filter(name=>typeof name==='string' && name.normalize('NFKC').toLowerCase()!==activeKey);
-    const matches=findMentionedSavedBuilds(question,active?[...known,active]:known)
+    const matches=findMentionedSavedBuilds(question,active?[...known,active]:known,matchOptions)
       .filter(name=>name.normalize('NFKC').toLowerCase()!==activeKey).slice(0,2);
     // Hints are names only; the full catalog always determines ambiguity.
     const hinted=new Set((Array.isArray(savedBuildNames)?savedBuildNames:[]).slice(0,4).filter(name=>typeof name==='string'));
