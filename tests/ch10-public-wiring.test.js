@@ -4863,8 +4863,8 @@ test('RC25 transcendent legs and Prospero coins displace the outgoing item attri
     const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
       equipped:{...build.equipped,[slot]:{name:'Fixture Original',explicitMods:['+30 to Intelligence']}}};
     const answer='Replace '+alias+' with Fixture Replacement. Raise Elemental Weakness to level 18.';
-    const {warnings,recommendationBlocked}=verifyCoachRecommendations({build:own,answer});
+    const {warnings,blockRecommendations}=verifyCoachRecommendations({build:own,answer});
     assert.ok(warnings.some(row=>row.code==='gem_attribute_shortfall'&&row.available===120&&row.required===137),answer);
-    assert.equal(recommendationBlocked,true,answer);
+    assert.equal(blockRecommendations,true,answer);
   }
 });
