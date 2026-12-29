@@ -806,9 +806,9 @@ test('RC15 a reply of the local agent that is saved meanwhile does not push out 
   await page.type('build-ask-input', 'Which passive next?');
   await page.click('build-ask-send-btn');
   page.answer('pob:save-memory', (_body, real) => real());
-  page.app.agentInbox.recordAnswer(id, { answer: 'Take Rapid Casting.', agentName: 'Codex' });
+  page.app.agentInbox.recordAnswer(id, { answer: 'Rapid Casting details.', agentName: 'Codex' });
   await page.idle();
-  const texts = ['Which passive next?', 'Take Eldritch Battery.', 'Take Rapid Casting.'];
+  const texts = ['Which passive next?', 'Take Eldritch Battery.', 'Rapid Casting details.'];
   for (const text of texts) assert.equal(page.text('build-coach-thread').split(text).length, 2, `On screen once: ${text}`);
   assert.deepEqual(page.app.pobBridge.loadCharacterMemory('Hero').chatMessages.map((m) => m.text), texts);
 });
@@ -818,7 +818,7 @@ test('RC15 a coach reply without a character that arrived while the app was clos
   const page = await openHero(t, {
     settings: agentMode(),
     beforeOpen: ({ agentInbox, pobBridge }) => {
-      owned = answered(agentInbox, 'Take Rapid Casting.', { feature: 'buildCoach', question: 'Which gem?' });
+      owned = answered(agentInbox, 'Rapid Casting details.', { feature: 'buildCoach', question: 'Which gem?' });
       answered(agentInbox, 'Comet is fine.', { feature: 'buildCoach', question: 'Is Comet good?' });
       // v1.3.26 had the ID of the question only in the text of the message that waited for the reply.
       pobBridge.saveCharacterMemory('Hero', { chatMessages: [
@@ -828,10 +828,10 @@ test('RC15 a coach reply without a character that arrived while the app was clos
     },
   });
   const replies = page.app.pobBridge.loadCharacterMemory('Hero').chatMessages.filter((m) => m.questionId === owned);
-  assert.deepEqual(replies.map((m) => m.text), ['Take Rapid Casting.'], 'RC14 skipped both replies at every start');
+  assert.deepEqual(replies.map((m) => m.text), ['Rapid Casting details.'], 'RC14 skipped both replies at every start');
   await page.click('.tab-btn[data-tab="ask"]');
   assert.match(page.text('ask-chat-thread'), /Comet is fine\./);
-  assert.doesNotMatch(page.text('ask-chat-thread'), /Take Rapid Casting/);
+  assert.doesNotMatch(page.text('ask-chat-thread'), /Rapid Casting details/);
 });
 
 test('RC15 an agent that names no character calculates for the character its question is about', async (t) => {

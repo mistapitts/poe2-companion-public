@@ -1,4 +1,5 @@
 'use strict';
+const { knownSkillTags } = require('./skill-tags');
 
 const { anoints, anointedPassives, bundledNotable } = require('./coach-anoints');
 const { pack, getSharedPoe2LocalIndex, cardStateSignals } = require('./coach-packs/poe2-1.0');
@@ -619,7 +620,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       if (gem.isSupport || gem.enabled === false || !gamePack.wordingRules.isSelfUsed(gem) ||
           !onWeaponSet(gem,weaponSet) || triggered.has(nameKey(gem.name)) ||
           (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
-      const tags = new Set(array(gem.tags).map(nameKey));
+      const tags = new Set((array(gem.tags).length ? gem.tags : knownSkillTags(gem.name)).map(nameKey));
       if (tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
       const name = clean(gem.name);
       if (!name) continue;

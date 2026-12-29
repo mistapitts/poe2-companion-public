@@ -1,10 +1,11 @@
 const crypto = require('crypto');
 const zlib = require('zlib');
+const { knownSkillTags } = require('./skill-tags');
 const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 19;
+const POB_PARSER_VERSION = 20;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1653,6 +1654,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         || String(ga.skillId || '').replace(/Player$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
       if (!gName) continue;
       const explicitSup = isSupportGemAttr(ga, gName);
+      const isSupport = explicitSup !== null ? explicitSup : gems.length > 0;
+      const tags = isSupport ? [] : knownSkillTags(gName);
       gems.push({
         name: gName,
         skillId: ga.skillId || '',
@@ -1661,7 +1664,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         quality: Number(ga.quality || 0),
         enabled: ga.enabled !== 'false',
         ...([1,2,3].some(set=>['true','false'].includes(ga['set'+set])) ? {weaponSets:setsFor(ga)} : {}),
-        isSupport: explicitSup !== null ? explicitSup : gems.length > 0,
+        isSupport,
+        ...(tags.length ? { tags } : {}),
       });
     }
     if (gems.length) {

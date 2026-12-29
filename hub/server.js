@@ -3554,33 +3554,56 @@ function createLocalHubServer({
     // checking proof quality. The item worker sometimes appends ", Base Type".
     const itemKey=(slot,name)=>JSON.stringify([slot,norm(name).split(',')[0].trim()]);
     const itemRows=new Map(), accepted=new Set();
+    const rows=value=>Array.isArray(value) ? value : [];
+    const slotsOf=item=>[item?.slot,...rows(item?.slots)].map(slot=>normalizeSlot(slot)).filter(Boolean);
+    const title=item=>item?.itemName || item?.toItemName || item?.item?.name || item?.name;
+    const itemChanges=source=>rows(source?.changes).filter(change=>change?.kind==='gear_swap' ||
+      change?.itemText || change?.itemName || change?.toItemName || change?.slot && title(change));
+    const entries=source=>[...rows(source?.items),...itemChanges(source),...rows(source?.bundle),
+      ...rows(source?.bundle?.items),...itemChanges(source?.bundle)].filter(isRecord);
     for (const [index,row] of used.entries()) {
       const request=requests[index], kind=String(request?.kind || 'whatif').toLowerCase();
-      if (kind!=='item' && kind!=='whatif') continue;
-      const items=kind==='item' ? [request] : itemsOf(request);
-      // Include a reported swap even when it was outside the requested plan.
-      if (kind==='whatif' && Array.isArray(row?.changes)) {
-        for (const change of row.changes) if (change?.kind==='gear_swap' &&
-            !items.some(item=>normalizeSlot(item?.slot)===normalizeSlot(change.slot))) items.push({slot:change.slot});
-      }
-      for (const item of items) {
-        const slot=normalizeSlot(item?.slot || row?.slot);
-        if (!slot) continue;
-        const change=Array.isArray(row?.changes) && row.changes.find(c=>c?.kind==='gear_swap' && normalizeSlot(c.slot)===slot);
-        const reported=change?.itemName || change?.toItemName || row?.itemName || row?.item?.name;
-        const names=new Set([reported]);
-        if ((kind==='whatif' || !reported) && item?.itemText) {
+      const items=entries(request);
+      if (request?.itemText || request?.listingId || kind==='item') items.push(request);
+      const reported=entries(row);
+      const slots=[...slotsOf(request),...slotsOf(row)];
+      // A bundle can supply only a list of applied slots. Associate explicit
+      // entries by slot, and keep every possible slot for an unplaced item.
+      function indexItem(item, result, positions) {
+        // A standalone worker title identifies the item actually measured.
+        // Use request text for an unnamed receipt or an individual bundle entry.
+        const reportedName=title(result);
+        const names=new Set([reportedName,title(item)]);
+        const texts=kind==='item' && reportedName ? [] : [textOf(item),textOf(result)];
+        for (const text of new Set(texts)) {
+          if (!text) continue;
           try {
-            const parsed=parsePoe2Item(textOf(item));
+            const parsed=parsePoe2Item(text);
             names.add(parsed?.name || parsed?.baseType);
           } catch { /* A reported title can still identify the item. */ }
         }
-        for (const name of names) if (name) {
+        for (const slot of new Set(positions)) for (const name of names) if (name) {
           const id=itemKey(slot,name);
           if (!itemRows.has(id)) itemRows.set(id,[]);
-          itemRows.get(id).push({index,kind,row,request:item});
+          itemRows.get(id).push({index,kind,row,request:item,result,multiple:items.length>1 || reported.length>1});
         }
       }
+      for (const item of items) {
+        const own=slotsOf(item);
+        const positions=items.length===1 || !own.length ? [...own,...slots] : own;
+        const result=reported.find(entry=>slotsOf(entry).some(slot=>positions.includes(slot))) ||
+          (items.length===1 ? row : null);
+        indexItem(item,result,positions);
+      }
+      // Reported entries can include additional swaps or failed items absent
+      // from the request. They can invalidate a proof, never establish one.
+      for (const entry of reported) {
+        const own=slotsOf(entry);
+        const item=items.find(item=>slotsOf(item).some(slot=>own.includes(slot))) ||
+          (items.length===1 ? items[0] : entry);
+        indexItem(item,entry,own.length ? own : slots);
+      }
+      if (!items.length && !reported.length && (title(row) || row?.itemText)) indexItem(request,row,slots);
     }
     function sameRequestedItem(a,b) {
       const left=textOf(a), right=textOf(b);
@@ -3676,11 +3699,12 @@ function createLocalHubServer({
           if (other.index===index) return false;
           const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
           if (!sameRequestedItem(requested,other.request) || other.kind==='whatif' && !accepted.has(other.index)) return true;
-          if (!other.row || other.row.ok!==true || other.row.notApplied || other.row.partiallyApplied ||
-              other.row.unrecognizedMods?.length || other.row.unappliedReasons?.length) return true;
+          if (other.row?.ok!==true || [other.row,other.result,other.request].some(part=>part &&
+              (part.ok===false || part.notApplied || part.partiallyApplied || part.incomplete || part.failedItemCount>0 ||
+               part.unrecognizedMods?.length || part.unappliedReasons?.length))) return true;
           return [['before','Before'],['after','After']].some(([field,phase])=>{
             // Only a one-item plan has the same outcome as the standalone check.
-            if (!isRecord(other.row[field]) || field==='after' && (changes.length!==1 || other.row.changes?.length>1)) return false;
+            if (!isRecord(other.row[field]) || field==='after' && (changes.length!==1 || other.multiple)) return false;
             const itemSet=snapshotSet(other.row[field]) ?? other.row.measuredWeaponSet ?? other.row.weaponSet ?? other.request.weaponSet;
             if (beforeSet && itemSet && itemSet!==beforeSet) return false;
             const proved=readStats(row[field],phase), checked=readStats(other.row[field],phase,other.row);

@@ -104,7 +104,7 @@ test('Public Hub /api/build/goal-triage runs instant $0 math mode cleanly', asyn
   }
 });
 
-test('Public native helper, Trade popup auto-close, URL allowlist, and Client.txt trade action parser work cleanly', async () => {
+test('Public Trade popup auto-close, URL allowlist, and Client.txt trade action parser work cleanly', async () => {
   assert.equal(parseOutgoingTradeActionLine('[INFO Client 1] @To Seller: Hi, I would like to buy your Bow')?.type, 'whisper-sent');
   assert.equal(parseOutgoingTradeActionLine('[INFO Client 1] @To Buddy: hi'), null);
   assert.equal(parseOutgoingTradeActionLine('[INFO Client 1] Connecting to instance server at 1.2.3.4:6112'), null);
@@ -122,15 +122,17 @@ test('Public native helper, Trade popup auto-close, URL allowlist, and Client.tx
   mgr.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, ownershipVerified: true, openedAt: Date.now() };
   assert.equal(await mgr.handleTradeActionDetected({ autoClose: true }), true);
   assert.deepEqual(closed, ['12345;4242']);
+});
 
-  if (process.platform === 'win32') {
-    const bridge = new WindowsInputBridge();
-    try {
-      bridge.start();
-      assert.equal(bridge.isUsingNativeHelper(), true);
-      assert.equal(typeof (await bridge.isPoe2Running()), 'boolean');
-    } finally {
-      bridge.stop();
-    }
+test('Public native helper reports whether the game is running', {
+  skip: process.platform !== 'win32' || !fs.existsSync(path.join(__dirname, '../overlay/win-helper/poe2-win-helper.exe')),
+}, async () => {
+  const bridge = new WindowsInputBridge();
+  try {
+    bridge.start();
+    assert.equal(bridge.isUsingNativeHelper(), true);
+    assert.equal(typeof (await bridge.isPoe2Running()), 'boolean');
+  } finally {
+    bridge.stop();
   }
 });

@@ -28,7 +28,7 @@ test('RC14 P1 every lookup and gem change the Build Coach may ask for reaches Pa
   const page = await openHero(t, {
     subTab: 'coach',
     settings: WITH_AI,
-    ai: [{ answer: '', simRequests: eCoachSims }, { answer: 'Take Eldritch Battery.' }],
+    ai: [{ answer: '', simRequests: eCoachSims }, { answer: 'Eldritch Battery is a keystone.' }],
   });
   const commands = [];
   page.app.pob.answer = (command) => { commands.push(command); return { ok: true, queryType: command.queryType, results: [{ name: 'Eldritch Battery' }] }; };
@@ -44,7 +44,7 @@ test('RC14 P1 every lookup and gem change the Build Coach may ask for reaches Pa
   ]);
   assert.equal(page.prompts.length, 2);
   assert.match(page.prompts[1], /Eldritch Battery/, 'The AI answers from what PoB2 found');
-  assert.match(page.text('build-coach-thread'), /Take Eldritch Battery\..*✓ Verified in local PoB2 \(5\/5 calculations\)/);
+  assert.match(page.text('build-coach-thread'), /Eldritch Battery is a keystone\..*✓ Verified in local PoB2 \(5\/5 calculations\)/);
   assert.equal(page.el('build-ask-input').value, '');
 });
 
@@ -814,13 +814,13 @@ test('RC14 P2 a reply that mentions the ID of another question is not overwritte
   const [first, second] = ids;
   // Older versions asked without naming the character, so nothing ties this question to Hero's chat.
   const { id: nameless } = page.app.agentInbox.createQuestion({ feature: 'buildCoach', question: 'Is Comet good?' });
-  const firstReply = `Take Arc. More about this under ${second} and ${nameless}.`;
+  const firstReply = `Arc details. More about this under ${second} and ${nameless}.`;
   await eAgentReplies(page, first, firstReply);
-  await eAgentReplies(page, second, 'Take Orb of Storms.');
+  await eAgentReplies(page, second, 'Orb of Storms details.');
   await eAgentReplies(page, nameless, 'Comet is fine.');
   const replies = page.app.pobBridge.loadCharacterMemory('Hero').chatMessages.filter((m) => m.role === 'assistant');
-  assert.deepEqual(replies.map((m) => [m.questionId, m.text]), [[first, firstReply], [second, 'Take Orb of Storms.']]);
-  assert.match(page.text('build-coach-thread'), /Take Arc\. More about this under.*Take Orb of Storms\./);
+  assert.deepEqual(replies.map((m) => [m.questionId, m.text]), [[first, firstReply], [second, 'Orb of Storms details.']]);
+  assert.match(page.text('build-coach-thread'), /Arc details\. More about this under.*Orb of Storms details\./);
   await page.click('.tab-btn[data-tab="ask"]');
   assert.match(page.text('ask-chat-thread'), /Comet is fine\./);
 });
@@ -1458,13 +1458,13 @@ test('RC14 P2 a reply to a question asked before the character had a name still 
   assert.deepEqual(eSavedHelmets(page), { Hero: 'Old Crown', Stranger: 'New Crown' });
 
   await eAgentReplies(page, shopper, 'Buy the red wand.');
-  await eAgentReplies(page, coach, 'Take Rapid Casting.');
+  await eAgentReplies(page, coach, 'Rapid Casting details.');
   const { featureAnswers, chatMessages } = page.app.pobBridge.loadCharacterMemory('Stranger');
-  assert.deepEqual([featureAnswers.upgradeShopper.map((a) => a.answer), chatMessages.map((m) => m.text)], [['Buy the red wand.'], ['Take Rapid Casting.']]);
+  assert.deepEqual([featureAnswers.upgradeShopper.map((a) => a.answer), chatMessages.map((m) => m.text)], [['Buy the red wand.'], ['Rapid Casting details.']]);
   await page.click('.build-subtab-btn[data-bsub="shopper"]');
   assert.match(page.text('build-shopper-agent-answers'), /red wand/);
   await page.click('.build-subtab-btn[data-bsub="coach"]');
-  assert.match(page.text('build-coach-thread'), /Take Rapid Casting\./);
+  assert.match(page.text('build-coach-thread'), /Rapid Casting details\./);
   assert.deepEqual(fs.readdirSync(path.join(page.app.userData, 'builds')).filter((name) => name.startsWith('Stormweaver')), []);
 });
 

@@ -215,9 +215,11 @@
       return {text:pieces.join(''),excluded};
     }
 
-    const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off)\b/i;
+    const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off|local|offline)\b/i;
     const SAVE_NEGATIVE=/\b(?:not(?!\s+only\b)|cannot|(?:can|won|mustn|shouldn|don|doesn|didn|wouldn|couldn|shan|isn|aren|wasn|weren)['’]t|never|no\s+(?:(?:other|more)\s+)?saved)\b/i;
+    const SAVE_QUANTIFIER=/^\s*(?:no|zero|none\s+of\s+(?:my|our|the))\s+(?:saved\s+)?(?:builds?|characters?|saves?|backups?|snapshots?)\b/i;
     function refusedSaveClause(clause) {
+      if (SAVE_QUANTIFIER.test(clause.replace(/^[([]/,''))) return true;
       if (SAVE_PRIVACY.test(clause)) return true;
       // Exempt only a negation attached to performance, leaving any independent
       // instruction about a save in the same clause in force.
@@ -231,12 +233,19 @@
     const OTHER_SAVES=new RegExp('\\bother\\s+'+SAVE_CATEGORY.source,'i');
     // Stop before a name. In particular, "saved build data" is a category, while
     // "saved build called Data" is a specific label.
-    const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
+    const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|may|shall|will|please|strictly|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
     const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
     function refusesAllSavedBuilds(question) {
       const {text,excluded}=savedBuildReferences(question);
       return excluded.some(part=>{
         if (OTHER_SAVES.test(part) && NAMED_SAVE.test(text)) return false;
+        if (!/\bother\b/i.test(part)) {
+          const reference=/\b(?:it|them|that|those|both|either|anything)\b/i.test(part);
+          const sharing=/\b(?:share|send|upload|transmit|include|attach|open|load|read|access|use|private|local|offline|confidential|ai|provider|model)\b/i.test(part);
+          // A decision about "it" or "both" applies to the named comparison too.
+          // A specifically named exclusion is resolved against the catalog below.
+          if ((SAVE_QUANTIFIER.test(part) || reference && sharing) && !NAMED_SAVE.test(part)) return true;
+        }
         for (const category of part.matchAll(new RegExp(SAVE_CATEGORY,'gi'))) {
           const tail=part.slice(category.index+category[0].length).trimStart();
           const first=tail.split(/\s+/,1)[0];
@@ -424,7 +433,7 @@
       // Rank each occurrence after resolving overlapping labels. A later explicit
       // mention can promote a name, but a refusal vetoes every occurrence.
       const tiers=[new Set(),new Set(),new Set()];
-      matchSavedBuildNames(asked,savedBuildNames,false,(name,index)=>{
+      matchSavedBuildNames(asked,savedBuildNames,false,(name,index,end)=>{
         if (masked[index]!==asked[index]) return;
         const part=parts.find(row=>row.start<=index && index<row.end);
         const local=current.has(coachComparisonName(name));
@@ -434,7 +443,6 @@
         const prefix=asked.slice(part?.start ?? 0,index);
         const direct=/\b(?:(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\s+)["'‘“\[]?$/i.test(prefix);
         const joiner=savedEnd<0 ? '' : asked.slice(savedEnd,index).replace(/^["'’”\]]|["'‘“\[]$/g,'').trim();
-        const end=index+name.length;
         const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner) || plural && /^(?:with|to|against|vs\.?|versus)$/.test(joiner);
         // A new subject can follow the same conjunction as a list of saves.
         if (listed && !direct && ((!plural && local && /^,\s*and$/.test(joiner)) ||
@@ -460,6 +468,9 @@
       // A masked filename/path is a boundary, not a space that can join two parts of a saved name.
       const literal=literalLabel(q);
       const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)];
+      // Quotation marks bind the entire target. Apostrophes inside names and
+      // contractions are not opening or closing delimiters.
+      const quotes=[...literal.matchAll(/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|‘(?:[^’\r\n]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}]))/gu)];
       const names = new Map();
       for (const raw of array(savedBuildNames).slice(0, 500)) {
         const item = typeof raw === 'string' ? raw : raw?.characterName;
@@ -477,6 +488,21 @@
           if (!needle.every((part,j)=>part===tokens[i+j][0])) continue;
           // A short bare name cannot borrow the boundaries of a bracketed name.
           if (needle[0]!=='[' && tokens[i-1]?.[0]==='[' || needle.at(-1)!==']' && tokens[i+needle.length]?.[0]===']') continue;
+          const start=tokens[i].index, last=tokens[i+needle.length-1];
+          const end=last.index+last[0].length;
+          const before=literal.slice(0,start), after=literal.slice(end);
+          if (/[\p{L}\p{N}][_.-]$/u.test(before) || /^[_.-][\p{L}\p{N}]/u.test(after)) continue;
+          const quoted=quotes.find(q=>q.index<end && q.index+q[0].length>start);
+          if (quoted && !(excludeAmbiguous && refusedSaveClause(quoted[0].slice(1,-1)))) {
+            const exact=[...matches].filter(name=>literalLabel(name)===quoted[0].slice(1,-1).trim());
+            if (exact.length) candidates.push({start:i,end:i+needle.length,matches:new Set(exact)});
+            continue;
+          }
+          // A singular explicit target continues up to a connector or punctuation.
+          // Descriptive clauses and coordinated names can follow a complete target.
+          if (!excludeAmbiguous && /\b(?:saved|archived|backup|snapshot)\s+(?:build|save|character)\s+(?:(?:called|named|titled|labelled|labeled)\s+)?$|\b(?:build|save|character)\s+(?:called|named|titled|labelled|labeled)\s+$/i.test(before) &&
+              /^\s+[\p{L}\p{N}_]/u.test(after) &&
+              !/^\s+(?:to|with|against|vs|versus|for|in|on|from|and|or|as|at|by|than|please|is|was|has|had|does|did|can|could|will|would|should|must|uses?|deals?|requires?)\b/i.test(after)) continue;
           const literalMatches=[...matches].filter(name=>{
             const label=literalLabel(name);
             const lead=label.search(/[\p{L}\p{N}\[\]]/u);
@@ -498,7 +524,8 @@
       const found=new Set();
       for (const row of accepted.sort((a,b)=>a.start-b.start)) {
         for (const name of row.matches.size===1 || excludeAmbiguous ? [...row.matches] : []) {
-          visit?.(name,tokens[row.start].index);
+          const last=tokens[row.end-1];
+          visit?.(name,tokens[row.start].index,last.index+last[0].length);
           found.add(name);
         }
       }

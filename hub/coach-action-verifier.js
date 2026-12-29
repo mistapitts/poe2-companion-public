@@ -1539,6 +1539,10 @@ function verifyCoachRecommendations(options={}) {
   const result=verifyPlan(options);
   const {answer,summaries,alternatives}=options;
   const other=new Set([answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
+  // A structured reassignment only applies to its own plan. Check visible
+  // advice on the equipped sets unless the player can see the restriction.
+  if (array(options.changes ?? answer?.changes).some(change=>change?.restrictToWeaponSets))
+    other.add(typeof answer==='string' ? answer : answer?.answer ?? answer?.text);
   const warnings=new Map(result.warnings.map(w=>[w.code+':'+w.message,w]));
   for (const text of other) {
     if (typeof text!=='string' || !text.trim()) continue;

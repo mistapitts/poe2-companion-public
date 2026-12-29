@@ -475,17 +475,17 @@ test('RC12-04 and RC12-06 a restored melee source belongs to the measured set wh
   const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
   const owner={...fixture(),activeWeaponSet:1,measuredWeaponSet:2,
     allocatedPassives:[{id:9088,name:'Stalk and Leap',stats:['Increased damage if you dealt a melee hit in the past 8 seconds.']}],
-    skills:[{index:1,weaponSets:[1],activeSkill:{name:'Mace Strike'}},{index:2,weaponSets:[2],activeSkill:{name:'Spark'}}]};
+    skills:[{index:1,weaponSets:[1],activeSkill:{name:'Fixture Strike'}},{index:2,weaponSets:[2],activeSkill:{name:'Spark'}}]};
   const request={kind:'synergy',label:'Source scan',socketGroupIndex:2};
-  const state={switchId:'conditionHitMeleeRecently',sourceName:'Mace Strike',sourceKind:'skill'};
+  const state={switchId:'conditionHitMeleeRecently',sourceName:'Fixture Strike',sourceKind:'skill'};
   const scan={...request,ok:true,stateRestored:true,character:owner.characterName,measuredWeaponSet:2};
   const render=(build,s)=>formatVerifiedCoachSimContext({question:'What enables Stalk and Leap?',build,
     verifiedRequests:[request],simulationResults:[{...scan,states:[s]}]});
   for(const status of ['already_on','build_attainable']) {
     const row={...state,status};
     assert.match(render(owner,row),/Stalk and Leap — no_source_found/);
-    const matching={...owner,skills:[owner.skills[0],{...owner.skills[1],activeSkill:{name:'Mace Strike'}}]};
-    assert.match(render(matching,row),/Stalk and Leap — met_by_build_source: Mace Strike/);
+    const matching={...owner,skills:[owner.skills[0],{...owner.skills[1],activeSkill:{name:'Fixture Strike'}}]};
+    assert.match(render(matching,row),/Stalk and Leap — met_by_build_source: Fixture Strike/);
     assert.match(render(matching,{...row,sourceName:undefined}),/Stalk and Leap — no_source_found/);
   }
 });
@@ -529,4 +529,28 @@ test('RC13-07 a PoB XML skill disabled on all sets never supplies an active mele
   const allowed={...unrestricted,activeSkill:disabled.activeSkill};
   assert.equal(buildConditionSatisfactionSummary({...imported,measuredWeaponSet:1,allocatedPassives:[passive],skills:[allowed]})[0].status,
     'met_by_build_source');
+});
+
+test('Imported Mace Strike establishes a melee hit source before any skills lookup',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const build=parsePobXml('<PathOfBuilding2><Build level="82"/><Skills activeSkillSet="1"><SkillSet id="1">'+
+    '<Skill enabled="true"><Gem nameSpec="Mace Strike" enabled="true" level="16"/></Skill>'+
+    '</SkillSet></Skills></PathOfBuilding2>');
+  const group=build.skills[0];
+  assert.deepEqual(group.activeSkill.tags,['Attack','Melee']);
+  build.allocatedPassives=['Honourless','Adaptable Assault'].map((name,i)=>({name,id:i+1,
+    stats:['Gain damage if you have dealt a Melee Hit in the past 8 seconds']}));
+  build.passiveNodes=[1,2];
+  const check=status=>{
+    const rows=buildConditionSatisfactionSummary(build);
+    for (const {name} of build.allocatedPassives)
+      assert.equal(rows.find(row=>row.passive===name)?.status,status,name);
+  };
+  check('met_by_build_source');
+  group.activeSkill.tags=[];
+  check('met_by_build_source');
+  group.activeSkill.tags=['Attack','Melee','Totem'];
+  check('no_source_found');
+  group.enabled=false;
+  check('no_source_found');
 });

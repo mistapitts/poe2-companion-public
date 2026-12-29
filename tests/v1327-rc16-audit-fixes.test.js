@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { root } = require('./helpers/isolated-env');
 
 const { findOpenGamePanel } = require('../overlay/pause-guard');
@@ -448,11 +448,13 @@ test('RC16 a helper that keeps stopping is replaced by the slower one, which nee
 });
 
 test('RC16 a helper that Windows refuses to start does not keep the app from starting', { skip: process.platform !== 'win32' }, (t) => {
-  const broken = path.join(fs.mkdtempSync(path.join(root, 'broken-helper-')), 'poe2-win-helper.exe');
-  fs.writeFileSync(broken, 'what a virus scanner left of it');
+  const broken = path.join(root, 'broken-helper');
   const helper = createFakeHelper(createFakeClipboard());
   const bridge = new WindowsInputBridge({
-    spawnImpl: (file, ...rest) => (file === broken ? spawn(file, ...rest) : helper.spawn(file, ...rest)),
+    spawnImpl: (file, ...rest) => {
+      if (file === broken) throw Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' });
+      return helper.spawn(file, ...rest);
+    },
     resolveNativeHelperPathImpl: () => broken,
   });
   t.after(() => bridge.stop());

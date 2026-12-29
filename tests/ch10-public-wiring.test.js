@@ -4039,6 +4039,12 @@ test('RC20-03 naming one set cannot exempt the other set of a shared gem',async 
     stats:{...own.stats,int:request.weaponSet===1?150:95}}));
   const gemChange={kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18,socketGroupIndex:1};
   const answer='Raise Elemental Weakness to level 18 on Weapon Set 1.';
+  const changes=[{...gemChange,restrictToWeaponSets:[1]}];
+  for (const text of [answer,'Upgrade Elemental Weakness to level 18. Keep Elemental Weakness on both weapon sets.']) {
+    const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95 && w.required===137),text);
+    assert.equal(result.recommendationBlocked,true);
+  }
   for (const changes of [[],[gemChange]]) {
     const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer,changes});
     assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===95&&w.required===137&&
@@ -4048,7 +4054,6 @@ test('RC20-03 naming one set cannot exempt the other set of a shared gem',async 
   for (const [text,changes] of [
     ['Restrict Elemental Weakness to Weapon Set 1. '+answer,[gemChange]],
     ['Disable Elemental Weakness on Weapon Set 2. '+answer,[gemChange]],
-    [answer,[{...gemChange,restrictToWeaponSets:[1]}]],
   ]) {
     const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes});
     assert.deepEqual(result.verificationWarnings,[],text);
@@ -5642,4 +5647,33 @@ test('RC31 unselected replies cannot reassign the written recommendation to a di
     assert.equal(result.recommendationBlocked,true);
     assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.required,w.available]),[['gem_attribute_shortfall',137,95]]);
   }
+});
+
+test('Automatic ring slots and bundle entries invalidate conflicting item proof in either order',async t=>{
+  const proof=positiveRingProof();
+  const weaker={itemText:ringRequest.itemText.replace('+60','+6')};
+  const item={kind:'item',label:'Automatic slot',...weaker};
+  const bundle={kind:'bundle',label:'Two items',items:[
+    {slot:'Ring 2',itemText:ringRequest.itemText.replace('Better Band','Second Band')},
+    {...weaker,slot:'Ring 1'}]};
+  const receipt={ok:true,characterName:workerBuild.characterName,before:proof.before,
+    after:{...proof.after,life:proof.before.life+6,energyShield:250},unrecognizedMods:['unread']};
+  for (const [request,extra] of [
+    [item,{slots:['Ring 1'],itemName:'Better Band, Gold Ring'}],
+    [item,{slots:['Ring 2','Ring1']}],
+    [bundle,{slots:['Ring 2','Ring 1']}],
+    [bundle,{ok:false,error:'Item not applied'}],
+    [item,{changes:[{kind:'gear_swap',slot:'Ring 1',itemName:'Better Band'}]}],
+    [item,{bundle:{items:[{slot:'Ring 1',itemName:'Better Band',ok:false}]}}],
+    [bundle,{items:[{slot:'Ring 1',itemName:'Better Band',unrecognizedMods:['unread']}]}],
+  ]) for (const reverse of [false,true]) {
+    const pair=(a,b)=>reverse?[b,a]:[a,b];
+    const {result}=await askWithSims(t,{...ringPlan,simRequests:pair(ringRequest,request),
+      simulationResults:pair(proof,{...receipt,kind:request.kind,label:request.label,...extra})});
+    assert.ok(codesOf(result).includes('gear_unverified'),request.label+' '+reverse);
+    assert.equal(result.recommendationBlocked,true);
+  }
+  const {result}=await askWithSims(t,{...ringPlan,simRequests:[ringRequest,item],
+    simulationResults:[proof,{...receipt,kind:'item',label:item.label,slots:['Ring 2']}]});
+  assert.deepEqual(codesOf(result),[]);
 });

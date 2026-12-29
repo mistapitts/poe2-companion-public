@@ -987,7 +987,16 @@ const LOOKUP_ORDINAL_DAY=/\b(?:on|by|after|until|before|starting\s+on)\s+the\s+\
 const LOOKUP_GAME_SPEND=/\b(?:spend|pay|budget)(?:s|ing)?\s+(?:up\s+to\s+)?\d+(?:[.,]\d+)?\s+(?:div(?:ine)?s?(?:\s+orbs?)?|ex(?:alted)?s?(?:\s+orbs?)?|chaos(?:\s+orbs?)?|gold|mirrors?(?:\s+of\s+kalandra)?)\b/gi;
 const LOOKUP_ORDINAL_DATE=/\b(?:on|by|after|until|before|from|starting(?:\s+on)?)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b/i;
 const LOOKUP_SCHEDULED_PERIOD=/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?(?:\s+(?:of\s+)?20\d{2}\b|(?=\s*(?:[,;.!?]|$|\b(?:for|about|to\s+find)\b)))|Q[1-4]\b(?:\s+20\d{2}\b)?)|\b(?:next|this)\s+(?:spring|summer|fall|autumn|winter|quarter)\b/i;
+// A player can defer consent in either voice, before or after the topic.
+const pendingPermission=text=>text.split(/[.!?;\r\n]/).some(clause=>{
+  const marker=/\b(?:if|when|once|after|until|unless|before|provided|assuming|as\s+soon\s+as|upon)\b/i.exec(clause);
+  if (!marker) return false;
+  const tail=clause.slice(marker.index+marker[0].length);
+  return /\b(?:permission|approval|consent|go[\s-]?ahead|green\s+light|opt[\s-]?in)\b/i.test(tail) ||
+    /\b(?:i|we)\s+(?:(?:first|later|ever|actually)\s+){0,2}(?:decide|choose|want|wish)\s+to\s+(?:enable|allow|permit|turn\s+on|switch\s+on|check|use|search)\b/i.test(tail);
+});
 function defersCoachLookup(text) {
+  if (pendingPermission(text)) return true;
   // A game-price scenario is a lookup topic, not authorization to spend money.
   // Remove only the explicit numeric game-currency phrase from billing checks;
   // independent approval or real billing conditions still veto the turn.

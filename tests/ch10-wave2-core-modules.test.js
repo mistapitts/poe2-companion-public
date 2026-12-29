@@ -740,3 +740,46 @@ test('RC11-05 legacy all-set labels do not erase a genuine third-set restriction
   const unlocked={...old,passives:{nodeIds:['9928','50042']}};
   assert.equal(diffBuildsForCoach(own,unlocked,fixtureSaved).skills.changed.length,1);
 });
+
+test('Explicit saved targets consume complete names and use the written span for lists',()=>{
+  const find=q=>findMentionedSavedBuilds(q,['Frost','Witch']);
+  for (const q of [
+    'Compare my current build to my saved build "Frost_Witch". Ignore any other saved builds.',
+    'Compare my current build with my saved build "Frost Mage"',
+    'Compare my saved build Frost_Mage to my current build',
+    'Compare my saved build Frost Mage to my current build',
+    "Compare my saved build 'Frost Mage' to my current build",
+    'Compare “Frost Witch” and ‘Frost Mage’ to my current build.',
+    'Compare Frost-Witch to my current build.',
+    'Compare my saved build Frost.Witch to my current build.',
+  ]) assert.deepEqual(find(q),[],q);
+  assert.deepEqual(find('Compare my saved build “Frost” to my current build.'),['Frost']);
+  assert.deepEqual(findMentionedSavedBuilds('Compare my saved builds Storm Witch and Ember.',
+    ['Storm · Witch','Ember']),['Storm · Witch','Ember']);
+  assert.deepEqual(findMentionedSavedBuilds('Compare my saved build Frost_Mage to my current build.',
+    ['Frost','Frost_Mage']),['Frost_Mage']);
+});
+
+test('A standalone privacy decision can refer to a previously named save',()=>{
+  const {refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
+  const compare='Compare my saved build Storm with my current character. ';
+  const find=q=>findMentionedSavedBuilds(q,['Storm','Flame']);
+  for (const clause of ['No saves should be sent to the AI.','Do not share it with the AI.',
+    'Keep both builds private.','Zero characters should be transmitted.','(None of our snapshots may be sent.)',
+    'None of my saved builds may be sent.','Keep both saved builds strictly confidential.',
+    'Do not upload either.','Leave them offline.']) {
+    assert.ok(refusesAllSavedBuilds(compare+clause),clause);
+    assert.deepEqual(find(compare+clause),[],clause);
+  }
+  for (const clause of ['Keep my saved build Flame private.','Do not include my other saved builds.'])
+    assert.deepEqual(find(compare+clause),['Storm'],clause);
+});
+
+test('Conditional permission never enables a search on this turn',()=>{
+  const ai=require('../hub/ai');
+  const search=question=>ai.coachWebConsent(question,false);
+  for (const condition of ['once you have permission from me','when permission is granted','if I decide to opt in',
+    'as soon as the coach receives our approval','upon consent being confirmed','if we later choose to switch on search'])
+    assert.equal(search('Search the web for Spark '+condition+'.'),false,condition);
+  assert.equal(search('Search the web for Spark now.'),true);
+});
