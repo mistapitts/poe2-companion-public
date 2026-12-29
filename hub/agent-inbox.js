@@ -939,8 +939,8 @@ class AgentInboxManager extends EventEmitter {
       try { context = JSON.parse(readTextFile(path.join(path.dirname(found.jsonPath), VERIFICATION_FILE))); } catch { /* checked as an unknown build */ }
       const changes = Array.isArray(payload.changes) ? payload.changes : undefined;
       // The short copy can make a recommendation the written answer never makes.
-      const advice=[answerText,summary===firstLine.trim()?'':summary].filter(Boolean).join('\n\n');
-      const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: advice, changes });
+      const checked = verifyAgentCoachAnswer({ context, characterName: q.characterName, answer: answerText,
+        summary: payload.tldr || summary!==firstLine.trim() ? summary : '', changes });
       const { warningText, importedAt } = checked;
       let kept = q.status === 'answered'
         ? keepEarlierCheck(q.answer, { answer:answerText, guardedAnswer:guarded.answer, changes, checked, metadata:q.coachCheck }) : null;

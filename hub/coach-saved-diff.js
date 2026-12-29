@@ -84,12 +84,24 @@ function refusedSaveClause(clause) {
   return SAVE_NEGATIVE.test(decision);
 }
 
-const OTHER_SAVES=/\bother\s+saved\s+(?:builds?|characters?)\b/i;
-const ALL_SAVES=/\b(?:the|my|our|any|that|this)\s+saved\s+(?:build|character)\b(?=\s+(?:with|to|for|at\s+all|in|on|from|by|via|is|was|must|should|can|being|shared|sent|loaded|accessed|read|private|confidential)\b)|\bsaved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/i;
+const OTHER_SAVES=/\bother\s+(?:saved|archived|backup)\s+(?:builds?|characters?|saves?)\b/i;
+const SAVE_CATEGORY=/\b(?:saved|archived|backup)\s+(?:builds?|characters?|saves?)\b/i;
+// Stop before a name. In particular, "saved build data" is a category, while
+// "saved build called Data" is a specific label.
+const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
 const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
 function refusesAllSavedBuilds(question) {
   const {text,excluded}=savedBuildReferences(question);
-  return excluded.some(part=>ALL_SAVES.test(part) && !(OTHER_SAVES.test(part) && NAMED_SAVE.test(text)));
+  return excluded.some(part=>{
+    if (OTHER_SAVES.test(part) && NAMED_SAVE.test(text)) return false;
+    for (const category of part.matchAll(new RegExp(SAVE_CATEGORY,'gi'))) {
+      const tail=part.slice(category.index+category[0].length).trimStart();
+      const first=tail.split(/\s+/,1)[0];
+      if (!/^["'‘“\[]?[\p{L}\p{N}]/u.test(tail) || GENERIC_SAVE_TAIL.test(tail) ||
+          SAVE_NEGATIVE.test(first) || SAVE_PRIVACY.test(first)) return true;
+    }
+    return false;
+  });
 }
 
 function coachComparisonName(value) {
@@ -209,9 +221,13 @@ function currentCoachBuildNames(build) {
   ].filter(value=>typeof value==='string'&&value.trim()))];
 }
 
-function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuildNames=[]}={}) {
+function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuildNames}={}) {
   if (refusesAllSavedBuilds(question)) return false;
   const {text,excluded}=savedBuildReferences(question);
+  // Once the catalog is available a refusal must resolve to a specific save
+  // before it can be treated as narrower than the whole category.
+  if (Array.isArray(savedBuildNames) && excluded.some(part=>SAVE_CATEGORY.test(part) &&
+      !/\bother\b/i.test(part) && !matchSavedBuildNames(part,savedBuildNames,true).length)) return false;
   const scoped=withoutCombatMatchup(text);
   if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
   const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
@@ -239,12 +255,13 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
   const parts=savedComparisonParts(asked);
   const masked=maskCurrentPhrases(asked);
   const explicit=SAVE_QUALIFIER.test(asked);
-  let savedEnd=-1;
+  const namedTargets=new Set();
+  let savedEnd=-1, plural=false;
   // Rank each occurrence after resolving overlapping labels. A later explicit
   // mention can promote a name, but a refusal vetoes every occurrence.
   const tiers=[new Set(),new Set(),new Set()];
   matchSavedBuildNames(asked,savedBuildNames,false,(name,index)=>{
-    if (refused.has(name) || masked[index]!==asked[index]) return;
+    if (masked[index]!==asked[index]) return;
     const part=parts.find(row=>row.start<=index && index<row.end);
     const local=current.has(coachComparisonName(name));
     if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
@@ -252,15 +269,24 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
     // It cannot authorize an equipped skill mentioned in a later description.
     const prefix=asked.slice(part?.start ?? 0,index);
     const direct=/\b(?:(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\s+)["'‘“\[]?$/i.test(prefix);
-    const listed=savedEnd>=0 && /^["'’”\]]?\s*(?:,|,?\s*(?:and|or|with|to|against|vs\.?|versus)\b)\s*["'‘“\[]?$/i.test(asked.slice(savedEnd,index));
-    const marked=direct || listed;
-    if (marked) savedEnd=index+name.length;
-    if (local && !marked && (explicit || /\b(?:my (?:main )?(?:skill|gem|weapon) is|i(?:['’]m| am) using|i (?:run|use))\s*$/i.test(prefix))) return;
-    if (namedOnly && !marked) return;
-    const qualified=marked || part && index>=part.targetStart;
+    const joiner=savedEnd<0 ? '' : asked.slice(savedEnd,index).replace(/^["'’”\]]|["'‘“\[]$/g,'').trim();
+    const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner) || plural && /^(?:with|to|against|vs\.?|versus)$/.test(joiner);
+    const end=index+name.length;
+    if (!direct && !/\b(?:saved|build|character|called|named)\s+$/i.test(prefix) &&
+        /^\s+(?:gem|skill|support|aura|curse|flask|charm|ring|amulet|weapon|wand|staff|bow|shield|helmet|boots|gloves|belt|jewel|passive|node|notable|keystone)\b/i.test(asked.slice(end))) return;
+    if (direct || listed) {
+      if (direct) plural=/\b(?:builds|characters|saves)\s+(?:(?:called|named|titled|labelled|labeled)\s+)?["'‘“\[]?$/i.test(prefix);
+      savedEnd=end;
+      if (!refused.has(name)) namedTargets.add(name);
+      return;
+    }
+    if (refused.has(name) || namedOnly) return;
+    if (local && (explicit || /\b(?:my (?:main )?(?:skill|gem|weapon) is|i(?:['’]m| am) using|i (?:run|use))\s*$/i.test(prefix))) return;
+    const qualified=part && index>=part.targetStart;
     tiers[qualified ? 0 : local ? 2 : 1].add(name);
   });
-  return [...new Set(tiers.flatMap(tier=>[...tier]))];
+  // Even a vetoed explicit target cannot authorize unrelated matches.
+  return savedEnd>=0 ? [...namedTargets] : [...new Set(tiers.flatMap(tier=>[...tier]))];
 }
 
 function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false, visit=null) {

@@ -4875,11 +4875,12 @@ test('RC25 transcendent legs and Prospero coins displace the outgoing item attri
 
 test('RC26 a general opt-out sends no save hints and never opens the catalog on either route',async t=>{
   const {refusesAllSavedBuilds,hasSavedBuildReferenceIntent,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Arc'], opts={currentBuildNames:catalog,savedBuildNames:catalog};
+  const catalog=['Spark','Arc','Storm'], opts={currentBuildNames:catalog,savedBuildNames:catalog};
   const hub=await makeHub(t,{catalog});
   const page=await openHero(t,{subTab:'coach',settings,builds:['Hero',...catalog].map(name=>savedBuild(name)),
     answers:{'POST /api/build/chat':reply('Compare the active skills.')}});
   for (const question of [
+    "Compare my current build with my saved build Storm. Do not send any saved build data to the AI.",
     "Compare my build to Spark. You may not use saved builds.",
     "Compare my build to Spark. Do not access saved builds.",
     ...['might not','must not','should not','cannot',"can't"].map(modal=>'Compare my build to Spark. You '+modal+' access saved builds.'),
@@ -5035,7 +5036,7 @@ test('RC27 implicit anoints have the same deterministic trigger row as tree pass
 
 test('RC28 saved names in refusals and current skill subjects never reach comparison reads',async t=>{
   const {hasSavedBuildReferenceIntent,refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame'];
+  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame','Life','Mana','Bossing'];
   const skills=catalog.slice(0,3).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
   const own={...build,skills};
   const hub=await makeHub(t,{catalog});
@@ -5049,14 +5050,22 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
       assert.deepEqual(findMentionedSavedBuilds('Compare Flame to Storm. '+refusal,catalog),['Storm'],refusal);
     }
   }
-  for (const [question,expected] of [
+  const flameRefusals=[
     ["Don't access my saved build Flame.",[]],
     ["Don't access my saved build Flame. Explain my current gear.",[]],
     ["Don't send my saved build Flame to the AI.",[]],
-    ['Compare my current build with Storm. My saved Flame build must not be sent to the AI.',['Storm']],
     ['My saved build Flame must not be shared with the AI.',[]],
     ['Keep my saved build Flame private.',[]],
+  ];
+  for (const [question,expected] of [
+    ...flameRefusals,
+    ...flameRefusals.map(([refusal])=>['Compare my current build with my saved build Storm. '+refusal,['Storm']]),
+    ['Compare my current build with Storm. My saved Flame build must not be sent to the AI.',['Storm']],
     ['Compare my current build with my saved build Storm. Do not include my other saved builds.',['Storm']],
+    ['Compare my current build with my saved build Storm. Should I socket the Arc gem?',['Storm']],
+    ['Compare my current build with my saved build Storm for bossing.',['Storm']],
+    ['Compare my life and mana with my saved build Storm.',['Storm']],
+    ['Compare my current build with my saved builds Storm and Flame.',['Storm','Flame']],
     ['Compare my current build with my saved build Storm. Ignore my other saved builds. I tried Flame too.',['Storm']],
     ['Compare my current build with Storm. Keep Flame and Arc private.',['Storm']],
     ['Exclude any other saved builds.',[]],
@@ -5406,6 +5415,36 @@ test('RC30 numeric XML passive differences identify bundled notables on both sid
   assert.match(diff.text,/Notables found only in the saved details: Growing Peril.*Short Temper/);
 });
 
+test('Only named saves and their coordinated lists can authorize reads',()=>{
+  const {refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const names=['Storm','Flame','Ice','Arc','Bossing','Life','Mana'];
+  const find=question=>findMentionedSavedBuilds(question,names);
+  const compare='Compare my current build with my saved build Storm. ';
+  for (const suffix of ['data','files','passives','summary','summaries','records','details','context']) {
+    const question=compare+'Do not send any saved build '+suffix+' to the AI.';
+    assert.ok(refusesAllSavedBuilds(question),question);
+    assert.deepEqual(find(question),[],question);
+  }
+  for (const category of ['saved builds','archived characters','backup saves'])
+    assert.deepEqual(find(compare+'Do not share '+category+' breakdowns.'),[],category);
+  for (const clause of ['My saved builds cannot be shared.',"'Do not share saved builds'",'Do not send backup save metadata.'])
+    assert.ok(refusesAllSavedBuilds(compare+clause),clause);
+  for (const [question,expected] of [
+    [compare+'Should I socket the Arc gem?',['Storm']],
+    [compare+'Do not share my saved build named Flame.',['Storm']],
+    [compare+'Do not include my other saved builds.',['Storm']],
+    ['Compare my life and mana with my saved build Storm for bossing.',['Storm']],
+    ['Compare my saved builds Storm, Flame, and Ice.',['Storm','Flame','Ice']],
+    ['Compare my saved builds Storm vs Flame.',['Storm','Flame']],
+    ['Compare my saved build Storm with Life and Mana.',['Storm']],
+    ['Compare my saved build Storm and my saved build Flame.',['Storm','Flame']],
+    ['Compare the Arc gem with Storm.',['Storm']],
+    ['Compare my saved build Storm and Arc gem.',['Storm']],
+    ['Compare my saved build Storm. Do not share my saved build Storm. Is Arc good?',[]],
+    ...['the build called','my build named','backup','snapshot'].map(label=>['Compare '+label+' Storm for bossing.',['Storm']]),
+  ]) assert.deepEqual(find(question),expected,question);
+});
+
 test('Saved comparisons honor singular refusals and separate current skills from named targets',()=>{
   const {findMentionedSavedBuilds,refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
   const find=question=>findMentionedSavedBuilds(question,['Storm','Spark','Arc'],{currentBuildNames:['Spark']});
@@ -5487,9 +5526,35 @@ test('RC31 requests for future permission do not enable a search',async t=>{
     'Search the web for Spark after you ask me.',
     'Search the web for Spark after you check with me.',
     'Search the web for Spark after you explicitly confirm with me.',
+    "Search the web for Spark after you've asked me.",
+    "Search the web for Spark after you've checked with me.",
+    'Search the web for Spark after you have confirmed with me.',
+    'Search the web for Spark once you’ve gotten my permission.',
+    'Search the web for Spark after you have received my approval.',
+    'Search the web for Spark after you have obtained our consent.',
   ]) {
+    assert.equal(require('../hub/ai').coachWebConsent(question,true),false,question);
     await hub.ask({question,webSearch:false});
     assert.equal(hub.calls.at(-1).tools,undefined,question);
+  }
+});
+
+test('Local Agent checks both weapon sets even when the summary restricts the curse',t=>{
+  const {AgentInboxManager}=require('../hub/agent-inbox');
+  const {captureCoachVerification}=require('../hub/coach-agent-verification');
+  const options={inboxDir:agentFolder(t),dataDir:agentFolder(t)};
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...rc13Curse(78,137),weaponSets:[1,2]}]};
+  const coachVerification=captureCoachVerification({build:own,labAttributes:{weaponSet:1,int:150,statsByWeaponSet:{1:{int:150},2:{int:95}}}});
+  const upgrade='Upgrade Elemental Weakness to level 18. Keep it on both weapon sets.';
+  const limit='Restrict Elemental Weakness to Weapon Set 1.';
+  for (const [answer,tldr] of [[upgrade,limit],[limit,upgrade],[upgrade,upgrade]]) {
+    const {id}=new AgentInboxManager(options).createQuestion({feature:'buildCoach',question:'What should I change?',
+      characterName:own.characterName,coachVerification});
+    const record=new AgentInboxManager(options).recordAnswer(id,{answer,tldr});
+    const checks=record.coachBugBundle.checks.filter(w=>w.code==='gem_attribute_shortfall');
+    assert.deepEqual(checks.map(w=>[w.required,w.available]),[[137,95]]);
+    assert.match(record.answer,/137 Intelligence.*95.*Weapon Set 2/i);
   }
 });
 
