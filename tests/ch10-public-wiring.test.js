@@ -4523,6 +4523,10 @@ test('RC22-05 introductory gear or passive advice cannot borrow a favorable Ring
     ['My suggestion for the amulet: Astramentis.','gear_unverified'],
     ['For your next passive, take Mental Perseverance.','passives_unverified'],
     ['For your first notable, I suggest Mental Perseverance.','passives_unverified'],
+    ['Go with Astramentis as your new amulet.','gear_unverified'],
+    ['Opt for Astramentis as your next amulet.','gear_unverified'],
+    ['Go with Mental Perseverance for your next passive.','passives_unverified'],
+    ['Choose Mental Perseverance as your next notable.','passives_unverified'],
   ]) {
     const {result}=await askWithSims(t,{...ringPlan,simulationResults:[positiveRingProof()],
       answer:'Equip Better Band in Ring 1. '+line+' This is a straight upgrade.'});
@@ -4652,4 +4656,120 @@ test('RC22 Squad Opus: replacement column aliases are not weapon-set columns, an
   }
   const action=verifyCoachRecommendations({build:own,answer:'Allocate Chaos Inoculation. This is a straight upgrade.'});
   assert.equal(action.blockRecommendations,true);
+});
+
+test('RC24 explicit modal refusals and permission deferred to another turn outrank a checked box',async t=>{
+  const {coachWebConsent}=require('../hub/ai');
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const no=["You may not go online. Explain my build.","Don't ever go online.","You can't ever go online.",
+    "You cannot ever go online.","You could not really go online.","Please do not go online.",
+    "Search the web for Spark when you have my permission.",
+    "Search the web only after the assistant receives my explicit approval."];
+  for (const route of ['/api/build/ask','/api/build/chat']) for (const [question,requested,allowed] of [
+    ...no.flatMap(question=>[[question,false,false],[question,true,false]]),
+    ['Explain my build.',true,true],['Search the web for Spark.',false,true],
+  ]) {
+    assert.equal(coachWebConsent(question,requested),allowed,question);
+    assert.equal((await hub.post(route,{build,question,webSearch:requested})).status,200,question);
+    assert.deepEqual(hub.calls.at(-1).tools,allowed?[{google_search:{}}]:undefined,question);
+  }
+});
+
+const rc24SavedReferences=[
+  ['How much damage does Spark do vs bosses on my current build?',[]],
+  ['How do I scale Spark versus single target?',[]],
+  ['Use Spark vs. armour on my build?',[]],
+  ["Don't load my saved Spark build. Just explain my current character.",[]],
+  ['Do not compare to my saved Spark build.',[]],
+  ["I don't want you to load my saved Spark build. Explain my current build.",[]],
+  ['Should I change from Spark to Arc?',[]],
+  ['Compare my build with Arc, not Spark.',['Arc']],
+  ['Compare with Arc without Spark.',['Arc']],
+  ['Compare with Arc, ignore Spark.',['Arc']],
+  ['Compare with Arc, skip Spark.',['Arc']],
+  ["Compare Arc and Spark, but don't load Spark.",['Arc']],
+  ['What helmet is in my save called Spark?',['Spark']],
+  ['Which rings are on my character named Spark?',['Spark']],
+  ['Did the main skill change from Fixture Lightning Spear?',[savedName]],
+];
+test('RC24 saved comparisons are positive references only, including independent exclusions',async t=>{
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const catalog=['Spark','Arc',savedName];
+  const hub=await makeHub(t,{catalog});
+  for (const [question,expected] of rc24SavedReferences) {
+    assert.deepEqual(findMentionedSavedBuilds(question,catalog),expected,question);
+    hub.lookedUp.length=0;
+    hub.catalogReads.length=0;
+    await hub.ask({question,savedBuildNames:['Spark','Arc']});
+    assert.deepEqual(hub.lookedUp,expected,question);
+    const prompt=JSON.stringify(hub.calls.at(-1));
+    if (!expected.length) {
+      assert.deepEqual(hub.catalogReads,[],question);
+      assert.doesNotMatch(prompt,/\[Saved Build Comparison\]/,question);
+    } else {
+      for (const name of catalog) assert.equal(prompt.includes('Compared with '+name+' ('),expected.includes(name),question);
+    }
+  }
+  const renderer=await openHero(t,{subTab:'coach',settings,builds:['Hero',...catalog].map(name=>savedBuild(name)),
+    answers:{'POST /api/build/chat':reply('Keep testing your current setup.')}});
+  for (const [question,expected] of rc24SavedReferences.filter(([q])=>!q.includes('Fixture Lightning Spear'))) {
+    await ask(renderer,question);
+    assert.deepEqual(renderer.sent('POST /api/build/chat').at(-1).savedBuildNames ?? [],expected,question);
+  }
+});
+
+test('RC24 passive comparison labels unrestricted allocation across all three sets',()=>{
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const own={...build,passives:{allocatedCount:2,nodeIds:[50042,9928]},
+    weaponSetNodes:{1:[],2:[],3:[9928]}};
+  const older={...own,weaponSetNodes:{1:[],2:[],3:[]}};
+  const result=diffBuildsForCoach(own,older,'Fixture Prior');
+  assert.equal(result.passives.weaponSetChanges.length,1);
+  assert.match(result.text,/all weapon sets/);
+  assert.doesNotMatch(result.text,/both weapon sets/);
+});
+
+test('RC24 target-level checks preserve positive timing, mixed retention and relative amounts',async t=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const curse=rc13Curse(78,137);
+  const own={...build,level:65,stats:{...build.stats,int:130},skills:[
+    {...curse,activeSkill:{...curse.activeSkill,level:17}},
+    {socketGroupIndex:2,activeSkill:{name:'Arc',level:9,enabled:true}},
+  ]};
+  let answer='';
+  const hub=await makeHub(t,{response:()=>({answer,tldr:answer,recommendationSummary:answer})});
+  for (const text of ['Level Elemental Weakness to 18 right now.',
+    'Use a level 18 Elemental Weakness and keep Arc at level 9.',
+    'Use a level 18 Elemental Weakness while retaining Arc at level 9.',
+    'Raise Elemental Weakness by 1 level.', 'Raise Elemental Weakness by one level.',
+    'Level Elemental Weakness up once.', 'Level Elemental Weakness up by 1.',
+  ]) {
+    answer=text;
+    for (const route of ['/api/build/ask','/api/build/chat']) {
+      const result=await (await hub.post(route,{build:own,question:'Which gems can I raise?'})).json();
+      assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.targetLevel,w.available,w.required]).sort(),
+        [['gem_attribute_shortfall',18,130,137],['gem_level_shortfall',18,65,78]],route+': '+answer);
+      assert.equal(result.recommendationBlocked,true,answer);
+    }
+  }
+  const enough={...own,level:82,stats:{...own.stats,int:150}};
+  assert.deepEqual(verifyCoachRecommendations({build:enough,answer:'Raise Elemental Weakness by one level.'}).warnings,[]);
+  for (const answer of ["Don't raise Elemental Weakness by one level.",'Elemental Weakness is currently level 17.','Keep Arc at level 9.','I use Arc at level 9 right now.'])
+    assert.deepEqual(verifyCoachRecommendations({build:own,answer}).warnings,[],answer);
+});
+
+test('RC24 gear headings are recommendations, unlike descriptive inventory headings',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
+    equipped:{...build.equipped,Helmet:{name:'Old Crown',explicitMods:['+30 to Intelligence']}}};
+  for (const label of ['Gear upgrades','Best-in-slot gear','BiS gear','Gear to buy','Equipment swaps','Item upgrades','Gear recommendations','Shopping list']) {
+    const answer='### '+label+'\n- **Helmet:** Goldrim\nRaise Elemental Weakness to level 18.';
+    const outcome=verifyCoachRecommendations({build:own,answer});
+    assert.ok(outcome.warnings.some(w=>w.code==='gear_unverified'&&/Helmet/.test(w.message)),label);
+    assert.ok(outcome.warnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120&&w.required===137),label);
+  }
+  for (const label of ['Current gear','Equipped gear','Your gear']) {
+    const answer='### '+label+'\n- **Helmet:** Old Crown\nRaise Elemental Weakness to level 18.';
+    assert.deepEqual(verifyCoachRecommendations({build:own,answer}).warnings,[],label);
+  }
 });

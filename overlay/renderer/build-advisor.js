@@ -176,28 +176,46 @@
       panel.append(text,choices);
     }
 
+    function savedBuildReferences(question) {
+      const excluded=[];
+      if (typeof question!=='string' || question.length>16000) return {text:'',excluded};
+      const masked=question.normalize('NFKC').trim().replace(/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,' ')
+        .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,'\u0000')
+        .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
+      // Refused clauses do not authorize a scan. Their names are also vetoed
+      // if an earlier part of the same turn named them affirmatively.
+      const text=masked.replace(/(^|[.!?;\r\n,]\s*|\s+\b(?:and|but|then)\s+)((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we)\s+)?(?:(?:(?:do|would|should|must|can|may)\s+not|(?:don|wouldn|shouldn|mustn|can)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:(?:want|need|ask|allow|permit|authori[sz]e)\s+(?:you\s+)?(?:to\s+)?)?(?:load|open|read|use|compare|attach|include|review|look\s+at|reference|refer\s+to)\b|(?:ignore|skip|omit|exclude|leave\s+out)\b)[^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/gi,
+        (_whole,boundary,refusal)=>{excluded.push(refusal);return boundary+'\u0000';})
+        .replace(/(?:^|[\s,;]+)(?:not(?!\s+only\b)|without|except(?:\s+for)?|ignoring|ignores?|skipping|skip|omitting|omit|excluding|exclude|rather\s+than|instead\s+of)\s+([^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/gi,
+          (_whole,refusal)=>{excluded.push(refusal);return '\u0000';});
+      return {text,excluded};
+    }
+
     function hasSavedBuildReferenceIntent(question) {
-      if (typeof question !== 'string' || question.length > 16000) return false;
-      const q=question.normalize('NFKC')
-        .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,' ')
-        .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,' ');
+      const {text}=savedBuildReferences(question);
+      // A combat matchup is not evidence that a saved build is being requested.
+      const q=text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
       // A plain reference to "my build" is current-build context, not a save request.
       const explicitSave=/\b(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:[\p{L}\p{N}_'\u2019\u00b7|;[\].-]+\s+){0,5}(?:builds?|characters?|saves?|snapshots?)\b|\b(?:my|your|the|a)\s+(?:backup|snapshot|archive)\b|\b(?:check|review|show|use|load|open)\s+(?:(?:my|your|the|a)\s+)?(?:saved|archived|previously\s+saved)\b/iu;
       const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
       // Weaker relational words also occur in skill, monster and patch questions.
       const buildComparison=/\b(?:builds?|characters?|saves?|snapshots?)\s+(?:(?:is|was|has|had|does|would|did|changed)\s+){0,2}(?:different\s+from|chang(?:e[sd]?|ing)\b|since|against|(?:better|worse)\s+than|instead\s+of)\b|\b(?:against|different\s+from|(?:better|worse)\s+than|instead\s+of|changes?\s+since)\s+(?:(?:my|your|the|this|that)\s+)?(?:current\s+)?(?:builds?|characters?|saves?|snapshots?)\b/i.test(q);
       const pastChangeComparison=/\b(?:what|how|anything|everything)\s+(?:has\s+)?changed\s+(?:from|since|between)\b|\b(?:did|has|have)\s+(?:(?:my|the|our)\s+)?(?:main\s+skill|skills?|gear|items?|passives?|tree|stats?|dps|resistances?|build|character|setup)\s+change\s+(?:from|since|between)\b/i;
-      return explicitSave.test(q) || directComparison.test(q) || buildComparison || pastChangeComparison.test(q);
+      const namedSave=/\b(?:saves?|characters?|builds?|snapshots?)\s+(?:called|named|titled|labelled|labeled)\s+['"\u2018\u201c\[]?[\p{L}\p{N}]/iu.test(q);
+      return namedSave || explicitSave.test(q) || directComparison.test(q) || buildComparison || pastChangeComparison.test(q);
     }
 
     function savedCoachNameHints(question) {
       if (!hasSavedBuildReferenceIntent(question)) return [];
       const tokenize=value=>coachText(value,16000).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
-      const q=' '+tokenize(question)+' ';
+      const {text,excluded}=savedBuildReferences(question);
+      const q=text.split('\u0000').map(part=>' '+tokenize(part)+' ');
+      const refused=excluded.map(part=>' '+tokenize(part)+' ');
       const names=Array.isArray(bState.status?.savedBuilds)?bState.status.savedBuilds:[];
       return names.slice(0,200).map(row=>coachText(row?.characterName,100)).filter(name=>{
         const token=tokenize(name);
-        return token && q.includes(' '+token+' ');
+        const word=' '+token+' ';
+        return token && q.some(part=>part.includes(word)) && !refused.some(part=>part.includes(word));
       }).slice(0,4);
     }
 

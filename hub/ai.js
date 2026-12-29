@@ -865,7 +865,7 @@ const WEB_METHOD = String.raw`(?:(?:web|online|live|external|internet)\s+(?:sear
 const WEB_DENIAL = String.raw`(?:not\s+(?:authori[sz]ed|allowed|permitted|approved|enabled|ok(?:ay)?)|unauthori[sz]ed|disallowed|forbidden|prohibited|disabled|off(?:[\s-]+limits)?|declined|denied|refused)`;
 const WEB_METHOD_PROHIBITED = new RegExp(String.raw`\b`+WEB_METHOD+String.raw`(?:\s*[:=–—]\s*|\s+)(?:(?:is|are|remains?|stays?|(?:must|should|will)\s+be)\s+)?`+WEB_DENIAL+String.raw`\b`,'i');
 const WEB_METHOD_OPT_OUT = new RegExp(String.raw`\b(?:(?:decline|refuse|reject|deny|forbid|disallow|prohibit|revoke|veto|block|disable|skip|forgo|opt\s+out\s+of|turn\s+off)\s+(?:(?:any|all|the|using|to\s+(?:use|(?:allow|permit|authori[sz]e)(?:\s+you\s+to)?))\s+){0,4}|(?:no|without|zero|never\s+use)\s+(?:(?:any|the)\s+)?)`+WEB_METHOD+String.raw`\b(?!\s+(?:version|app|client|build|planner|tool)\b)`,'i');
-const WEB_NO_ACCESS = /\b(?:(?:cannot|(?:do|must|should|will|would|can|could)\s+not|never|without|not\s+(?:allowed|permitted|authori[sz]ed)\s+to)\s+(?:(?:want|wish|prefer|expect|allow|permit)\s+(?:(?:that\s+)?(?:you|the\s+(?:coach|assistant))(?:\s+to)?\s+)?|(?:for\s+)?(?:you|the\s+(?:coach|assistant))\s+to\s+)?(?:go|going)\s+online|(?:leave|keep)\s+(?:the\s+)?(?:web|internet|online\s+sources?|external\s+sources?)\s+out(?:\s+of\b|(?=[.!?;]|$)))\b/i;
+const WEB_NO_ACCESS = /\b(?:(?:cannot|(?:do|does|did|must|should|will|would|can|could|may|might)\s+not|never|without|not\s+(?:allowed|permitted|authori[sz]ed)\s+to)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:(?:want|wish|prefer|expect|allow|permit)\s+(?:(?:that\s+)?(?:you|the\s+(?:coach|assistant))(?:\s+to)?\s+)?|(?:for\s+)?(?:you|the\s+(?:coach|assistant))\s+to\s+)?(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:go|going)\s+on[\s-]?line|(?:leave|keep)\s+(?:the\s+)?(?:web|internet|online\s+sources?|external\s+sources?)\s+out(?:\s+of\b|(?=[.!?;]|$)))\b/i;
 const FIRST_PERSON = /\b(?:i|we)(?=\s|['’]|$)/i;
 const SELF_SEARCH_RE = /\b(?:i|we)\b[^.!?;\r\n]{0,130}\b(?:search|look(?:\s+(?:it|this|that))?\s+(?:up|online)|browse|check|verify|read|google)\b[^.!?;\r\n]{0,85}\b(?:myself|ourselves|on my own|on our own)\b/i;
 const SKIP_THIS_SEARCH_RE = /(?:^|[.!?;]\s*)(?:please\s+)?skip\s+(?:(?:the\s+)?(?:web\s+)?search(?:ing)?\b|(?:it|that|this)\s*(?:[.!?;]|$))/i;
@@ -880,7 +880,7 @@ const webUtterances=value=>coachWebSentences(value).flatMap(part=>part.split(/(?
 // A terse reply takes its subject from the preceding lookup, rather than from its own wording.
 const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d)?\s+(?:(?:would|really|strongly|much)\s+)*(?:prefer|rather|wish|want)\b[^.!?;]{0,80}\b(?:not|never)\b(?:\s+to)?|(?:(?:you|we)\s+)?(?:cannot|(?:do|did|will|should|would|could|can|must)\s+not)(?:\s+(?:to|do\s+(?:it|that|so)))?|(?:absolutely|definitely|certainly)\s+not|skip\s+(?:it|that|this))\s*[.!?;]*\s*$/i;
 // A search left pending on a future approval is not permission now.
-const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b/i;
+const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b/i;
 // A clause-level restriction can withdraw an earlier lookup without naming it.
 const WEB_CLAUSE_BOUNDARY=/[;,]\s*(?:but|actually|though|however|instead)\b(?:\s*[:,]\s*|\s+)?|,\s*(?=(?:just|only)\s+(?:use|check|work|answer)\b)|\s+but\s+(?=(?:please\s+)?(?:clear|confirm|check\s+with|wait|hold|do\s+it|just\s+use|only\s+use)\b)|;|[—–]|--/i;
 const BEFORE_COACH_LOOKUP=/(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*)before\s+(?:you\s+)?(?:search(?:ing)?|brows(?:e|ing)|look(?:ing)?\s+up|check(?:ing)?|us(?:e|ing))\b[^.!?;\r\n]{0,100}\b(?:web|internet|online|google)\b/i;
@@ -982,7 +982,7 @@ function defersCoachLookup(text) {
 const WEB_ACCEPTANCE_RE = /^\W*(?:yes|sure|okay|ok|please do|go ahead|why not)\s*[.!]*\s*$/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',
   "doesn't":'does not',"didn't":'did not',"shouldn't":'should not',"wouldn't":'would not',"couldn't":'could not',"mustn't":'must not',
-  "wasn't":'was not',"weren't":'were not'});
+  "mayn't":'may not',"mightn't":'might not',"wasn't":'was not',"weren't":'were not'});
 const WEB_HISTORY_RE = /\b(?:last\s+(?:time|answer|reply|response|message|turn|search)|earlier\s+(?:answer|reply|response|message|turn|search)|yesterday)\b|(?:^|[,:]\s*)(?:(?:why|when|what|where|how)\s+)?(?:did|didn't|have|haven't|had|hadn't)\s+(?:you|we|i|the\s+(?:coach|model))\b/i;
 // A reported past instruction does not consent on this turn. Other sentences
 // can still independently give a fresh directive.
@@ -1005,7 +1005,7 @@ const ONLY_MY_BUILD_RE = /\b(?:no|nope|not|don't|dont|never|nothing)\b(?!\s+(?:k
 function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   if (typeof question==='string' && question.length>16000) return true; // A refusal may be in the tail.
   const raw=(typeof question==='string'?question.normalize('NFKC').replace(/[\u2018\u2019]/g,"'"):'')
-    .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|wasn't|weren't)\b/gi,
+    .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|mayn't|mightn't|wasn't|weren't)\b/gi,
       word=>WEB_NEGATIONS[word.toLowerCase()]);
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
   if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) ||
