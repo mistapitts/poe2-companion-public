@@ -1,5 +1,6 @@
 'use strict';
 
+const { anoints, anointedPassives } = require('./coach-anoints');
 const { pack, getSharedPoe2LocalIndex, cardStateSignals } = require('./coach-packs/poe2-1.0');
 const { compareBossBenchmarks } = require('./coach-core/defense-comparator');
 const { solveBreakEven } = require('./coach-core/breakeven-solver');
@@ -164,24 +165,22 @@ function activePassiveFilter(build) {
   return row=>Boolean(isActive(row) && (nodeKey(row) || labels.get(noteLabel(row))!==false));
 }
 
+function activeItems(build, set) {
+  const equipment=plain(build?.equipped) ? build.equipped : build?.gear || {};
+  return Object.entries(equipment).filter(([slot,item])=>item && item.active!==false &&
+    item.weaponSetActive!==false && item.enabled!==false && onWeaponSet({slot:slot.replace(/ Set 2$/i,' Swap')},set)).map(([,item])=>item);
+}
+
 function activeSourcesForBuild(build) {
   const names = [];
   const append = value => {
     const label = clean(typeof value==='string' ? value : value?.name || value?.label || value?.nodeName);
     if (label) names.push(label);
   };
-  const equipment = plain(build?.equipped) ? build.equipped : build?.gear || {};
   const activeSet = Number(build?.measuredWeaponSet || build?.activeWeaponSet || 1);
-  for (const [slot,item] of Object.entries(equipment)) {
-    if (!item || item.active===false || item.weaponSetActive===false || item.enabled===false) continue;
-    if (/^Weapon [12](?: Swap| Set [23])?$/i.test(slot)) {
-      const set = / Set ([23])$/i.exec(slot)?.[1] || (/ Swap$/i.test(slot) ? 2 : 1);
-      if (Number(set)!==activeSet) continue;
-    }
-    append(item); append(item.baseType); append(item.anointment || item.anoint || item.anointedPassive);
-    if (/^amulet$/i.test(slot)) for (const line of [...array(item.mods),...array(item.implicitMods),...array(item.explicits),...array(item.explicitMods)]) {
-      append(/^Allocates ([^\r\n]+)$/i.exec(String(line).trim())?.[1]);
-    }
+  for (const item of activeItems(build,activeSet)) {
+    append(item); append(item.baseType);
+    for (const name of anoints(item)) append(name);
   }
   for (const group of array(build?.skills)) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
@@ -628,8 +627,10 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const kept = normalizeHabitNotes(build.habitNotes).filter(row => row.status==='active');
   const rows = [];
   const passiveIsActive=activePassiveFilter(build);
-  for (const passive of array(build.allocatedPassives)) {
-    if (!passiveIsActive(passive) || !clean(passive?.name)) continue;
+  // An item can grant a passive even if its tree allocation belongs to another weapon set.
+  const allocated=array(build.allocatedPassives).filter(row=>row?.allocated!==false && passiveIsActive(row));
+  for (const passive of [...allocated,...anointedPassives(activeItems(build,weaponSet))]) {
+    if (!clean(passive?.name)) continue;
     for (const value of array(passive.stats)) {
       const text=clean(value,280);
       let status, detail, kind;

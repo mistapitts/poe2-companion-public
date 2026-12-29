@@ -193,7 +193,7 @@
 
     function refusesAllSavedBuilds(question) {
       if (typeof question!=='string') return false;
-      return /\b(?:no|without(?:\s+(?:using|loading|checking))?|(?:do\s+not|don['\u2019]t|never|avoid|cannot|must\s+not)\s+(?:use|load|open|read|compare|attach|include|check|review|reference|look\s+at|refer\s+to)|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))/i.test(question.normalize('NFKC'));
+      return /\b(?:no|without(?:\s+(?:using|loading|checking))?|(?:(?:do|may|might|must|should|can)\s+not|(?:don|can)['\u2019]t|never|avoid|cannot)\s+(?:access|use|load|open|read|compare|attach|include|check|review|reference|look\s+at|refer\s+to)|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))/i.test(question.normalize('NFKC'));
     }
 
     function coachComparisonName(value) {
@@ -241,8 +241,8 @@
       const gear=[...Object.values(build?.equipped || {}),...list(build?.flasks),...list(build?.charms),...list(build?.jewels)];
       return [...new Set([
         build?.mainSkillName, build?.mainActiveSkillName,
-        ...skills.flatMap(row=>[row?.activeSkill,...list(row?.otherActiveGems),...list(row?.triggeredSkills),...list(row?.gems)]
-          .filter(gem=>gem?.isSupport!==true && enabled(gem)).map(name)),
+        ...skills.flatMap(row=>[row?.activeSkill,...list(row?.otherActiveGems),...list(row?.triggeredSkills),...list(row?.supports),...list(row?.gems)]
+          .filter(enabled).map(name)),
         ...gear.flatMap(item=>[name(item),item?.baseType]),
       ].filter(value=>typeof value==='string'&&value.trim()))];
     }
@@ -6576,9 +6576,11 @@
         if (res.truncated) {
           councilNotes.push(`> ⚠ **Response truncated** (${res.stopReason || 'max token limit reached'}) — ask Build Coach to continue if part of the answer was cut off.`);
         }
+        const {coachBugBundle,verificationWarnings,verificationPreview}=coachVerificationEvidence(res);
+        const replyText = res.answer || (hasClarifyingQuestion ? verificationPreview : '');
         const finalAnswerText = councilNotes.length
-          ? `${councilNotes.join('\n')}\n\n${res.answer || ''}`
-          : (res.answer || '');
+          ? `${councilNotes.join('\n')}\n\n${replyText}`
+          : replyText;
 
         const pendingQid = res.pendingQuestionId ? String(res.pendingQuestionId).trim() : '';
         const measuredGoalLevel=res.measuredCoachCharacterLevel;
@@ -6588,7 +6590,6 @@
           level:goalLevel,currentGoal:res.staleCharacterGoal?.currentGoal ?? turnGoalExpected.coreProfile?.targetContent,
           forChar:turnChar,forImportedAt:turnImportedAt} : null;
         renderStaleCoachGoal();
-        const {coachBugBundle,verificationWarnings,verificationPreview}=coachVerificationEvidence(res);
         // All failed checks deliberately do not trigger a paid follow-up. Still retain
         // their allowlisted status in the local report, never their error text or labels.
         if (coachBugBundle && failedRound) {

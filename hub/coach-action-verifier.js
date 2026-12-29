@@ -5,6 +5,7 @@ const {coachWeaponSet,coachActiveWeaponSet,hasThirdWeaponSet}=require('./pob-par
 const {activePassiveFilter}=require('./coach-context');
 const gameSkillCatalog=require('./skill-level-types.json');
 
+const {anoints,itemOnlyPassives}=require('./coach-anoints');
 const ATTR = ['str','dex','int'];
 const ATTR_LABEL = {str:'Strength',dex:'Dexterity',int:'Intelligence'};
 const COACH_VERIFICATION_CODES=Object.freeze(['unstructured_advice','gear_unverified','passives_unverified','net_swap_worse',
@@ -1365,8 +1366,7 @@ function coachItemModLines(item,clean=v=>one(v,160),limit=40) {
   });
 }
 const modLines=coachItemModLines;
-const anoints = item => [...new Set([...modLines(item).map(v=>/^Allocates (.+)$/i.exec(v)?.[1]),...array(item?.anointments),item?.anointment,item?.anoint,item?.anointedPassive]
-  .map(named).filter(Boolean))];
+
 const runeOrEnchant = line=>/^\{(?:rune|enchant)[:}]|\s+\((?:rune|enchant)\)$/i.test(line);
 function knownBonuses(item) {
   const flat={str:0,dex:0,int:0}, scaled=new Set();
@@ -1688,11 +1688,19 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   function attributesAfter(base,set,proof) {
     const values=Object.fromEntries(ATTR.map(attr=>[attr,proof?attribute(proof.after,attr):attribute(base,attr)]));
     const needsExact=new Set();
-    if (!proof&&!conflict) {
-      for (const slot of displaced) {
-        const bound=coachWeaponSet(slot);
-        if (bound && bound!==set) continue;
-        const modifiers=knownBonuses(worn[slot]);
+    if (!proof&&!conflict&&displaced.size) {
+      const slots=Object.keys(worn).filter(slot=>!coachWeaponSet(slot) || coachWeaponSet(slot)===set);
+      const active=activePassiveFilter({...data,measuredWeaponSet:set});
+      const tree=[data,data.passives].flatMap(source=>[
+        ...array(source?.allocatedPassives),...array(source?.passiveNodes),...array(source?.nodeIds),
+      ]).filter(row=>row?.allocated!==false && active(row)).map(row=>({
+        id:object(row) ? row.id ?? row.nodeId : Number(row), name:named(row),
+      }));
+      const lost=itemOnlyPassives(worn,slots,tree).filter(node=>node.slots.every(slot=>displaced.has(slot)));
+      const removed=slots.filter(slot=>displaced.has(slot)).map(slot=>worn[slot]);
+      for (const node of lost) removed.push({mods:node.stats});
+      for (const item of removed) {
+        const modifiers=knownBonuses(item);
         for (const attr of ATTR) {
           if (modifiers.scaled.has(attr)) {
             needsExact.add(attr);

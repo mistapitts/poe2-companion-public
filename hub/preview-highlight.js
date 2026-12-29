@@ -1,7 +1,7 @@
 'use strict';
 
 // Shared, pure, bounded In-Overlay Item Preview & Searched-Stat Highlight Engine.
-// Zero network calls, zero file IO, zero external dependencies — identical in Public & Squad.
+// Zero network calls, zero file IO, zero external dependencies.
 
 const MAX_MOD_BUCKET = 24;
 const MAX_LINE_LEN = 240;

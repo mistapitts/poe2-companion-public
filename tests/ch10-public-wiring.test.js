@@ -4876,6 +4876,9 @@ test('RC26 a general opt-out sends no save hints and never opens the catalog on 
   const page=await openHero(t,{subTab:'coach',settings,builds:['Hero',...catalog].map(name=>savedBuild(name)),
     answers:{'POST /api/build/chat':reply('Compare the active skills.')}});
   for (const question of [
+    "Compare my build to Spark. You may not use saved builds.",
+    "Compare my build to Spark. Do not access saved builds.",
+    ...['might not','must not','should not','cannot',"can't"].map(modal=>'Compare my build to Spark. You '+modal+' access saved builds.'),
     "Compare Spark and Arc. Do not use saved builds.",
     "Compare Spark and Arc. Don't load any saved builds.",
     "Without saved builds, compare Spark and Arc.",
@@ -4919,4 +4922,109 @@ test('RC26 local and bundled knowledge sources keep patch notes offline with gro
       assert.equal(hub.calls.at(-1).tools,undefined,question);
     }
   }
+});
+
+test('RC27 an item simulation with the worker base type invalidates a favorable same-title ring proof',async t=>{
+  const favorable=positiveRingProof();
+  const item={...ringRequest,kind:'item',label:'Individual ring'};
+  assert.equal(favorable.before.energyShield,500);
+  for (const [itemName,blocked] of [['Better Band, Gold Ring',true],['  BETTER  Band , Gold Ring',true],['Better Bandit, Gold Ring',false],[undefined,true]]) {
+    const checked={kind:'item',ok:true,label:item.label,characterName:workerBuild.characterName,
+      slot:'Ring 1',...(itemName?{itemName}:{item:{name:'Better Band, Gold Ring'}}),before:favorable.before,after:{...favorable.after,energyShield:250}};
+    const {result}=await askWithSims(t,{...ringPlan,answer:ringPlan.answer+' This is a straight upgrade.',
+      simRequests:[ringRequest,item],simulationResults:[favorable,checked]});
+    assert.equal(codesOf(result).includes('gear_unverified'),blocked,itemName);
+    assert.equal(result.recommendationBlocked,blocked,itemName);
+    assert.equal(/This is a straight upgrade/i.test(result.answer),!blocked,itemName);
+  }
+});
+
+test('RC27 a clarification alone keeps the attribute warning above the Yes and No buttons',async t=>{
+  const question='Can I raise the curse?';
+  const hub=await makeHub(t,{response:{answer:'',changes:[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}],
+    clarifyingQuestions:[{question:'Upgrade Elemental Weakness to level 18?',quickReplies:['Yes','No']}]}});
+  const result=await hub.ask({question});
+  assert.equal(result.recommendationBlocked,true);
+  assert.deepEqual(result.verificationWarnings.map(row=>[row.code,row.available,row.required]),[['gem_attribute_shortfall',75,90]]);
+  assert.deepEqual(result.clarifyingQuestions[0].quickReplies,['Yes','No']);
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero')],answers:{'POST /api/build/chat':result}});
+  await ask(page,question);
+  assert.match(page.text('build-coach-thread'),/90 Intelligence needed.*75 available.*Upgrade Elemental Weakness.*Yes.*No/);
+});
+
+test('RC27 equipped supports stay local without saved name hints or reads',async t=>{
+  const {currentCoachBuildNames,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const names=['Arcane Tempo','Controlled Destruction'];
+  const skills=[{socketGroupIndex:1,activeSkill:{name:'Spark'},supports:[names[0]],gems:[{name:names[1],isSupport:true}]}];
+  const own={...build,skills};
+  const question='Compare Arcane Tempo and Controlled Destruction support gems.';
+  const currentBuildNames=currentCoachBuildNames(own);
+  assert.ok(names.every(name=>currentBuildNames.includes(name)));
+  assert.deepEqual(findMentionedSavedBuilds(question,names,{currentBuildNames}),[]);
+  const hub=await makeHub(t,{catalog:names});
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{skills}}),...names.map(name=>savedBuild(name))],
+    answers:{'POST /api/build/chat':reply('Compare the supports.')}});
+  await ask(page,question);
+  assert.equal(page.sent('POST /api/build/chat').at(-1).savedBuildNames,undefined);
+  for (const route of ['/api/build/ask','/api/build/chat']) {
+    assert.equal((await hub.post(route,{build:own,question,savedBuildNames:names})).status,200);
+    assert.doesNotMatch(promptOf(hub.calls.at(-1)),/\[Saved Build Comparison\]/);
+  }
+  assert.deepEqual(hub.catalogReads,[]);
+  assert.deepEqual(hub.lookedUp,[]);
+});
+
+test('RC27 pending consent or a future message never enables web search on either build route',async t=>{
+  const {requestsCoachWebSearch,coachWebConsent}=require('../hub/ai');
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const tail of ['if the checkbox is checked','if I click the web search box','if I give consent','in my next message',
+    'if the web search toggle is on','if the option is enabled','when I tap the checkbox','after I press the toggle',
+    'if I give permission','if I give approval','on our next turn','in the next prompt']) {
+    const question='Search the web for Spark '+tail+'.';
+    assert.equal(requestsCoachWebSearch(question),false,question);
+    for (const webSearch of [undefined,false]) {
+      assert.equal(coachWebConsent(question,webSearch),false,question);
+      for (const route of ['/api/build/chat','/api/build/ask']) {
+        assert.equal((await hub.post(route,{build,question,webSearch})).status,200);
+        assert.equal(hub.calls.at(-1).tools,undefined,question);
+      }
+    }
+  }
+});
+
+test('RC27 a swapped anoint loses its attributes once unless the tree still grants the notable',async t=>{
+  const changes=[{kind:'gear_swap',slot:'Amulet',itemName:'New Amulet'},{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}];
+  const hub=await makeHub(t,{response:{answer:'Raise Elemental Weakness to level 18.',changes}});
+  const skills=structuredClone(build.skills);
+  skills[0].activeSkill.requirementsByLevel[0].reqInt=137;
+  const own={...build,skills,stats:{...build.stats,int:150},equipped:{Amulet:{name:'Old Amulet',
+    implicits:['Allocates Ingenuity'],mods:['Allocates Ingenuity']}}};
+  for (const [extra,short] of [[{},true],[{passiveNodes:[39567]},false],[{allocatedPassives:[{name:'Ingenuity'}]},false],
+    [{passiveNodes:[39567],passiveWeaponSets:{39567:[2]}},true]]) {
+    const result=await hub.ask({build:{...own,...extra},question:'Can I swap the amulet and level my curse?'});
+    assert.ok(result.recommendationBlocked);
+    assert.equal(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===125&&w.required===137),short,
+      JSON.stringify(result.verificationWarnings));
+  }
+  const scaled=await hub.ask({build:{...own,equipped:{Amulet:{name:'Old Amulet',enchantMods:['Allocates Insightfulness']}}},
+    question:'Can I swap the amulet and level my curse?'});
+  assert.ok(codesOf(scaled).includes('gem_attributes_unknown'));
+});
+
+test('RC27 implicit anoints have the same deterministic trigger row as tree passives',async t=>{
+  const {activeSourcesForBuild,buildConditionSatisfactionSummary}=require('../hub/coach-context');
+  const passive={id:10201,name:'Short Temper',stats:["Gain 5 Rage on Melee Hit if you've spent a Frenzy Charge Recently"]};
+  const expected=buildConditionSatisfactionSummary({...build,allocatedPassives:[passive]});
+  assert.equal(expected[0].status,'no_source_found');
+  for (const field of ['implicits','implicitMods','enchantMods','explicitMods','explicits','mods']) {
+    const amulet={name:'Test Amulet',[field]:['Allocates Short Temper']};
+    const own={...build,equipped:{Amulet:amulet}};
+    assert.ok(activeSourcesForBuild(own).includes(passive.name),field);
+    assert.deepEqual(buildConditionSatisfactionSummary(own),expected,field);
+    assert.deepEqual(buildConditionSatisfactionSummary({...own,allocatedPassives:[passive]}),expected);
+    assert.deepEqual(buildConditionSatisfactionSummary({...own,equipped:{Amulet:{...amulet,active:false}}}),[]);
+  }
+  const hub=await makeHub(t);
+  await hub.ask({build:{...build,equipped:{Amulet:{name:'Test Amulet',implicits:['Allocates Short Temper']}}},question:'Does Short Temper work?'});
+  assert.match(promptOf(hub.calls.at(-1)),/Short Temper.*no_source_found/);
 });

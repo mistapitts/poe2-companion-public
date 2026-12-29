@@ -1,7 +1,7 @@
 'use strict';
 const { deliriumEmotionId } = require('./ggg-exchange-history');
 
-// Unified PoE 2 1.0 Rare & Choice-Unique Auto-Pricer (Shared identically across Public MIT & Squad).
+// Unified PoE 2 1.0 Rare & Choice-Unique Auto-Pricer (Public MIT).
 // Clean-room MIT implementation consuming hub/pricer-data/pricer-mod-table.json & anoint-recipes.json.
 // Zero network calls, zero AGPL/GPL code, bounded inputs only.
 
@@ -2290,7 +2290,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       }
     }
 
-    // Squad capability #2: Soul cores & special runes deduction (excluding Socket-Bound runes; subtracting Orb of Extraction)
+    // Deduct the value of extractable soul cores and special runes after the cost of an Orb of Extraction.
     const socketables = Array.isArray(cmp.socketables) ? cmp.socketables.filter((name) => boundedText(name)) : [];
     if (cmp.hasUnnamedSocketable || (Array.isArray(cmp.socketables) && finite(cmp.filledRuneSockets) > socketables.length)) {
       unmatchedFinish += 1;
@@ -2695,7 +2695,7 @@ function autoPriceSignature(item, league) {
 }
 
 module.exports = {
-  // Unified exports (all Public + Squad legacy symbols + Chapter 4B v2 exports)
+  // Public API including legacy symbols and Chapter 4B v2 exports.
   CHOICE_UNIQUES,
   loadPricerModTable,
   loadAnointRecipes,

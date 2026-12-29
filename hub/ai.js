@@ -880,7 +880,11 @@ const webUtterances=value=>coachWebSentences(value).flatMap(part=>part.split(/(?
 // A terse reply takes its subject from the preceding lookup, rather than from its own wording.
 const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d)?\s+(?:(?:would|really|strongly|much)\s+)*(?:prefer|rather|wish|want)\b[^.!?;]{0,80}\b(?:not|never)\b(?:\s+to)?|(?:(?:you|we)\s+)?(?:cannot|(?:do|did|will|should|would|could|can|must)\s+not)(?:\s+(?:to|do\s+(?:it|that|so)))?|(?:absolutely|definitely|certainly)\s+not|skip\s+(?:it|that|this))\s*[.!?;]*\s*$/i;
 // A search left pending on a future approval is not permission now.
-const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b|\b(?:if|when|once|after|until|unless)\s+(?:i|we)\s+(?:(?:first|later|actually)\s+){0,3}(?:check|tick|select|enable|turn\s+on|toggle(?:\s+on)?)\s+(?:the\s+)?(?:web\s+)?(?:search\s+)?(?:box|checkbox|toggle|option|setting)\b/i;
+const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?(?:consent|permission|approval))\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b/i;
+const WEB_CONTROL=String.raw`(?:the\s+)?(?:web\s+)?(?:search\s+)?(?:box|checkbox|toggle|option|setting)`;
+const WEB_CONTROL_PENDING=new RegExp(String.raw`\b(?:if|when|once|after|until|unless)\s+(?:`+
+  String.raw`(?:i|we)\s+(?:(?:first|later|actually)\s+){0,3}(?:click|press|tap|check|tick|select|enable|turn\s+on|toggle(?:\s+on)?)\s+(?:on\s+)?`+WEB_CONTROL+
+  '|'+WEB_CONTROL+String.raw`\s+(?:(?:is|gets|has\s+been)\s+)?(?:checked|ticked|selected|enabled|on|turned\s+on))\b`,'i');
 // A clause-level restriction can withdraw an earlier lookup without naming it.
 const WEB_CLAUSE_BOUNDARY=/[;,]\s*(?:but|actually|though|however|instead)\b(?:\s*[:,]\s*|\s+)?|,\s*(?=(?:just|only)\s+(?:use|check|work|answer)\b)|\s+but\s+(?=(?:please\s+)?(?:clear|confirm|check\s+with|wait|hold|do\s+it|just\s+use|only\s+use)\b)|;|[—–]|--/i;
 const BEFORE_COACH_LOOKUP=/(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*)before\s+(?:you\s+)?(?:search(?:ing)?|brows(?:e|ing)|look(?:ing)?\s+up|check(?:ing)?|us(?:e|ing))\b[^.!?;\r\n]{0,100}\b(?:web|internet|online|google)\b/i;
@@ -965,7 +969,8 @@ function defersCoachLookup(text) {
   const year=new Date().getUTCFullYear();
   const futureYear=[...text.matchAll(/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(20\d{2})\b/gi)]
     .some(match=>Number(match[1])>year);
-  if (LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
+  if (/\b(?:in|on)\s+(?:my|our|the)\s+next\s+(?:message|turn|reply|prompt)\b/i.test(text) ||
+      LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
       LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(billingText) || SEARCH_APPROVAL_GATE.test(text) ||
       SEARCH_BILLING_GATE.test(billingText) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||
       LOOKUP_SCHEDULED_CLOCK.test(text) || LOOKUP_ORDINAL_DATE.test(text) || LOOKUP_ORDINAL_DAY.test(text) ||
@@ -1009,7 +1014,7 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
     .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|mayn't|mightn't|wasn't|weren't)\b/gi,
       word=>WEB_NEGATIONS[word.toLowerCase()]);
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
-  if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) ||
+  if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) || WEB_CONTROL_PENDING.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
       WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_KNOWLEDGE_BASE.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
       /(?:^|[.!?;]\s*)(?:please\s+)?(?:not\s+today|postpone|delay)\s*(?=[.!?;]|$)/i.test(raw) ||

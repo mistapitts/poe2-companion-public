@@ -2,7 +2,7 @@
 'use strict';
 const fs=require('node:fs');
 const path=require('node:path');
-const {maskCards,assertNoLeakage}=require('../hub/coach-core/holdout-harness');
+const {maskCards,assertNoLeakage}=require('./holdout-harness');
 const ROOT=path.resolve(__dirname,'..');
 function readJson(file){return JSON.parse(fs.readFileSync(file,'utf8'));}
 function readEngineSources(root=ROOT){

@@ -3549,13 +3549,18 @@ function createLocalHubServer({
     const listed=value=>(Array.isArray(value)?value:[]).map(norm).filter(Boolean);
     const itemRows=used.flatMap((row,index)=>{
       const request=requests[index];
-      const slot=normalizeSlot(row?.slot), itemName=norm(row?.itemName);
+      const slot=normalizeSlot(row?.slot), itemName=norm(row?.itemName || row?.item?.name);
       return request?.kind==='item' && row?.kind==='item' && row.ok===true && row.notRun!==true &&
         row.label===String(request.label || request.queryType || 'item').slice(0,80) &&
         (!row.characterName || norm(row.characterName)===norm(build.characterName)) &&
         slot && (!request.slot || normalizeSlot(request.slot)===slot) && itemName ? [{row,request,slot,itemName}] : [];
     });
     const textOf=item=>typeof item?.itemText==='string' ? item.itemText.trim().replace(/\r\n?/g,'\n') : '';
+    // The item worker appends the base type to the title used by whole-item proofs.
+    function sameItemName(a,b) {
+      const title=a.split(',')[0].trim();
+      return a===b || a.startsWith(b+',') || b.startsWith(a+',') || Boolean(title && title===b.split(',')[0].trim());
+    }
     function sameRequestedItem(a,b) {
       const left=textOf(a), right=textOf(b);
       if (left && right) return left===right;
@@ -3642,7 +3647,7 @@ function createLocalHubServer({
       // An ordinary item check is not whole-plan proof, but it can show that
       // the same displayed name and slot referred to two different items.
       const conflicts=changes.some(change=>change.kind==='gear_swap' && itemRows.some(other=>{
-        if (other.slot!==change.slot || other.itemName!==norm(change.itemName)) return false;
+        if (other.slot!==change.slot || !sameItemName(other.itemName,norm(change.itemName))) return false;
         const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
         if (!sameRequestedItem(requested,other.request)) return true;
         return [['before','Before'],['after','After']].some(([field,phase])=>{
@@ -4298,6 +4303,7 @@ Return STRICT JSON ONLY (no markdown fences):
               };
             })
         : [];
+      const showWarnings=Boolean(writtenAnswer || safeClarifying.length);
       let nextSimFollowupToken = '';
       if (rawSims.length > 0 && canRequestMoreSims) {
         pruneCoachSimTurnBindings();
@@ -4336,8 +4342,8 @@ Return STRICT JSON ONLY (no markdown fences):
         councilUsed: Boolean(councilMeta?.councilUsed),
         actualExecutionMode,
         nuanceDetected,
-        verificationWarnings: writtenAnswer ? verification.warnings.slice(0,24) : [],
-        ...(writtenAnswer && verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
+        verificationWarnings: showWarnings ? verification.warnings.slice(0,24) : [],
+        ...(showWarnings && verification.warnings.length ? {verificationPreview:formatVerificationPreview(verification.warnings)} : {}),
         ...(coachBugBundle ? {coachBugBundle} : {}),
         ...goalEvidence,
         councilStages: councilMeta?.stages || [],
