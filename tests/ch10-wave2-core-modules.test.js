@@ -309,7 +309,7 @@ test('RC2-12 everyday wording for gem levels and passives is recognised, ordinar
   }
   for (const wording of ['Allocate Chaos Inoculation','Take the Chaos Inoculation keystone','Take Chaos Inoculation.','Spec into Crystal Elixir','Path to Crystal Elixir',
     'Unallocate Focused Thrust','Respec Focused Thrust']) assert.deepEqual(codes(verifyCoachRecommendations({build,answer:wording})),['unstructured_advice'],wording);
-  assert.deepEqual(codes(verifyCoachRecommendations({build,answer:'Allocate Chaos Inoculation.',changes:[{kind:'passive_add',nodeName:'Chaos Inoculation'}]})),['passives_unverified']);
+  assert.deepEqual(codes(verifyCoachRecommendations({build,answer:'Allocate Chaos Inoculation.',changes:[{kind:'passive_add',nodeName:'Chaos Inoculation'}]})),['passives_unverified','unstructured_advice']);
   for (const wording of ['Raise Fire Resistance to 75%.','Take a look at your passive tree.','Allocate more Spirit to auras.','You take 20% less damage.','Use Path of Building to check it.',
     'Do not allocate Chaos Inoculation.']) assert.equal(verifyCoachRecommendations({build,answer:wording}).ok,true,wording);
 });
@@ -782,4 +782,41 @@ test('Conditional permission never enables a search on this turn',()=>{
     'as soon as the coach receives our approval','upon consent being confirmed','if we later choose to switch on search'])
     assert.equal(search('Search the web for Spark '+condition+'.'),false,condition);
   assert.equal(search('Search the web for Spark now.'),true);
+});
+
+test('Plural save lists resolve whole labels even beside a missing name',()=>{
+  const compare='Compare my current build with my saved builds ';
+  for (const [question,names,expected] of [
+    [compare+'Frost Mage and Ember',['Frost','Ember'],['Ember']],
+    [compare+'Storm and Ember Witch.',['Storm','Ember'],['Storm']],
+    [compare+'Storm Witch and Ember',['Storm · Witch','Ember'],['Storm · Witch','Ember']],
+    [compare+'Storm, Frost Mage, and Ember for bossing.',['Frost','Storm','Ember'],['Storm','Ember']],
+    [compare+'Storm & Ember, and Arc is my current skill.',['Arc','Ember','Storm'],['Storm','Ember']],
+    ['Compare builds called Frost Mage and Ember with my current build.',['Frost','Ember'],['Ember']],
+    ['Compare builds named Storm and Ember Witch to my current build.',['Storm','Ember'],['Storm']],
+    [compare+'"Ice and Fire" and Ember; check Arc.',['Ice','Ice and Fire','Ember','Arc'],['Ice and Fire','Ember']],
+  ]) assert.deepEqual(findMentionedSavedBuilds(question,names),expected,question);
+});
+
+test('Generic privacy instructions cover the comparison while specific exclusions stay scoped',()=>{
+  const compare='Compare my current build with my saved build Storm. ';
+  const find=part=>findMentionedSavedBuilds(compare+part,['Storm','Flame']);
+  for (const part of ['Do not send this to the AI.','Do not send the comparison to the AI.',
+    'Do not share the diff.','Do not send anything to the model.','Do not forward results to Gemini.',
+    'Keep the results offline.','Keep any of that confidential.','Keep my saved build Unknown private.'])
+    assert.deepEqual(find(part),[],part);
+  for (const part of ['Keep my saved build Flame private.','Do not include my other saved builds.'])
+    assert.deepEqual(find(part),['Storm'],part);
+});
+
+test('Unequipped skills need an explicit build reference and the renderer uses the same catalog',()=>{
+  const opts={currentBuildNames:['Lightning Spear']}, names=['Spark','Arc','Orb of Storms','Storm','Ember'];
+  for (const question of ['Compare the skills Spark and Arc.','Compare Spark and Arc.','Compare with Spark.',
+    'Compare Arc and Spark, but don’t load Spark.','Orb of Storms vs Spark?','Compare these rings Storm and Ember.'])
+    assert.deepEqual(findMentionedSavedBuilds(question,names,opts),[],question);
+  assert.deepEqual(findMentionedSavedBuilds('Compare my saved builds Spark and Arc.',names,opts),['Spark','Arc']);
+  const source=require('node:fs').readFileSync(require.resolve('../overlay/renderer/build-advisor.js'),'utf8');
+  const namesInUi=source.match(/const coachSkillNames=new Set\(\[([\s\S]+?)\]\.join/)[1];
+  const known=Object.keys(require('../hub/skill-level-types.json')).map(normalizeSavedBuildKey);
+  assert.deepEqual(JSON.parse('['+namesInUi.trim().slice(0,-1)+']').join('|').split('|'),[...new Set(known)]);
 });

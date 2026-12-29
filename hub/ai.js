@@ -912,13 +912,14 @@ const WEB_WAIT_RE = /\b(?:do\s+not|never)\s+(?:do\s+(?:it|that|so)|start|begin|g
 const SUPPLIED_TEXT = /\b(?:i|we|you)\s+(?:(?:have|has|just|already|previously)\s+){0,3}(?:pasted|attached|included|provided|copied|shared)\b|\b(?:pasted|attached|provided|quoted)\s+(?:below|above|here|text|notes|excerpt|document|patch|material|source|file|article|guide)\b|\b(?:patch\s+notes|text|excerpt|content|attachment|article|guide|source|message|document|material|quote|passage|file)\s+(?:(?:i|we|you)\s+(?:have\s+)?(?:pasted|attached|included|provided)\s+)?(?:below|above|in\s+(?:the|my)\s+attachment)\b|\b(?:use|read|check|review|compare\s+(?:with|against))\s+(?:what|the\s+following)\s+(?:(?:i|we)\s+)?(?:pasted|attached|included|provided)\b/i;
 const ASK_BEFORE_WEB = /\b(?:ask|check\s+with|confirm\s+with)\s+(?:me|us)\s+(?:first|before\b)|\b(?:ask\s+(?:first|before\b)|(?:ask|wait|hold\s+off|pause|defer|get|obtain|seek|request|require|need|check\s+with\s+(?:me|us))\b[^.!?;\r\n]{0,60}\b(?:(?:my|our|explicit|further)\s+)?(?:approval|confirmation|permission|consent|go-ahead)\b)|\b(?:wait|hold\s+off|pause|defer)\b[^.!?;\r\n]{0,60}\b(?:until|before|unless|for\s+now|for\s+me|till|later)\b/i;
 // Read short reversals before looking for affirmative instructions.
-const WEB_WITHDRAWAL_RE = /(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|then|actually)\s+)(?:(?:please|actually)\s*[:,]?\s+)*(?:wait|forget\s+(?:it|that|the\s+(?:web\s+)?search)|never\s*mind|scratch\s+(?:it|that)|(?:(?:cancel|abort|disregard)(?:\s+(?:it|that|this|the\s+(?:web\s+)?(?:search|lookup|request)))?)|hold\s+off)\s*(?:for\s+now)?\s*(?=[.!?;,:]|\r?\n|$)/i;
+const WEB_WITHDRAWAL_RE = /(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|then|actually)\s+)(?:(?:please|actually)\s*[:,]?\s+)*(?:wait|forget\s+(?:it|that|the\s+(?:web\s+)?search)|never\s*mind|(?:scratch|scrap)\s+(?:it|that)|(?:(?:cancel|abort|disregard)(?:\s+(?:it|that|this|the\s+(?:web\s+)?(?:search|lookup|request)))?)|hold\s+off)\s*(?:for\s+now)?\s*(?=[.!?;,:]|\r?\n|$)/i;
 // Asking whether somebody should look something up, or saying they'll check later,
 // is a request to answer locally; no lookup verb in that subordinate clause is the Coach's.
 const INDIRECT_WEB_RE = /\b(?:tell\s+me|let\s+me\s+know|advise\s+me|explain)\b[^.!?;\r\n]{0,65}\b(?:if|whether|when|why|how)\b[^.!?;\r\n]{0,70}\b(?:search|browse|google|look\s+up|check|verify)\b[^.!?;\r\n]{0,70}\b(?:web|internet|online|patch\s+notes)\b|\b(?:before|after|until|once|while|when)\s+(?:i|we|he|she|they|(?:my|our|your|his|her|their|a|the)\s+(?:[\p{L}'’-]+\s+){0,3}[\p{L}'’-]+)\s+(?:(?:will|can|could|would|might|may)\s+)?(?:search(?:es|ed|ing)?|checks?|checked|verif(?:y|ies|ied)|looks?\s+up|browses?|reads?)\b[^.!?;\r\n]{0,65}\b(?:web|internet|online|patch\s+notes)\b/iu;
 // Decide permission on the whole turn before parsing any affirmative lookup.
 // Asking whether the feature exists does not exercise it.
 const WEB_DEFERRED_PERMISSION=new RegExp(
+  String.raw`\b(?:when|if|once|after|until)\s+(?:i|we)(?:['’](?:m|re|ve|ll|d))?\s+(?:am\s+|are\s+)?ready\b|\bonly\s+(?:on|at|upon)\s+(?:my|our)\s+(?:command|signal|say[\s-]?so|word|go[\s-]?ahead|approval|permission|request)\b|` +
   String.raw`\b(?:only\s+)?(?:after|once|when|if|until|unless|before|as\s+soon\s+as)\s+(?:` +
   String.raw`(?:i|we|you|the\s+(?:coach|assistant|app|model))(?:['’]?ve|\s+have)?\s+` +
   String.raw`(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:` +
@@ -1096,7 +1097,7 @@ const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?
 
 /** Attribute the lookup to the speaker or the Coach before interpreting it as permission. */
 function coachSearchDirection(question) {
-  const direction = {coach:false,finalCoach:false,player:false,unacceptedOffer:false,capability:false,postponed:false};
+  const direction = {coach:false,player:false,unacceptedOffer:false,capability:false,postponed:false};
   if (typeof question!=='string' || question.length>16000) return direction;
   const {masked:full,label}=webSearchControl(question.normalize('NFKC'));
   let quotedLookup=label;
@@ -1108,15 +1109,13 @@ function coachSearchDirection(question) {
   const q=unquoted.replace(/[\u2018\u2019]/g,"'");
   // A quotation about an online lookup is not consent, including when a previous
   // choice left the box ticked. A separate, direct request may still quote its topic.
-  // Count sentences before removing non-search uses of words like "online".
-  // A short or quoted final sentence is still part of the turn.
   const sentences=coachWebSentences(q).filter(sentence=>/[\p{L}\p{N}]/u.test(sentence));
   if (sentences.some(sentence=>LOCAL_CHECK_ABOUT_WEB.test(sentence))) direction.capability=true;
-  const utterances=sentences.flatMap((sentence,index)=>{
+  const utterances=sentences.flatMap(sentence=>{
     const clauses=sentence.split(WEB_CLAUSE_BOUNDARY).filter(part=>/[\p{L}\p{N}]/u.test(part));
-    return clauses.map((part,clauseIndex)=>({
+    return clauses.map((part,index)=>({
       text:part.replace(PLAY_ONLINE_RE,' ').replace(BUILD_ONLINE_RE,' ').replace(USE_ONLINE_RE,' '),
-      final:index===sentences.length-1 && clauseIndex===clauses.length-1,
+      final:index===clauses.length-1,
     }));
   });
   // An imperative, a direct question to the Coach, or an explicit handoff can consent.
@@ -1163,10 +1162,7 @@ function coachSearchDirection(question) {
         const accepted=offered && (WEB_ACCEPTANCE_RE.test(utterances[i+1]?.text || '') ||
           /^\s*(?:yes|sure|okay|ok)\s*,/i.test(clause));
         if (offered && !accepted) direction.unacceptedOffer=true;
-        else {
-          direction.coach=true;
-          if (sentence.final) direction.finalCoach=true;
-        }
+        else if (sentence.final && (!offered || /^\s*(?:yes|sure|okay|ok)\s*,/i.test(clause))) direction.coach=true;
       }
     }
   }
@@ -1184,9 +1180,9 @@ function coachWebConsent(question,requested) {
   // Remove only that conversational preface; any condition in the turn still wins.
   question=question.replace(/^\s*wait\s*[,—–]\s*actually\s*,?\s+(?=(?:(?:please|now)\s+)*(?:search|browse|look\s+up|check|verify)\b)/i,'');
   if (refusesCoachWebSearch(question,{webOnly:true})) return false;
-  const {finalCoach,player,unacceptedOffer,capability,postponed,reported}=coachSearchDirection(question);
+  const {coach,player,unacceptedOffer,capability,postponed,reported}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
-    ((finalCoach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer && !reported));
+    ((coach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer && !reported));
 }
 
 async function runPublicModelCouncil({

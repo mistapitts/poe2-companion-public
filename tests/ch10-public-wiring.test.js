@@ -435,12 +435,12 @@ test('RC2-05 forged, mismatched, incomplete and unrequested measurements stay un
   };
   for (const [name,simulationResults] of Object.entries(cases)) {
     const {result}=await askWithSims(t,{...planAnswer,simulationResults});
-    assert.deepEqual(codesOf(result),['passives_unverified'],name);
+    assert.deepEqual(codesOf(result),['passives_unverified','unstructured_advice'],name);
   }
   const mixed=await askWithSims(t,{...planAnswer,simRequests:[{...proofRequest,configOverrides:{conditionHitMeleeRecently:true}}],simulationResults:[planProof()]});
-  assert.deepEqual(codesOf(mixed.result),['passives_unverified'],'A measurement under other combat settings');
+  assert.deepEqual(codesOf(mixed.result),['passives_unverified','unstructured_advice'],'A measurement under other combat settings');
   const hub=await makeHub(t,{response:planAnswer});
-  assert.deepEqual(codesOf(await hub.ask({build:proofBuild,question:'What now?',simulationResults:[planProof()]})),['passives_unverified'],'Nothing was requested');
+  assert.deepEqual(codesOf(await hub.ask({build:proofBuild,question:'What now?',simulationResults:[planProof()]})),['passives_unverified','unstructured_advice'],'Nothing was requested');
 });
 
 test('RC2-05 a measured item swap has to be the requested slot and item',async t=>{
@@ -449,8 +449,8 @@ test('RC2-05 a measured item swap has to be the requested slot and item',async t
   const run=async(itemText,slot='Ring 1')=>codesOf((await askWithSims(t,{own:proofBuild,answer:'Use Better Band.',changes:[swap],simRequests:[{...request,itemText,slot}],
     simulationResults:[planProof({label:'Ring',measurementType:'whole_item',changes:[swap]})]})).result);
   assert.deepEqual(await run(request.itemText),['net_swap_worse']);
-  assert.deepEqual(await run('Rarity: RARE\nAnother Band\nIron Ring'),['gear_unverified']);
-  assert.deepEqual(await run(request.itemText,'Ring 2'),['gear_unverified']);
+  assert.deepEqual(await run('Rarity: RARE\nAnother Band\nIron Ring'),['gear_unverified','unstructured_advice']);
+  assert.deepEqual(await run(request.itemText,'Ring 2'),['gear_unverified','unstructured_advice']);
 });
 
 const allocatedNodes=Array.from({length:129},(_,i)=>({id:String(20000+i),name:i?'Fixture passive '+i:'Crystal Elixir',type:i?'Normal':'Notable',allocated:true,
@@ -2371,7 +2371,7 @@ test('RC13-08 the real saved reader and Hub compare selected main skill even wit
 });
 
 
-test('RC14-01 consent comes from an adjacent web lookup in the final sentence, not ordinary check verbs or an earlier request',async t=>{
+test('RC14-01 an explicit search survives follow-up details unless consent is withdrawn',async t=>{
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
   for (const endpoint of ['/api/build/ask','/api/build/chat']) {
     for (const question of ['Check if web search is enabled.','Check if my build works online.',
@@ -2385,7 +2385,7 @@ test('RC14-01 consent comes from an adjacent web lookup in the final sentence, n
     for (const question of ['Search the web for Spark. Keep my armor as-is.',
       'Please check the web for Spark.\nOne small detail.','Please search the web for Spark. "I have enough Spirit."']) {
       await hub.post(endpoint,{build,question,webSearch:false});
-      assert.equal(hub.calls.at(-1).tools,undefined,question);
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],question);
     }
     for (const [question,webSearch] of [
       ['Why did you search the web last time? Please check online for the latest patch notes.',false],
@@ -4051,12 +4051,16 @@ test('RC20-03 naming one set cannot exempt the other set of a shared gem',async 
       /Weapon Set 2/.test(w.message)));
     assert.equal(result.recommendationBlocked,true);
   }
-  for (const [text,changes] of [
-    ['Restrict Elemental Weakness to Weapon Set 1. '+answer,[gemChange]],
-    ['Disable Elemental Weakness on Weapon Set 2. '+answer,[gemChange]],
-  ]) {
-    const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes});
-    assert.deepEqual(result.verificationWarnings,[],text);
+  for (const text of ['Restrict Elemental Weakness to Weapon Set 1. '+answer,
+    'Disable Elemental Weakness on Weapon Set 2. '+answer]) {
+    // The visible restriction cannot excuse an unrestricted structured change either.
+    const unsafe=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes:[gemChange]});
+    assert.equal(unsafe.result.recommendationBlocked,true);
+    assert.ok(unsafe.result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95),text);
+    for (const plan of [[],changes]) {
+      const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes:plan});
+      assert.deepEqual(result.verificationWarnings,[],text);
+    }
   }
 });
 
@@ -4730,10 +4734,10 @@ const rc24SavedReferences=[
   ["I don't want you to load my saved Spark build. Explain my current build.",[]],
   ['Should I change from Spark to Arc?',[]],
   ['Compare my build with Arc, not Spark.',['Arc']],
-  ['Compare with Arc without Spark.',['Arc']],
-  ['Compare with Arc, ignore Spark.',['Arc']],
-  ['Compare with Arc, skip Spark.',['Arc']],
-  ["Compare Arc and Spark, but don't load Spark.",['Arc']],
+  ['Compare with Arc without Spark.',[]],
+  ['Compare with Arc, ignore Spark.',[]],
+  ['Compare with Arc, skip Spark.',[]],
+  ["Compare Arc and Spark, but don't load Spark.",[]],
   ['What helmet is in my save called Spark?',['Spark']],
   ['Which rings are on my character named Spark?',['Spark']],
   ['Did the main skill change from Fixture Lightning Spear?',[savedName]],
@@ -4832,7 +4836,7 @@ test('RC24 an active skill or worn item comparison does not look up a same-named
   const hub=await makeHub(t,{catalog});
   const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?','Compare Spark and Arc, not Sunder.',
     'Spark vs Arc: which skill has better boss DPS?','Spark versus Arc for bosses?','What is the difference between Spark and Arc?'];
-  const excluded="Compare Arc and Spark, but don't load Spark.";
+  const excluded="Compare Arc and Spark, but don't load my saved Spark build.";
   const explicit=['Compare my build with Spark.','Compare with my saved Spark build.'];
   for (const question of local) {
     assert.deepEqual(findMentionedSavedBuilds(question,catalog,opts),[],question);
@@ -5066,7 +5070,7 @@ test('RC27 implicit anoints have the same deterministic trigger row as tree pass
 
 test('RC28 saved names in refusals and current skill subjects never reach comparison reads',async t=>{
   const {hasSavedBuildReferenceIntent,refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame','Life','Mana','Bossing'];
+  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame','Life','Mana','Bossing','Frost','Ember','Storm · Witch'];
   const skills=catalog.slice(0,3).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
   const own={...build,skills};
   const hub=await makeHub(t,{catalog});
@@ -5088,6 +5092,12 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
     ['Keep my saved build Flame private.',[]],
   ];
   for (const [question,expected] of [
+    ['Compare my current build with my saved builds Frost Mage and Ember.',['Ember']],
+    ['Compare my current build with my saved builds Storm and Ember Witch.',['Storm']],
+    ['Compare my current build with my saved builds Storm Witch and Ember.',['Storm · Witch','Ember']],
+    ['Compare my current build with my saved build Storm. Do not send this to the AI.',[]],
+    ['Compare my current build with my saved build Storm. Do not send the comparison to the AI.',[]],
+    ['Compare the skills Spark and Arc.',[]],
     ...flameRefusals,
     ...flameRefusals.map(([refusal])=>['Compare my current build with my saved build Storm. '+refusal,['Storm']]),
     ['Compare my current build with Storm. My saved Flame build must not be sent to the AI.',['Storm']],
@@ -5371,7 +5381,8 @@ test('Saved refusal boundaries, indirect objects and target ranking agree across
   assert.deepEqual(matcher.findMentionedSavedBuilds('Compare Spark and Arc to my saved builds Storm and Flame.',names,opts).slice(0,2),['Storm','Flame']);
   const source=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n');
   const hub=source('hub/coach-saved-diff.js'), ui=source('overlay/renderer/build-advisor.js');
-  for (const name of ['savedBuildReferences','savedComparisonParts','explicitSavedComparison','hasSavedBuildReferenceIntent','findMentionedSavedBuilds','matchSavedBuildNames']) {
+  for (const name of ['savedBuildReferences','refusesAllSavedBuilds','savedComparisonParts','explicitSavedComparison','hasBuildMarker',
+    'isAmbiguousCurrentComparison','hasSavedBuildReferenceIntent','savedNameCatalog','pluralSavedTargets','findMentionedSavedBuilds','matchSavedBuildNames']) {
     const body=(text,indent)=>{
       const start=text.indexOf('function '+name+'(');
       assert.ok(start>=0,name);
@@ -5676,4 +5687,37 @@ test('Automatic ring slots and bundle entries invalidate conflicting item proof 
   const {result}=await askWithSims(t,{...ringPlan,simRequests:[ringRequest,item],
     simulationResults:[proof,{...receipt,kind:'item',label:item.label,slots:['Ring 2']}]});
   assert.deepEqual(codesOf(result),[]);
+});
+
+test('Web consent survives plain questions in either order and waits for permission',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const route of ['/api/build/ask','/api/build/chat']) {
+    for (const question of ["Search the web for Spark when I'm ready.",'Search the web for Spark only on my command.',
+      'Search the web for Spark. Only upon our signal.','Search the web for Spark. Scrap it.',
+      'Search the web for Spark. Can you search the web?']) for (const webSearch of [false,true]) {
+      await hub.post(route,{build,question,webSearch});
+      assert.equal(hub.calls.at(-1).tools,undefined,question);
+    }
+    for (const question of ['Please search the web for Spark. What changed?','What changed? Please search the web for Spark.']) {
+      await hub.post(route,{build,question,webSearch:false});
+      assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],question);
+    }
+  }
+});
+
+test('A hidden group index cannot limit visible advice about both copies of a curse',async t=>{
+  const curse=rc13Curse(78,137);
+  const own={...build,level:82,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...curse,socketGroupIndex:1,weaponSets:[1]},
+      {socketGroupIndex:2,weaponSets:[2],enabled:true,activeSkill:{name:'Blasphemy',enabled:true},
+        otherActiveGems:[curse.activeSkill],gems:[curse.activeSkill]}]};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
+  const simulationResults=simRequests.map(request=>({...request,ok:true,characterName:own.characterName,
+    weaponSetApplied:true,measuredWeaponSet:request.weaponSet,weaponSetCount:2,
+    stats:{...own.stats,int:request.weaponSet===1?150:95}}));
+  const changes=[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18,socketGroupIndex:1}];
+  const answer='Upgrade both copies of Elemental Weakness to level 18.';
+  const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer,changes});
+  assert.equal(result.recommendationBlocked,true);
+  assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95 && w.required===137));
 });

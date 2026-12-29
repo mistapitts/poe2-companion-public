@@ -235,16 +235,20 @@
     // "saved build called Data" is a specific label.
     const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|may|shall|will|please|strictly|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
     const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
-    function refusesAllSavedBuilds(question) {
+    function refusesAllSavedBuilds(question,savedBuildNames) {
       const {text,excluded}=savedBuildReferences(question);
       return excluded.some(part=>{
         if (OTHER_SAVES.test(part) && NAMED_SAVE.test(text)) return false;
         if (!/\bother\b/i.test(part)) {
-          const reference=/\b(?:it|them|that|those|both|either|anything)\b/i.test(part);
-          const sharing=/\b(?:share|send|upload|transmit|include|attach|open|load|read|access|use|private|local|offline|confidential|ai|provider|model)\b/i.test(part);
-          // A decision about "it" or "both" applies to the named comparison too.
-          // A specifically named exclusion is resolved against the catalog below.
-          if ((SAVE_QUANTIFIER.test(part) || reference && sharing) && !NAMED_SAVE.test(part)) return true;
+          const reference=/\b(?:this|the\s+comparison|comparison|the\s+diff|diff|any\s+of\s+this|any\s+of\s+that|anything|it|them|that|those|both(?:\s+(?:builds?|characters?|saves?))?|either)\b/i.test(part);
+          const privacy=/\b(?:with\s+the\s+ai|to\s+the\s+ai|to\s+(?:the\s+)?(?:provider|model|gemini|claude|openai)|private|local|offline|confidential)\b/i.test(part);
+          // Before catalog access, defer an explicitly named exception. Once the
+          // catalog is known, an unresolved exclusion protects the whole comparison.
+          if (Array.isArray(savedBuildNames)) {
+            if ((reference || privacy || SAVE_CATEGORY.test(part)) && !matchSavedBuildNames(part,savedBuildNames,true).length) return true;
+          } else if (!NAMED_SAVE.test(part) && (reference || privacy &&
+              !/\b(?:keep|leave)\s+(?!(?:the|my|our|all|any|results?|data)\b)[\p{L}\p{N}][^.!?;]*\s+(?:private|local|offline|confidential)\b/iu.test(part))) return true;
+          if (SAVE_QUANTIFIER.test(part) && !NAMED_SAVE.test(part)) return true;
         }
         for (const category of part.matchAll(new RegExp(SAVE_CATEGORY,'gi'))) {
           const tail=part.slice(category.index+category[0].length).trimStart();
@@ -334,7 +338,79 @@
       return isAmbiguousCurrentComparison(withoutCombatMatchup(text),excluded,currentBuildNames,savedBuildNames);
     }
 
+    // The renderer has no Node access. Keep these normalized names in sync with hub/skill-level-types.json.
+    const coachSkillNames=new Set([
+      "abyssal apparition|abyssal pact|acidic concoction|ancestral cry|ancestral spirits|ancestral warrior totem",
+      "anchor drop|animus exchange|apocalypse|arc|arcane parry|arctic armour|arctic cyclone|arctic tomb",
+      "armour breaker|armour piercing rounds|arohongui s bloodmoon|artillery ballista|azmerian swarms|azmerian wolf",
+      "ball lightning|barrage|batwing brume|beetle swarm|bitter dead|blade of night|blade plunge",
+      "blades of the blackguard|blazing glare|blazing vortex|bleeding concoction|blessing of lunaris|blink",
+      "blood hunt|bloodied blade|bloodmoon crystals|bloodstalker|bone blast|bone cage|bone offering|boneshatter",
+      "bonespear field|bonestorm|bow shot|briarpatch|bunkerbuster|buried blade|burning effigy|cackling companions",
+      "candlemaker s incinerate|cast on minion death|chaos bolt|charged slash|charged staff|chayula s grasp",
+      "cluster grenade|cluster trap|cobra lash|coiling bolts|comet|companion 0|conduit of the stormy seas|consecrate",
+      "contagion|convalescence|covenant of beidat|covenant of ghorr|covenant of k tash|cross slash|crossbow shot",
+      "crushing earth|crushing fear|cull the weak|curtain call|cyclone|dagger stab|dancing mirages|dark effigy",
+      "dart traps|dead ringer|decompose|demon magus|despair|detonate dead|detonate living|detonating arrow|devour",
+      "disengage|dominate|dreamer s path|duplicity|earthquake|earthrend|earthshatter|echoing strikes|eclipse",
+      "electrocuting arrow|elemental expression|elemental storm|elemental sundering|elemental weakness",
+      "ember fusillade|empower medallion|encase in jade|enervating nova|enfeeble|engage|entangle|escape shot",
+      "essence drain|eternal march|eternal screams|ethereal knives|eviscerate|explosive concoction|explosive grenade",
+      "explosive shot|explosive spear|explosive transmutation|exsanguinate|eye of winter|falling thunder",
+      "fangs of agnar|fangs of frost|feast of flesh|fireball|firebolt|firestorm|flame wall|flameblast|flash grenade",
+      "flesh chunks|flicker strike|forge hammer|forge of the molten one|fortifying cry|fragmentation rounds",
+      "fragments of the past|freezing salvo|freezing shards|freezing trap|frost bomb|frost darts|frost wall",
+      "frostbolt|frostflame|frostflame nova|frozen locus|fulminating concoction|fungal terrain|furious slam",
+      "fury of the mountain|galvanic field|galvanic rounds|gas arrow|gas grenade|gathering storm|geyser|glacial bolt",
+      "glacial cascade|glacial lance|gladiator s prowess|graven stakes|grenade|grim feast|grim pillars|guillotine",
+      "haemorrhage|hailstorm rounds|hammer of the gods|hand of chayula|heart of ice|hexblast|high velocity rounds",
+      "his foul emergence|his scattering calamity|his vile intrusion|his winnowing flame|hollow form|hollow shell",
+      "holyflame link|honourbound blade|ice fragments|ice nova|ice shards|ice shot|ice strike|ice tipped arrows",
+      "icestorm|impaling blade|incendiary shot|incinerate|inevitable agony|infernal step|intimidate|into the shadows",
+      "karui standard|keeper of the flame|kelari s malediction|kelari the tainted sands|killing palm",
+      "kinetic overload|leap slam|liberator s chariot|lightless stalker|lightning arrow|lightning bolt",
+      "lightning conduit|lightning rod|lightning spear|lightning warp|living bomb|lunar assault|mace strike",
+      "magma barrier|magnetic salvo|maligaro s extraction|mana battery|mana drain|mana tempest|manifest weapon",
+      "mantra of destruction|maul|meditate|mist raven|molten blast|molten crash|molten forge|molten shower",
+      "moment of vulnerability|mountain s wake|navira the last mirage|nightmare|oil barrage|oil grenade",
+      "orb of storms|pain offering|parry|perfect draw|perfect squall|perfect strike|perforate|permafrost bolts",
+      "pestilent volley|phantasmal arrow|pinnacle of power|plasma blast|poisonburst arrow|pounce|power siphon",
+      "powered by verisium|primal strikes|profane ritual|quarterstaff strike|raging spirits|rain of arrows",
+      "rain of steel|raise husk|raise shield|raise zombie|rake|rampage|rapid assault|rapid shot|ravenous swarm|reap",
+      "redirection|reflection|refutation|rend|rending dash|repulsion|requiem|resonating shield|rhoa mount",
+      "righteous descent|rite of restoration|rolling magma|rolling slam|runic reprieve|ruzhan the blazing sword",
+      "sacrifice|sand blink|sand scour|sandblast|seething metal|shadow assault|shadow extraction|shadowstep",
+      "shard of winter|shattering concoction|shattering palm|shield charge|shield throw|shield wall|shock and awe",
+      "shockburst shards|shockchain arrow|shockwave totem|shred|shroud|siege ballista|siege cascade|siege of sands",
+      "siege of time|sigil of power|siphoning strike|skeletal arsonist|skeletal brute|skeletal cleric",
+      "skeletal frost mage|skeletal reaver|skeletal sniper|skeletal storm mage|skeletal warrior|skewer",
+      "skittering stone|skyfall|slicing winds|snap|snipe|soaring midnight|solar orb|sorcery ward|soul crystal 0",
+      "soul extraction|soul offering|soulrend|spark|spear of solaris|spear stab|spear throw|spearfield|spectre 0",
+      "spell totem|spiral volley|spiralling conspiracy|spirit of ngamahu|spirit vessel|spirits of solerai",
+      "staggering palm|stampede|starborn onslaught|storm caster|storm lance|storm wave|stormblast bolts",
+      "stormcaller arrow|stormhunt|sulphite grenade|summon infernal hound|summon squire|sunder|supercharged slam",
+      "supporting fire|sword slash|tame beast|tasalio s charge|tear through reality|temper weapon|tempest bell",
+      "tempest flurry|tempest of the snowy peaks|temporal chains|temporal rift|the stars answer|thrashing vines",
+      "thunderous impact|thunderous leap|thunderstorm|time freeze|time snap|tornado|tornado shot|toxic growth",
+      "trail of caltrops|triskelion cascade|twister|unearth|unleash|vaal standard|valako s charge|vaulting impact",
+      "verisium manifestations|vine arrow|viper strike|viper s bite|volatile dead|volcanic fissure|volcano",
+      "voltaic grenade|vulnerability|wardbound minions|wave of frost|werewolf pack|whirling assault|whirling blades",
+      "whirling slash|whirlwind lance|wild protector|wind blast|wind serpent s fury|wing blast|wither|wolf pack",
+      "worldcutter",
+    ].join('|').split('|'));
+    const BUILD_MARKER=/\b(?:saved|backups?|snapshots?|archives?|archived|previous|older|builds?|characters?|saves?)\b/i;
+    const GAME_COMPARISON=/\bcompar(?:e|ing)\s+(?:(?:the|these|those|my|our|two)\s+)*(?:skills?|gems?|supports?|items?|gear|weapons?|rings?|amulets?|flasks?|charms?|curses?|auras?|passives?|notables?|nodes?|keystones?|spells?|attacks?|minions?|mods?|stats?)\b/i;
+    function hasBuildMarker(text,excluded) {
+      return BUILD_MARKER.test(text) || excluded.some(part=>BUILD_MARKER.test(part));
+    }
+
     function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
+      if (!hasBuildMarker(text,excluded)) {
+        if (GAME_COMPARISON.test(text)) return true;
+        // Compare whole operands, so a longer label can still contain a skill name.
+        const operands=coachComparisonName(text.replace(/\u0000/g,' ')).split(/\b(?:compare|comparing|with|to|against|vs|versus|and|between|for)\b/);
+        if (operands.some(part=>coachSkillNames.has(part.trim().replace(/^(?:(?:my|our|the|current|equipped|active) )+/,'')))) return true;
+      }
       if (!SAVE_QUALIFIER.test(text) && /\bwhich\s+(?:skill|gem|support|weapon|item|flask|charm|ring|amulet|curse|aura|setup)\b/i.test(text)) return true;
       if (!Array.isArray(currentBuildNames) || !currentBuildNames.length) return false;
       if (!/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i.test(text)) return false;
@@ -394,12 +470,8 @@
     }
 
     function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuildNames}={}) {
-      if (refusesAllSavedBuilds(question)) return false;
+      if (refusesAllSavedBuilds(question,savedBuildNames)) return false;
       const {text,excluded}=savedBuildReferences(question);
-      // Once the catalog is available a refusal must resolve to a specific save
-      // before it can be treated as narrower than the whole category.
-      if (Array.isArray(savedBuildNames) && excluded.some(part=>SAVE_CATEGORY.test(part) &&
-          !/\bother\b/i.test(part) && !matchSavedBuildNames(part,savedBuildNames,true).length)) return false;
       const scoped=withoutCombatMatchup(text);
       if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
       const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
@@ -417,24 +489,68 @@
       return [...new Set(savedBuildReferences(question).excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)))];
     }
 
+    function savedNameCatalog(savedBuildNames) {
+      const names = new Map();
+      for (const raw of array(savedBuildNames).slice(0, 500)) {
+        const item = typeof raw === 'string' ? raw : raw?.characterName;
+        const label = safeLabel(item);
+        const key = normalizeSavedBuildKey(label);
+        if (!key) continue;
+        const group = names.get(key) || new Set();
+        group.add(label);
+        names.set(key, group);
+      }
+      return names;
+    }
+
+    const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|‘(?:[^’\r\n]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}]))/gu;
+    // Resolve list boundaries before consulting the catalog. A missing entry
+    // consumes its entire slot and cannot lend its prefix to another mention.
+    function pluralSavedTargets(text,savedBuildNames) {
+      const masked=text.replace(LABEL_QUOTES,quoted=>'_'.repeat(quoted.length));
+      const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled))\s+/gi)];
+      if (!markers.length) return null;
+      const catalog=savedNameCatalog(savedBuildNames), found=new Set();
+      for (const marker of markers) {
+        let start=marker.index+marker[0].length;
+        const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s+(?:and|or|&|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
+        boundary.lastIndex=start;
+        for (const end of masked.matchAll(boundary)) {
+          const slot=text.slice(start,end.index).trim();
+          if (/^(?:(?:my|our|the|this)\s+)?(?:current|equipped|active|live)\b|\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|deals?|hits?|uses?|gives?|loses?|costs?|requires?)\b/i.test(masked.slice(start,end.index))) break;
+          const candidates=[...(catalog.get(normalizeSavedBuildKey(slot)) || [])];
+          const quoted=/^["'‘“]/.test(slot);
+          const exact=candidates.filter(label=>literalLabel(label)===(quoted ? slot.slice(1,-1).trim() : slot));
+          const resolved=quoted || exact.length ? exact : candidates;
+          if (resolved.length===1) found.add(resolved[0]);
+          if (!end.groups.join) break;
+          start=end.index+end[0].length;
+        }
+      }
+      return [...found];
+    }
+
     function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
       if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
       const {text,excluded}=savedBuildReferences(question);
       const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
       const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
-      const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
       const asked=text.toLowerCase().replace(/[\r\n]/g,'\u0000').replace(/\s+/g,' ');
+      const targets=pluralSavedTargets(asked,savedBuildNames);
+      if (targets) return targets.filter(name=>!refused.has(name));
+      const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
+      const allowSkillNames=hasBuildMarker(text,excluded);
       const parts=savedComparisonParts(asked);
       const masked=maskCurrentPhrases(asked);
       const explicit=SAVE_QUALIFIER.test(asked);
       const explicitTarget=/\b(?:(?:saved|archived|backup|snapshot)\s+(?:builds?|characters?|saves?)|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled))\s+["'‘“\[]?[\p{L}\p{N}]/iu.test(asked);
       const namedTargets=new Set();
-      let savedEnd=-1, plural=false;
+      let savedEnd=-1;
       // Rank each occurrence after resolving overlapping labels. A later explicit
       // mention can promote a name, but a refusal vetoes every occurrence.
       const tiers=[new Set(),new Set(),new Set()];
       matchSavedBuildNames(asked,savedBuildNames,false,(name,index,end)=>{
-        if (masked[index]!==asked[index]) return;
+        if (masked[index]!==asked[index] || !allowSkillNames && coachSkillNames.has(coachComparisonName(name))) return;
         const part=parts.find(row=>row.start<=index && index<row.end);
         const local=current.has(coachComparisonName(name));
         if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
@@ -443,14 +559,13 @@
         const prefix=asked.slice(part?.start ?? 0,index);
         const direct=/\b(?:(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\s+)["'‘“\[]?$/i.test(prefix);
         const joiner=savedEnd<0 ? '' : asked.slice(savedEnd,index).replace(/^["'’”\]]|["'‘“\[]$/g,'').trim();
-        const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner) || plural && /^(?:with|to|against|vs\.?|versus)$/.test(joiner);
+        const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner);
         // A new subject can follow the same conjunction as a list of saves.
-        if (listed && !direct && ((!plural && local && /^,\s*and$/.test(joiner)) ||
+        if (listed && !direct && ((local && /^,\s*and$/.test(joiner)) ||
             /^["'’”\]]?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|deals?|hits?|uses?|gives?|loses?|costs?|requires?)\b/i.test(asked.slice(end)))) return;
         if (!direct && !/\b(?:saved|build|character|called|named)\s+$/i.test(prefix) &&
             /^\s+(?:gem|skill|support|aura|curse|flask|charm|ring|amulet|weapon|wand|staff|bow|shield|helmet|boots|gloves|belt|jewel|passive|node|notable|keystone)\b/i.test(asked.slice(end))) return;
         if (direct || listed) {
-          if (direct) plural=/\b(?:builds|characters|saves)\s+(?:(?:called|named|titled|labelled|labeled)\s+)?["'‘“\[]?$/i.test(prefix);
           savedEnd=end;
           if (!refused.has(name)) namedTargets.add(name);
           return;
@@ -470,17 +585,8 @@
       const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)];
       // Quotation marks bind the entire target. Apostrophes inside names and
       // contractions are not opening or closing delimiters.
-      const quotes=[...literal.matchAll(/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|‘(?:[^’\r\n]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}]))/gu)];
-      const names = new Map();
-      for (const raw of array(savedBuildNames).slice(0, 500)) {
-        const item = typeof raw === 'string' ? raw : raw?.characterName;
-        const label = safeLabel(item);
-        const key = normalizeSavedBuildKey(label);
-        if (!key) continue;
-        const group = names.get(key) || new Set();
-        group.add(label);
-        names.set(key, group);
-      }
+      const quotes=[...literal.matchAll(LABEL_QUOTES)];
+      const names=savedNameCatalog(savedBuildNames);
       const candidates = [];
       for (const [key, matches] of names) {
         const needle = key.split(' ');

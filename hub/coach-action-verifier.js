@@ -296,7 +296,6 @@ function passiveTargets(masked,labels) {
     .replace(/^[("'“‘]+|[.!?;)"'”’]+$/g,'').trim().replace(/\s+(?:passive|keystone|notable|node)$/i,''))
     .map(part=>labels.get(part) || part);
 }
-const matchesPassive=(proposed,kind,node)=>node && proposed.some(row=>row.kind===kind && row.nodeName && key(row.nodeName)===key(node));
 
 function passiveSwap(text,names) {
   const value=text.replace(ADVISORY_PREFIX,'');
@@ -841,9 +840,14 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
   const names=()=>knownPassives ||= new Set([...passiveNames(build),...proposed.map(row=>row.nodeName)].filter(Boolean));
   const allocatedNames=new Set([build,build?.passives].flatMap(source=>
     array(source?.allocatedPassives).filter(row=>row?.allocated!==false).map(row=>key(named(row)))).filter(Boolean));
+  const measuredPassive=(kind,node)=>{
+    const row=proposed.find(row=>row.kind===kind && row.nodeName && key(row.nodeName)===key(node));
+    if (row) actions.push(row);
+    return Boolean(row);
+  };
   const checkPassivePlan=(required,requestedSets)=>{
     for (const set of requestedSets) structuralSets.add(set);
-    if (!required.length || required.some(([kind,node])=>!matchesPassive(proposed,kind,node))) unverifiedPassives=true;
+    if (!required.length || required.some(([kind,node])=>!measuredPassive(kind,node))) unverifiedPassives=true;
   };
   for (const {safe,list,bullet,table,tableGear,passive,passiveSection,requestedSets} of answerInstructions(unwrapAdviceLines(lines))) {
     if (passive) {
@@ -1068,8 +1072,8 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
       if (swap) {
         for (const set of requestedSets) structuralSets.add(set);
         if (!swap.remove.length || !swap.add.length ||
-            swap.remove.some(node=>!matchesPassive(proposed,'passive_remove',node)) ||
-            swap.add.some(node=>!matchesPassive(proposed,'passive_add',node))) unverifiedPassives=true;
+            swap.remove.some(node=>!measuredPassive('passive_remove',node)) ||
+            swap.add.some(node=>!measuredPassive('passive_add',node))) unverifiedPassives=true;
         continue;
       }
     }
@@ -1234,6 +1238,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
             else relevant.push(measured[0]);
           }
         }
+        actions.push(...relevant);
         // A removal is inferred only when there is one positively identified equipped slot.
         if (!relevant.length && candidates.length===1 && explicit.length<=1 && GEAR_REMOVAL.test(safe) &&
             !/\b(?:replace|swap|switch|for|with|instead)\b/i.test(safe)) {
@@ -1276,7 +1281,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
           /^(?:refund|deallocate|unspec|(?:re)?spec\s+(?:out|from)|(?:pull|take)\s+(?:points?\s+)?out|cut|ditch|anoint)/.test(verb)) unverifiedPassives=true;
       else needsReview.push('passive');
     }
-    else if (!targetsInPlan.length || targetsInPlan.some(node=>!matchesPassive(proposed,kind,node))) {
+    else if (!targetsInPlan.length || targetsInPlan.some(node=>!measuredPassive(kind,node))) {
       unverifiedPassives=true;
     }
   }
@@ -1536,20 +1541,38 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
 // Restrictions and other instructions apply only to the text that contains them.
 // Retain the main plan's measurements, but report risks from every visible choice.
 function verifyCoachRecommendations(options={}) {
-  const result=verifyPlan(options);
   const {answer,summaries,alternatives}=options;
-  const other=new Set([answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
-  // A structured reassignment only applies to its own plan. Check visible
-  // advice on the equipped sets unless the player can see the restriction.
-  if (array(options.changes ?? answer?.changes).some(change=>change?.restrictToWeaponSets))
-    other.add(typeof answer==='string' ? answer : answer?.answer ?? answer?.text);
-  const warnings=new Map(result.warnings.map(w=>[w.code+':'+w.message,w]));
-  for (const text of other) {
+  const written=typeof answer==='string' ? answer : answer?.answer ?? answer?.text;
+  const changes=options.changes ?? answer?.changes;
+  const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
+  const checks=[];
+  const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
+  if (hasChanges) checks.push(verifyPlan({...options,answer:'',changes}));
+  for (const text of visible) {
     if (typeof text!=='string' || !text.trim()) continue;
-    const extra=verifyPlan({...options,answer:text,changes:[]});
-    for (const w of extra.warnings) warnings.set(w.code+':'+w.message,w);
+    const prose=verifyPlan({...options,answer:text,changes:[]});
+    checks.push(prose);
+    // A separate gear or passive edit can invalidate a recommended gem.
+    // Test the dependency as an additional scenario, without passing any
+    // structured fields into the text check or overriding either verdict.
+    if (text===written && prose.gemTargets.length && array(changes).some(row=>['gear_swap','passive_remove'].includes(row?.kind))) {
+      const edits=changes.filter(row=>row?.kind!=='gem_level');
+      checks.push(verifyPlan({...options,answer:'',changes:[...edits,...prose.gemTargets]}));
+    }
   }
-  return {...result,ok:!warnings.size,blockRecommendations:warnings.size>0,warnings:[...warnings.values()]};
+  if (!checks.length) checks.push(verifyPlan({...options,answer:'',changes:[]}));
+  const warnings=new Map();
+  for (const check of checks) for (const w of check.warnings) {
+    // Keep a single warning per slot with all reasons the item is unverified.
+    const slot=w.code==='gear_unverified' && /^(.+?) is (?:named in the advice|not a proven upgrade)/.exec(w.message)?.[1];
+    const id=w.code+':'+(slot || w.message);
+    const previous=warnings.get(id);
+    if (!previous) warnings.set(id,w);
+    else if (!previous.message.includes(w.message)) warnings.set(id,{...w,message:previous.message+' '+w.message});
+  }
+  const blocked=checks.some(check=>check.blockRecommendations);
+  const {gemTargets,...result}=checks[0];
+  return {...result,ok:!blocked,blockRecommendations:blocked,warnings:[...warnings.values()]};
 }
 
 function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,coachingWeaponSet}) {
@@ -1564,7 +1587,7 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
     if (slot && (!Object.hasOwn(worn,slot) || /^(?:weapon|ring|tree jewel)\s+\d/i.test(label))) worn[slot]=item;
   }
   const gems=observedGems(data,lookups);
-  const supplied=changes ?? answer?.changes;
+  const supplied=changes;
   const list=array(supplied);
   const known=list.slice(0,50).map(row=>{
     const action=structured(row,activeSet);
@@ -1580,8 +1603,21 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
   const warnings=[];
   const warn=(code,message,extras={})=>warnings.push({code,message,...extras});
   if ((supplied!==undefined&&!Array.isArray(supplied))||list.length>50||known.some(row=>!row)) warn('unstructured_advice','Some proposed changes could not be checked. Ask the Coach to list the exact changes.');
+  const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24);
+  // Resolve item and passive names in prose against the local PoB results.
+  // Candidate names alone prove nothing. The exact plan still has to pass measures().
+  const candidates=new Map();
+  if (answer) for (const receipt of receipts) {
+    if (!verifiedReceipt(receipt,owner)) continue;
+    const proof=receipt.data || receipt;
+    if (proof.source!=='pob2') continue;
+    for (const row of array(proof.changes).slice(0,50)) {
+      const action=structured(row,proof.measuredWeaponSet);
+      if (action && action.kind!=='gem_level') candidates.set(signature(action),action);
+    }
+  }
   const structure=known.filter(Boolean);
-  const prose=suggestedInText(answer,gems,worn,structure,data,activeSet);
+  const prose=suggestedInText(answer,gems,worn,[...candidates.values()],data,activeSet);
   const {gemSetEdits}=prose;
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
   for (const kind of [...new Set(prose.needsReview)]) warn('unstructured_advice',
@@ -1599,20 +1635,6 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
     const conflicting=prior?.restrictionConflict || restrictions.length===2 && restrictions[0].join(',')!==restrictions[1].join(',');
     mapped.set(id,conflicting?{...row,restrictedSets:undefined,restrictionConflict:true}:
       restrictions.length?{...row,restrictedSets:restrictions[0]}:row);
-  }
-  const targetedGemActions=new Map();
-  for (const row of prose.actions) if (row.kind==='gem_level') {
-    const same=structure.filter(s=>s.kind==='gem_level'&&key(s.name)===key(row.name)&&s.level===row.level);
-    if (row.requestedSets?.length && same.length===1) {
-      const exact=same[0], id=signature(exact);
-      const prior=targetedGemActions.get(id)?.requestedSets || [];
-      targetedGemActions.set(id,{...exact,...mapped.get(id),requestedSets:[...new Set([...prior,...row.requestedSets])].sort()});
-      mapped.delete(signature(row));
-    } else if (!row.requestedSets?.length && row.groupIndex==null && same.some(s=>s.groupIndex!=null)) mapped.delete(signature(row));
-  }
-  for(const [id,action] of targetedGemActions) {
-    mapped.delete(id);
-    mapped.set(signature(action),action);
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
@@ -1673,7 +1695,6 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
     .filter(level=>safeInt(level,1,100)));
   const characterLevel=[measuredLevels.size===1?[...measuredLevels][0]:null,labAttributes?.characterLevel,
     data.level,data.characterLevel].find(level=>safeInt(level,1,1000));
-  const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24);
 
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
@@ -1843,7 +1864,9 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
     }
   }
   const distinct=[...new Map(warnings.map(w=>[w.code+':'+w.message,w])).values()];
-  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length,
+  const gemTargets=actions.filter(row=>row.kind==='gem_level')
+    .map(row=>({kind:row.kind,gemName:row.name,targetLevel:row.level}));
+  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, gemTargets,
     characterBaseline:{level:characterLevel,...(evaluatedGemSets.size===1?baselineForSet([...evaluatedGemSets][0]):current)},
     postChangeAttributes:post.values,
     attributesMeasured:!!measurement, warnings:distinct};
