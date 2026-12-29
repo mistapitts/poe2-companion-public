@@ -16,6 +16,7 @@ test('only the main Edit Goals control remains; settings use two columns and a r
   assert.doesNotMatch(html, /id="build-(?:goal|intake)-edit-btn"/);
   // Personal Settings says it all; no section repeats whose settings they are.
   assert.doesNotMatch(html + app, /Your PC Only/);
+  assert.doesNotMatch(html + app, /Only Affects Your PC/);
   assert.doesNotMatch(html + css, /settings-scope-badge/);
   assert.match(css, /\.settings-scope-grid\s*\{[^}]*grid-template-columns:repeat\(2,/);
   assert.match(css, /@media \(max-width:850px\).*settings-scope-grid\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
