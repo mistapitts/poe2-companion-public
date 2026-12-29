@@ -248,7 +248,7 @@ function coachComparisonBuild(saved,label) {
     const parsed=parsePobXml(xml,{characterNameHint:label,overrideCharacterName:label});
     if (!parsed || parsed.characterName!==label || parsed.parserVersion!==POB_PARSER_VERSION) return saved;
     const edits=applyPendingQuickEdits(parsed,{gear:pendingQuickGear(saved,parsed),skills:pendingQuickSkills(saved)});
-    return {...saved,...parsed,equipped:edits.equipped,skills:edits.skills,characterName:label};
+    return {...saved,...parsed,stats:{...parsed.stats,...saved.stats},equipped:edits.equipped,skills:edits.skills,characterName:label};
   } catch {return saved;}
 }
 
@@ -403,7 +403,16 @@ function projectCoachSavedSnapshot(saved,label) {
   const mainActiveSkillName=coachLine(selected ? savedMainActiveSkillName(selected,mainActiveSkill,
     saved.mainActiveSkillName || selected.mainActiveSkillName,reviewedSet) : saved.mainActiveSkillName,100);
   const version=coachNumber(saved.parserVersion,1,1000);
-  const snapshot={characterName:label,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
+  // Project only numeric sheet values. Saved metadata and raw XML stay local.
+  const stats=Object.fromEntries([
+    'combinedDps','fullDps','totalDps','dps','averageHit','averageDamage','totalEhp','ehp','life','energyShield','es',
+    'mana','manaUnreserved','spirit','spiritUnreserved','armour','evasion','blockChance','spellBlockChance',
+    'fireRes','coldRes','lightningRes','chaosRes','fireResMax','coldResMax','lightningResMax','chaosResMax',
+    'fireResOverCap','coldResOverCap','lightningResOverCap','chaosResOverCap','str','dex','int','strength','dexterity','intelligence',
+    'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','hitChance','speed','moveSpeedPct',
+  ].flatMap(key=>Number.isFinite(saved.stats?.[key])?[[key,saved.stats[key]]]:[]));
+  if (typeof saved.stats?.chaosImmune==='boolean') stats.chaosImmune=saved.stats.chaosImmune;
+  const snapshot={characterName:label,stats,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     ...(version===undefined?{}:{parserVersion:version}),...(saved.coachMutationEvidence===1?{coachMutationEvidence:1}:{}),
     ...(mainSocketGroup===undefined?{}:{mainSocketGroup}),...(mainSkillName?{mainSkillName}:{}),
     ...(mainActiveSkill===undefined?{}:{mainActiveSkill}),...(mainActiveSkillName?{mainActiveSkillName}:{}),

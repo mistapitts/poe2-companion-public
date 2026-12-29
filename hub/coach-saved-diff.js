@@ -329,7 +329,7 @@ function isCurrentBuildComparison(question,currentBuildNames,savedBuildNames) {
 const coachSkillNames=new Set(Object.keys(require('./skill-level-types.json')).map(coachComparisonName));
 const BUILD_MARKER=/\b(?:saved|backups?|snapshots?|archives?|archived|previous|older|builds?|characters?|saves?)\b/i;
 const EXPLICIT_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old)\b|\b(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\b/i;
-const METRIC_COMPARISON=/\bcompar(?:e|ing)\s+(?:the\s+|my\s+|our\s+)?(?:dps|damage|clear(?:\s+speed)?|stats?|performance|output|value|numbers?|scaling|synergy|cost|spirit)\s+(?:of|between)\b/i;
+const METRIC_COMPARISON=/\bcompar(?:e|ing)\s+(?:the\s+|my\s+|our\s+)?(?:dps|damage|gear|equipment|items?|passives?|tree|skills?|gems?|defen[cs]es?|survivability|clear(?:\s+speed)?|stats?|performance|output|value|numbers?|scaling|synergy|cost|spirit)\s+(?:of|between)\b/i;
 const GAME_TERM=/\b(?:skills?|gems?|supports?|items?|gear|weapons?|rings?|amulets?|flasks?|charms?|curses?|auras?|passives?|notables?|nodes?|keystones?|spells?|attacks?|minions?|mods?|stats?|life|mana|energy\s+shield|es|spirit|armou?r|evasion|resistances?|costs?|dps|damage)\b/i;
 const GAME_COMPARISON=new RegExp(String.raw`\bcompar(?:e|ing)\s+(?:(?:the|these|those|my|our|two|current|equipped)\s+)*`+GAME_TERM.source,'i');
 const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|but)\b|[—–])\s+(?=(?:explain|tell|show|check|help|describe|say|fix|solve|diagnose|how|why|which|what|where|when|should|can|do|does|is|are)\b)/i;
@@ -1002,7 +1002,35 @@ function passiveShape(build) {
     complete:(count!==undefined ? count===ids.size : ids.size>0) && !receipt.truncated && !receipt.localSizeLimit && !build?.localSizeLimit?.omittedNodeIds?.length};
 }
 
-function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
+// Use only names already resolved by the consent-aware matcher. A current
+// character named as an operand keeps the ordinary saved-to-current comparison.
+function comparesTwoSaves(question,names,active) {
+  if (names.length!==2) return false;
+  const {text}=savedBuildReferences(question);
+  const clause=maskSavedLabels(text,names);
+  return DIRECT_COMPARISON.test(clause) &&
+    !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
+    !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
+    !(active && matchSavedBuildNames(clause,[active]).length);
+}
+
+function savedStatsLine(name,build) {
+  const stats=build?.stats?.stats ?? build?.stats ?? {};
+  const fields=[
+    ['DPS','combinedDps','dps','fullDps','totalDps'],['Average hit','averageHit','averageDamage'],
+    ['EHP','totalEhp','ehp'],['Life','life'],['ES','energyShield','es'],['Mana','mana'],['Spirit','spirit'],
+    ['Armour','armour'],['Evasion','evasion'],['Block','blockChance'],
+    ['Fire res','fireRes'],['Cold res','coldRes'],['Lightning res','lightningRes'],['Chaos res','chaosRes'],
+    ['Str','str','strength'],['Dex','dex','dexterity'],['Int','int','intelligence'],
+  ];
+  const values=fields.flatMap(([label,...keys])=>{
+    const value=keys.map(key=>stats[key]).find(Number.isFinite);
+    return value===undefined ? [] : [label+' '+value+(/ res$|^Block$/.test(label)?'%':'')];
+  });
+  return name+': '+(values.join(', ') || 'no saved stats reported')+'.';
+}
+
+function diffBuildsForCoach(activeBuild, savedBuild, savedName, comparedName) {
   const label=quote(safeLabel(savedName) || safeLabel(savedBuild?.characterName) || 'the saved build');
   const {gear,flasks,statusIncomplete,mutationIncomplete}=diffGear(activeBuild,savedBuild);
   const active=passiveShape(activeBuild), saved=passiveShape(savedBuild);
@@ -1037,7 +1065,10 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   const unchanged=[gear.unchanged.length?'gear: '+display(gear.unchanged,6):'',flasks.unchanged.length?'flasks: '+display(flasks.unchanged,6):'',
     skills.unchanged.length?'skills: '+display(skills.unchanged,6):'',sharedWithoutMoves?sharedWithoutMoves+' allocated passives with the same assignments':'',
     unchangedNotables.length?'notables: '+display(unchangedNotables):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
-  const lines=['Compared with '+label+' (saved → current, using the reported details).'];
+  const other=quote(safeLabel(comparedName));
+  const direction=other ? label+' → '+other : 'saved → current';
+  const lines=other ? [label+' vs '+other+' ('+direction+').',savedStatsLine(label,savedBuild),savedStatsLine(other,activeBuild)]
+    : ['Compared with '+label+' (saved → current, using the reported details).'];
   if (statusIncomplete || mutationIncomplete || skills.gemSetsIncomplete)
     lines.push('Re-import the older build to compare '+[statusIncomplete?'modifier status':'',
       mutationIncomplete?'mutation status':'',
@@ -1064,8 +1095,8 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
   lines.push('Allocated passives: '+(saved.count ?? 'unknown')+' → '+(active.count ?? 'unknown')+'; '+ids.shared.length+' shared'+
     (complete?' ('+ids.added.length+' added, '+ids.removed.length+' removed).':'; missing rows are not treated as removed.'));
   for (const [title,delta] of [['Notables',notables],['Anoints',anoints]]) {
-    if (delta.added.length) extras.push(title+' found only in the current details: '+display(delta.added)+'.');
-    if (delta.removed.length) extras.push(title+' found only in the saved details: '+display(delta.removed)+'.');
+    if (delta.added.length) extras.push(title+' found only in '+(other || 'the current details')+': '+display(delta.added)+'.');
+    if (delta.removed.length) extras.push(title+' found only in '+(other ? label : 'the saved details')+': '+display(delta.removed)+'.');
   }
   const summary=lines.join('\n');
   const unchangedTitle='Unchanged from '+label+': ';
@@ -1080,4 +1111,4 @@ function localOnlyResponse() {
   return {ok:true,localOnly:true,submitted:false,answer,reply:answer,modelLabel:'Local only',simRequests:[]};
 }
 
-module.exports = { refusesOffPcData, localOnlyResponse, refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+module.exports = { refusesOffPcData, localOnlyResponse, refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, comparesTwoSaves, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

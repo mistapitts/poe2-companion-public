@@ -166,18 +166,22 @@ end
 -- Extract the mechanic from the unshortened built-in description, not the display excerpt.
 local function frenzyChargeSpender(value)
   if type(value) ~= "string" then return false end
-  for raw in value:sub(1, 16000):lower():gmatch("[^.!?;\r\n]+") do
+  for raw in value:sub(1, 16000):lower():gsub(",%s+and%s+", ";"):gmatch("[^.!?;\r\n]+") do
     local clause = raw:gsub("^%s+", ""):gsub("^supported skills?%s+", ""):gsub("^this skill%s+", "")
       :gsub("^the skill%s+", ""):gsub("^it%s+", ""):gsub("^will%s+", ""):gsub("^can%s+", "")
       :gsub("^also%s+", ""):gsub("^always%s+", "")
     local rest = clause:match("^consumes?%s+(.+)$") or clause:match("^spends?%s+(.+)$")
+      or clause:match("^expends?%s+(.+)$") or clause:match("^expended%s+(.+)$")
+      or clause:match("^consumed%s+(.+)$") or clause:match("^spent%s+(.+)$")
     local consuming = clause:match("^consuming%s+(.+)$") or clause:match("^spending%s+(.+)$")
+      or clause:match("^expending%s+(.+)$")
     local function spendText(text)
       return text:gsub("^up to%s+", ""):gsub("^all%s+", ""):gsub("^a%s+", "")
         :gsub("^an%s+", ""):gsub("^one%s+", ""):gsub("^your%s+", ""):gsub("^%d+%s+", "")
     end
     if rest and spendText(rest):match("^frenzy charges?%f[%A]") then return true end
     if consuming then
+      if spendText(consuming):match("^frenzy charges?%s*$") then return true end
       local suffix = spendText(consuming):match("^frenzy charges?%s+(.+)$")
       if suffix and (suffix:match("^causes?%f[%A]") or suffix:match("^allows?%f[%A]") or
         suffix:match("^empowers?%f[%A]") or suffix:match("^to%s+")) then return true end

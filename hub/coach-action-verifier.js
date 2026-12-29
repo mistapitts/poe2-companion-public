@@ -240,7 +240,8 @@ function structured(raw,weaponSet=1) {
     const itemName=named(raw.itemName || raw.toItemName || raw.replaceWith || raw.item);
     const fromName=named(raw.fromItemName || raw.fromName);
     if (!slot||(!itemName&&raw.remove!==true)) return null;
-    return {kind,slot,itemName,fromName,...(raw.weaponSet?{weaponSet:Number(raw.weaponSet)}:{}),remove:raw.remove===true};
+    const incoming=object(raw.item) ? raw.item : object(raw.incomingItem) ? raw.incomingItem : raw;
+    return {kind,slot,itemName,fromName,incoming,...(raw.weaponSet?{weaponSet:Number(raw.weaponSet)}:{}),remove:raw.remove===true};
   }
   const nodeName=named(raw.nodeName || raw.passiveName || raw.node);
   const id=raw.nodeId==null?'':String(raw.nodeId);
@@ -282,8 +283,15 @@ const signature = action => {
 };
 // Receipts put the set on the measurement envelope. Keep it in the
 // recommendation key, then match only the changes for that measurement.
-const actionKey=action=>action.kind==='gear_swap' ? JSON.stringify([signature(action),action.weaponSet]) : signature(action);
-const planForSet=(rows,set)=>rows.filter(row=>row.kind!=='gear_swap' || !row.weaponSet || row.weaponSet===set);
+const actionSets=row=>[...new Set([].concat(row.weaponSet ?? row.weaponSets ?? [])
+  .filter(set=>[1,2,3,'1','2','3'].includes(set)).map(Number))].sort();
+const requestedSets=rows=>new Set(rows.flatMap(actionSets));
+const actionKey=row=>row.kind==='gem_level' ? signature(row) : JSON.stringify([signature(row),actionSets(row)]);
+const appliesToSet=(row,set)=>{
+  const sets=actionSets(row);
+  return !sets.length || sets.includes(set);
+};
+const planForSet=(rows,set)=>rows.filter(row=>appliesToSet(row,set));
 
 let shippedPassives=null;
 /** The names of passives this character has, and of those in the shipped game data. */
@@ -1406,7 +1414,7 @@ function gemRequirementPassives(build,set,removed=new Set()) {
 
 // Item-local requirements ("Has no Attribute Requirements") do not apply to gems.
 // Count each physical roll once, even when a receipt also carries its raw item text.
-function equippedGemRules(worn,set,removed) {
+function equippedGemRules(worn,set,removed,changes,measurement) {
   let reduced=0, waived=false;
   const clean=row=>{
     if (row?.enabled===false || row?.active===false) return '';
@@ -1414,10 +1422,8 @@ function equippedGemRules(worn,set,removed) {
     return one(line,240).replace(/^(?:\{(?!disabled)[^{}]+\}\s*)+/i,'');
   };
   const applies=/^(?:equipment\s+and\s+|equipped\s+)?(?:skill\s+)?gems?\s+have\s+(?:no|(\d+(?:\.\d+)?)%\s+(reduced|increased))\s+attribute requirements?\b/i;
-  for (const [slot,item] of Object.entries(worn)) {
-    const bound=coachWeaponSet(slot);
-    if (!item || removed.has(slot) || item.equipped===false || item.enabled===false || item.active===false ||
-        (bound ? bound!==set : item.weaponSetActive===false)) continue;
+  const rollsOf=item=>{
+    if (!item) return [];
     const lines=coachItemModLines(item,clean,40,{includeEnchants:true});
     const raw=item.raw ?? item.rawText ?? item.itemText;
     const extra=[item.explicit,item.implicit,raw].flatMap(value=>typeof value==='string'
@@ -1431,10 +1437,34 @@ function equippedGemRules(worn,set,removed) {
         listed.add(match[0].toLowerCase());
       }
     }
+    return rolls;
+  };
+  const apply=rolls=>{
     for (const [,percent,way] of rolls) {
       if (!percent) waived=true;
       else reduced+=(/^reduced$/i.test(way)?1:-1)*Number(percent);
     }
+  };
+  for (const [slot,item] of Object.entries(worn)) {
+    const bound=coachWeaponSet(slot);
+    if (!item || removed.has(slot) || item.equipped===false || item.enabled===false || item.active===false ||
+        (bound ? bound!==set : item.weaponSetActive===false)) continue;
+    apply(rollsOf(item));
+  }
+  for (const row of changes) {
+    const bound=coachWeaponSet(row.slot);
+    if (row.kind!=='gear_swap' || row.remove || !appliesToSet(row,set) || bound && bound!==set) continue;
+    // The proof and the recommendation may describe the very same roll.
+    // Prefer the measured item, then supplied item text, then fixed unique mods.
+    const measured=measurement?.incoming.find(item=>item.slot===row.slot);
+    let rolls=rollsOf(measured?.incoming);
+    if (!rolls.length) rolls=rollsOf(row.incoming);
+    if (!rolls.length) {
+      const unique=array(require('../overlay/coach/catalog-1_0.json').uniques).find(([name,base,type])=>
+        key(type)===key(row.slot) && [key(name),key(name+' '+base)].includes(key(row.itemName)));
+      if (unique) rolls=rollsOf({mods:unique[4]});
+    }
+    apply(rolls);
   }
   return {reduced,waived};
 }
@@ -1564,7 +1594,7 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
   if (changes.some(action=>action.kind.startsWith('passive_')) && proof.measurementType==='whole_item') return null;
   const measured=array(proof.changes).map(row=>structured(row,proof.measuredWeaponSet));
   if (measured.length!==changes.length || measured.some(row=>!row ||
-      row.kind==='gear_swap' && row.weaponSet && row.weaponSet!==activeSet)) return null;
+      !appliesToSet(row,activeSet))) return null;
   const required=changes.map(signature).sort(), actual=measured.map(signature).sort();
   if (!actual.every((id,i)=>id===required[i])) return null;
   const withEs=value=>{
@@ -1657,7 +1687,7 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
     [...skillsAfter.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>[id,row.enabled,row.value,row.metric]),
     [...uniqueLoss].sort(), [...uniqueGain].sort(),
   ]);
-  return {after,regressions:uniqueLoss,gains:uniqueGain,outcome,
+  return {after,incoming:measured.filter(row=>row.kind==='gear_swap'),regressions:uniqueLoss,gains:uniqueGain,outcome,
     weaponSet:[1,2,3].includes(proof.measuredWeaponSet)?proof.measuredWeaponSet:null};
 }
 
@@ -1775,10 +1805,10 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
-  const removedRules=new Set(structural.filter(row=>row.kind==='passive_remove').flatMap(row=>
+  const removedRules=set=>new Set(planForSet(structural,set).filter(row=>row.kind==='passive_remove').flatMap(row=>
     [gemRequirementPassiveKind(row.nodeId),gemRequirementPassiveKind(row.nodeName)]).filter(Boolean));
-  const slots=structural.filter(row=>row.kind==='gear_swap').map(row=>row.slot);
-  const displaced=new Set([...slots,...prose.displacedSlots]);
+  const displacedOn=set=>new Set([...planForSet(structural,set).filter(row=>row.kind==='gear_swap').map(row=>row.slot),
+    ...prose.displacedSlots]);
   const conflict = [1,2,3].some(set=>{
     const assigned=planForSet(structural,set).filter(row=>row.kind==='gear_swap').map(row=>row.slot);
     return new Set(assigned).size!==assigned.length;
@@ -1843,12 +1873,12 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
-  const requestedGearSets=new Set(fromGear.map(row=>row.weaponSet).filter(Boolean));
-  const scoped=requestedGearSets.size===1 ? [...requestedGearSets][0] :
-    !requestedGearSets.size && shared && swapScope?.id===swapId ? swapScope.set : null;
+  const requested=requestedSets(structural);
+  const scoped=requested.size===1 ? [...requested][0] :
+    !requested.size && shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   const allSets=shared && !scoped;
-  const multiSet=requestedGearSets.size>1;
+  const multiSet=requested.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
   const matches=new Map(), ambiguousSets=new Set();
@@ -1857,7 +1887,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     for (const row of receipts) {
       const proof=row?.data || row;
       const set=proof?.measuredWeaponSet===undefined ? savedSet : proof.measuredWeaponSet;
-      if (![1,2,3].includes(set) || (multiSet ? !requestedGearSets.has(set) : set!==proofSet && !allSets)) continue;
+      if (![1,2,3].includes(set) || (multiSet ? !requested.has(set) : set!==proofSet && !allSets)) continue;
       const plan=planForSet(structural,set);
       const result=measures(row,plan,owner,baselineForSet(set),worn,gems,data.measurementKey,characterLevel,set);
       if (result) {
@@ -1872,8 +1902,8 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     }
   }
   const ambiguous=ambiguousSets.size>0;
-  const missingSet=[...requestedGearSets,...prose.structuralSets].some(set=>!matches.has(set));
-  const measurement=ambiguous || missingSet ? null : matches.get(multiSet ? Math.min(...requestedGearSets) : proofSet);
+  const missingSet=[...requested,...prose.structuralSets].some(set=>!matches.has(set));
+  const measurement=ambiguous || missingSet ? null : matches.get(multiSet ? Math.min(...requested) : proofSet);
   if (prose.unverifiedPassives && !structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified',
     'Check the exact passive changes in Path of Building before presenting them as an upgrade.');
   if (structural.length&&!measurement) {
@@ -1896,6 +1926,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   function attributesAfter(base,set,proof) {
     const values=Object.fromEntries(ATTR.map(attr=>[attr,proof?attribute(proof.after,attr):attribute(base,attr)]));
     const needsExact=new Set();
+    const displaced=displacedOn(set);
     if (!proof&&!conflict&&displaced.size) {
       const slots=Object.keys(worn).filter(slot=>!coachWeaponSet(slot) || coachWeaponSet(slot)===set);
       const active=activePassiveFilter({...data,measuredWeaponSet:set});
@@ -1975,6 +2006,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     }
     for (const set of assigned.length?assigned:[activeSet]) {
       evaluatedGemSets.add(set);
+      const displaced=displacedOn(set);
       const ownProof=!ambiguous && matches.get(set);
       const proof=assigned.length ? ownProof?.weaponSet===set ? ownProof : null : activeProof;
       const lab=labForSet(set);
@@ -1989,8 +2021,8 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
       const where=assigned.length?' on Weapon Set '+set:'';
       if (!requirementRules.has(set)) {
         const passive=prose.unverifiedPassives || prose.needsReview.includes('passive')
-          ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules);
-        const gear=equippedGemRules(worn,set,displaced);
+          ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules(set));
+        const gear=equippedGemRules(worn,set,displaced,structural,proof);
         requirementRules.set(set,{adaptive:passive.adaptive,reduced:gear.waived ? 100 : passive.reduced+gear.reduced});
       }
       const {adaptive,reduced}=requirementRules.get(set);
@@ -2024,7 +2056,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
         }
       }
       // An unidentified replacement can cost attributes just as a known one can.
-      if (structural.length&&!proof || prose.unresolvedSlots.size || prose.unverifiedPassives || prose.needsReview.some(kind=>kind!=='gem')) warn('gem_plan_unverified',
+      if (planForSet(structural,set).length&&!proof || prose.unresolvedSlots.size || prose.unverifiedPassives || prose.needsReview.some(kind=>kind!=='gem')) warn('gem_plan_unverified',
         'Recheck '+action.name+where+' after the planned gear or passive changes. The remaining attribute total is not verified.',{targetLevel:action.level});
     }
   }

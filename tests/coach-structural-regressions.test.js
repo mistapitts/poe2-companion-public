@@ -760,3 +760,119 @@ test('An explicit stats query reports only the verified set’s Spirit while the
   for (const patch of [{measuredWeaponSet:1},{characterName:'Other'},{weaponSetApplied:false},{fallback:true}])
     assert.doesNotMatch(show(patch),/unreserved Spirit on Weapon Set 2/);
 });
+
+test('Every supported aspect compares the two complete saved operands in question order',()=>{
+  const pair=['ArdenVale','NoraVale'];
+  for (const aspect of ['DPS','damage','gear','equipment','items','passives','tree','skills','gems','defenses','survivability','stats']) {
+    const catalog=[aspect,...pair.slice().reverse()];
+    for (const q of ['Compare the '+aspect+' of ArdenVale and NoraVale','Compare '+aspect+' between ArdenVale and NoraVale',
+      'Compare the '+aspect+' of my saved builds ArdenVale and NoraVale']) {
+      for (const rules of [ui,matcher]) assert.deepEqual(rules.findMentionedSavedBuilds(q,catalog),pair,q);
+      assert.equal(matcher.comparesTwoSaves(q,pair,'Hero'),true,q);
+    }
+  }
+  for (const q of ['Compare my current build with ArdenVale and NoraVale','Compare Hero with ArdenVale and NoraVale'])
+    assert.equal(matcher.comparesTwoSaves(q,pair,'Hero'),false);
+});
+
+test('Offline Spirit keeps its saved measurement when the selected skill uses another set',()=>{
+  const {formatCoachContext}=require('../hub/coach-context');
+  const build={activeWeaponSet:2,statsWeaponSet:1,stats:{spiritUnreserved:65},spirit:{spiritUnreserved:65},
+    skills:[{activeSkill:{name:'Spark'},weaponSets:[2]}]};
+  for (const spiritWeaponSet of [1,undefined]) {
+    const text=formatCoachContext({build:{...build,spiritWeaponSet},question:'How much Spirit can I use?'});
+    assert.match(text,/65 unreserved Spirit on Weapon Set 1/);
+    assert.match(text,/Weapon Set 2 is unmeasured/);
+    assert.doesNotMatch(text,/65 unreserved Spirit on Weapon Set 2/);
+  }
+});
+
+test('Catalog types and tags hydrate the offline attack, melee and charge conditions',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const {buildConditionSatisfactionSummary:check}=require('../hub/coach-context');
+  for (const name of ['Rapid Assault','Rake',"Wind Serpent's Fury",'Eviscerate','Sand Scour','Bloodied Blade']) {
+    const solo=!['Rapid Assault','Rake'].includes(name);
+    const build=parsePobXml('<PathOfBuilding2><Build level="82" className="Huntress"/><Skills>'+
+      [name,...(solo?[]:['Lightning Spear'])].map(gem=>'<Skill><Gem nameSpec="'+gem+'"/></Skill>').join('')+
+      '</Skills><Tree><Spec nodes="10201,12822"/></Tree></PathOfBuilding2>');
+    const gem=build.skills[0].activeSkill;
+    assert.ok(gem.tags.includes('Attack') && gem.tags.includes('Melee'),name);
+    if (!solo) {
+      const {tags}=build.skills[1].activeSkill;
+      assert.ok(tags.includes('Attack') && tags.includes('Projectile'));
+    }
+    for (const skills of [build.skills,build.skills.map(({activeSkill})=>({activeSkill:{name:activeSkill.name,tags:['Physical']}}))]) {
+      const met=check({...build,skills}).filter(row=>row.status==='met_by_build_source').map(row=>row.passive);
+      for (const node of ['Short Temper','Adaptable Assault']) assert.ok(met.includes(node),name+' / '+node);
+    }
+  }
+});
+
+test('Expend variants identify Frenzy spenders without turning conditions into spending',()=>{
+  const {buildConditionSatisfactionSummary:check}=require('../hub/coach-context');
+  const status=description=>check({passiveNodes:[10201],skills:[{activeSkill:{name:'Rake',description}}]})[0]?.status;
+  for (const verb of ['Consume','Consumes','Consuming','Consumed','Spend','Spends','Spending','Spent','Expend','Expends','Expending','Expended'])
+    assert.equal(status(verb+' a Frenzy Charge to strike.'),'met_by_build_source',verb);
+  for (const line of ['If you expended a Frenzy Charge Recently, gain Rage.','Cannot expend a Frenzy Charge.','Gain a Frenzy Charge.'])
+    assert.equal(status(line),'no_source_found',line);
+});
+
+function measuredPlan(int,changes,after={},measuredWeaponSet=1) {
+  const before={str:80,dex:100,int,life:2500,energyShield:500,fireRes:75,coldRes:75,lightningRes:75,chaosRes:40};
+  const skills=[{name:'Elemental Weakness',socketGroupIndex:1,enabled:true,metric:'DPS',value:300}];
+  return {ok:true,source:'pob2',characterName:'Hero',measurementType:changes[0].kind==='gear_swap'?'whole_item':'passives',
+    changes,measuredWeaponSet,before,after:{...before,life:2600,...after},skills:{before:skills,after:skills},anointments:{before:[],after:[]}};
+}
+
+test('Separate structured passive edits keep the losing set in both orders',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const edit={kind:'passive_remove',nodeName:'Embracing Frost'};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{int:100,str:80,dex:100}};
+  for (const order of [[1,2],[2,1]]) {
+    const result=verifyCoachRecommendations({build,answer:'This is a straight upgrade on both weapon sets.',
+      changes:order.map(n=>({...edit,weaponSet:String(n)})),
+      whatIfResults:[1,2].map(n=>measuredPlan(100,[edit],{coldRes:n===2?35:75},n))});
+    assert.equal(result.blockRecommendations,true);
+    assert.deepEqual(result.warnings.map(w=>w.code),['net_swap_worse']);
+    assert.match(result.warnings[0].message,/Cold Resistance.*Weapon Set 2/);
+  }
+});
+
+test('Combined replacements use one incoming gem modifier from the proof, item text or unique name',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const gemName='Elemental Weakness', level={kind:'gem_level',gemName,targetLevel:18};
+  const activeSkill={name:gemName,enabled:true,isSupport:false,level:9,
+    requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqStr:0,reqDex:0}]};
+  const increase='Equipment and Skill Gems have 25% increased Attribute Requirements';
+  const waiver='Skill Gems have no Attribute Requirements';
+  for (const [itemName,int,mod] of [['Solus Ipse',150,increase],['The Vertex',80,waiver]]) {
+    for (const source of ['catalog','item','proof']) {
+      const change={kind:'gear_swap',slot:'Helmet',itemName:source==='catalog'?itemName:'Fixture Mask',fromName:'Old Helm'};
+      const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{str:80,dex:100,int},
+        equipped:{Helmet:{name:change.fromName,mods:[mod===increase?waiver:increase]}},skills:[{socketGroupIndex:1,activeSkill}]};
+      const result=verifyCoachRecommendations({build,answer:'Review both changes.',
+        changes:[source==='item'?{...change,itemText:'Fixture Mask\n'+mod}:change,level],
+        whatIfResults:[measuredPlan(int,[source==='proof'?{...change,explicitMods:[mod]}:change])]});
+      assert.deepEqual(result.warnings.map(w=>[w.code,w.required,w.available]),
+        mod===increase?[['gem_attribute_shortfall',171,150]]:[],itemName+' / '+source+' '+JSON.stringify(result.warnings));
+      assert.equal(result.blockRecommendations,mod===increase);
+    }
+  }
+});
+
+test('Set-specific helmet rules and gem targets stay separate in both plan orders',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const gemName='Elemental Weakness';
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{str:80,dex:100,int:150},
+    equipped:{Helmet:{name:'Old Helm'}},skills:[{socketGroupIndex:1,activeSkill:{name:gemName,level:9,isSupport:false,
+      requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqStr:0,reqDex:0}]}}]};
+  const swap=n=>({kind:'gear_swap',slot:'Helmet',itemName:n===1?'The Vertex':'Solus Ipse',fromName:'Old Helm'});
+  for (const order of [[1,2],[2,1]]) {
+    const result=verifyCoachRecommendations({build,answer:'Review both sets.',
+      changes:order.flatMap(weaponSet=>[{...swap(weaponSet),weaponSet},{kind:'gem_level',gemName,targetLevel:18,weaponSet}]),
+      whatIfResults:order.map(n=>measuredPlan(150,[swap(n)],{},n))});
+    assert.equal(result.checkedCount,4);
+    assert.deepEqual(result.warnings.map(w=>[w.code,w.required]),[['gem_attribute_shortfall',171]]);
+    assert.match(result.warnings[0].message,/Weapon Set 2/);
+  }
+});

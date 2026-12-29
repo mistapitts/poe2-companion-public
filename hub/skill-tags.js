@@ -45,7 +45,10 @@ try {
       conditionNodes.set(Number(row[0]), {id:row[0],name:row[1],stats:row[7]});
   }
   for (const gem of gems) {
-    const name = gem[0], text = gem[11];
+    const name = gem[0], type = gem[4], tags = gem[5], text = gem[11];
+    for (const tag of [type, ...(tags || '').split(',')]) {
+      if (tag?.trim()) add(tag.trim(), name.toLowerCase());
+    }
     if (typeof text === 'string' && text.trim()) descriptions.set(name.toLowerCase(), text);
   }
 } catch (error) {

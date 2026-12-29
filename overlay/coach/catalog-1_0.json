@@ -3,7 +3,7 @@
 "source":"Path of Building Community (PoE2) v0.27.0 game data (MIT License). Path of Exile 2 content is the property of Grinding Gear Games.",
 "pobVersion":"0.27.0",
 "treeVersion":"1_0",
-"fields":{"gems":["name","support","lineage","tier","type","tags","weapon","str","dex","int","spirit","text"],"nodes":["id","name","kind","group","x","y","ascendancy","stats","links","choices"]},
+"fields":{"uniques":["name","base","type","level","mods"],"gems":["name","support","lineage","tier","type","tags","weapon","str","dex","int","spirit","text"],"nodes":["id","name","kind","group","x","y","ascendancy","stats","links","choices"]},
 "gems":[
 ["Barrage",0,0,5,"Spell","Buff","Spear, Bow",0,100,0,0,"Ready a volley of arrows or spears, Empowering your next Repeatable Bow or Projectile Spear Attack to Repeat multiple times. Consumes your Frenzy Charges on use to add additional repeats."],
 ["Blood Rage",0,0,7,"Buff","Conditional",0,50,50,0,0,"Overcome the fury of battle to consume all your current Rage to gain Frenzy Charges."],
@@ -20,6 +20,8 @@
 ["Lightning Spear",0,0,3,"Attack","Projectile, AoE, Lightning, Repeatable","Spear",0,100,0,0,"Throw a single copy of your spear. When it hits an enemy it bursts, firing secondary lightning bolt Projectiles at multiple other enemies within a large area around it. Consumes a Frenzy Charge if possible to cause the main spear to split into multiple copies on impact, each of which then bursts."],
 ["Quench",1,0,1,"Support","AoE, Cold, Duration",0,0,100,0,0,"Supports both Buried Blade and skills which Trigger it, causing the Triggering Skill to consume a Frenzy Charge if possible to Gain Cold damage, and causing Buried Blade to Gain Cold damage and create Chilled Ground if a Frenzy Charge was consumed by the Triggering skill this way. Cannot Support Skills that already…"],
 ["Rain of Arrows",0,0,9,"Attack","Projectile, AoE, Sustained","Bow",0,100,0,0,"Fire a hail of arrows into the air, causing them to rain from above. Consumes a Frenzy Charge to fire more arrows."],
+["Rake",0,0,3,"Attack","Melee, Strike, AoE, Physical","Spear",0,100,0,0,"Dash towards an enemy and perform a lacerating slash, inflicting Bleeding on all enemies struck."],
+["Rapid Assault",0,0,5,"Attack","Melee, Strike, AoE, Physical, Duration","Spear",0,100,0,0,"Perform a series of six rapid stabs. The final stab inflicts Bleeding and leaves a spearhead stuck in the target, Maiming them for a duration. Detonator Skills will cause the stuck spearheads to explode, dealing further damage to the target and other nearby enemies."],
 ["Sand Scour",0,0,1,"Attack","Sword, Melee, Strike, AoE, Sustained, Duration, Channelling","One Hand Sword, Two Hand Sword",50,50,0,0,"Step backwards and slash forward while flinging sand, Blinding enemies and Heavy Stunning enemies that are Primed for Stun. Consumes a Frenzy Charge if possible to additionally fire Sand Disks. This Skill can be used while using other Skills to interrupt them, and can be held to enter Ready Stance after use, or Sand…"],
 ["Slicing Winds",0,0,7,"Spell","Attack, Buff, Sword, AoE, Physical, Duration, Conditional","One Hand Sword, Two Hand Sword",50,50,0,0,"Consume all Frenzy Charges to envelop your Sword with wind, adding Physical damage, causing your Sword Attacks to apply Wind Blades, and adding a Physical wind wave to your Sword Attacks. Reusing this Skill while the Buff is active adds to the Buff's duration and damage."],
 ["Sniper's Mark",0,0,7,"Mark","Duration",0,0,100,0,0,"Mark a target. The next Critical Hit the target receives Activates the Mark, Consuming it to deal extra damage and grant you a Frenzy Charge, with higher Rarity monsters granting additional Charges."],
@@ -27,6 +29,10 @@
 ["Storm Lance",0,0,5,"Attack","Projectile, AoE, Sustained, Lightning, Duration, Repeatable","Spear",0,100,0,0,"Throw an electrified Spear that lodges in the ground and periodically zaps nearby enemies with Lightning bolts. If the Spear is Detonated by another Skill, it immediately unleashes a volley of bolts and expires. Consumes a Frenzy Charge if possible to fire bolts more frequently for a shorter duration, automatically…"],
 ["Whirlwind Lance",0,0,11,"Attack","Projectile, AoE, Duration, Repeatable, Wind","Spear",0,100,0,0,"Throw a Spear with enough force to kick up a Whirlwind where it lands, Slowing enemies and Blinding them in its area of effect. Entering the Whirlwind collapses it, dealing damage and causing Knockback. Consumes a Frenzy Charge if possible to create the Whirlwind with one more than its normal maximum number of stages."],
 ["Wind Serpent's Fury",0,0,13,"Attack","Melee, AoE, Sustained, Conditional, Wind","Spear",0,100,0,0,"Consume all Frenzy Charges to perform a gigantic spear thrust that Knocks Back enemies. For each Frenzy Charge consumed, a Wind Serpent follows in the spear's wake. Each Serpent also damages and Knocks Back enemies."]
+],
+"uniques":[
+["Solus Ipse","Grand Visage","Helmet",65,["(150-200)% increased Armour, Evasion and Energy Shield","+(60-100) to maximum Mana","25% increased Light Radius","Equipment and Skill Gems have 25% increased Attribute Requirements","You can Socket 2 additional copies of each Lineage Support Gem, in different Skills"]],
+["The Vertex","Tribal Mask","Helmet",33,["Has no Attribute Requirements","(100-150)% increased Evasion and Energy Shield","(20-30)% increased Critical Hit Chance","+(13-17)% to Chaos Resistance","Skill Gems have no Attribute Requirements"]]
 ],
 "nodes":[
 [11472,"Damage if Consumed Frenzy Charge","p",1587,5787,706,"",["15% increased Damage if you've consumed a Frenzy Charge in the past 8 seconds"],[19880,40270,59390]],

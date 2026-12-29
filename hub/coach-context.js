@@ -533,7 +533,11 @@ function withVerifiedQueries(build, requests, submitted) {
     if (type==='nodes') collectAllocated(next,{results:result.results},false);
     else if (type==='skills') collectSkillGroups(next.skills,{skills:result.skills});
     else {
-      if (plain(result.stats)) next.stats={...next.stats,...result.stats};
+      if (plain(result.stats)) {
+        next.stats={...next.stats,...result.stats};
+        if (finite(result.stats.spiritUnreserved))
+          next.statsWeaponSet=result.measuredWeaponSet ?? result.stats.weaponSet ?? result.activeWeaponSet ?? next.measuredWeaponSet;
+      }
       const flasks=new Map(array(next.flasks).filter(plain).map(row=>[nameKey(row.slot) || nameKey(row.name),row]));
       for (const flask of array(result.flasks).filter(plain).slice(0,12)) {
         const slot=nameKey(flask.slot) || nameKey(flask.name), known=flasks.get(slot);
@@ -590,11 +594,11 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     const value=typeof gem?.description==='string' && gem.description.trim()
       ? gem.description.slice(0,16000) : knownSkillDescription(gem?.name);
     const charge=String.raw`\s+(?:(?:up to|all)\s+)?(?:(?:a|an|one|your|\d+)\s+)?frenzy charges?\b`;
-    return value.split(/[.!?;\r\n]+/).some(raw=>{
+    return value.split(/[.!?;\r\n]+|,\s+and\s+/i).some(raw=>{
       const clause=raw.trim().replace(/^(?:(?:supported|this|the)\s+skills?|it)\s+/i,'')
         .replace(/^(?:(?:will|can|always|also)\s+){0,4}/i,'');
-      return new RegExp('^(?:consumes?|spends?)'+charge,'i').test(clause) ||
-        new RegExp('^(?:consuming|spending)'+charge+'\\s+(?:causes?|allows?|empowers?|to)\\b','i').test(clause);
+      return new RegExp('^(?:consumes?|consumed|spends?|spent|expends?|expended)'+charge,'i').test(clause) ||
+        new RegExp('^(?:consuming|spending|expending)'+charge+'(?:$|\\s+(?:causes?|allows?|empowers?|to)\\b)','i').test(clause);
     });
   };
   const onEvaluatedSet=scan=>{
@@ -637,7 +641,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       if (gem.isSupport || !isUsable(gem) || !gamePack.wordingRules.isSelfUsed(gem) ||
           !onWeaponSet(gem,weaponSet) || triggered.has(nameKey(gem.name)) ||
           (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
-      const tags = new Set((array(gem.tags).length ? gem.tags : knownSkillTags(gem.name)).map(nameKey));
+      const tags = new Set([...knownSkillTags(gem.name), ...array(gem.tags)].map(nameKey));
       if (tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
       const name = clean(gem.name);
       if (!name) continue;
@@ -676,7 +680,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       let status, detail, kind;
       const shortTemper=nameKey(passive.name)==='short temper' || String(passive.id ?? passive.nodeId)==='10201';
       if (shortTemper ||
-          /\b(?:consum\w*|spend\w*|spent)\b[^.]{0,45}\bfrenzy charges?\b[^.]{0,45}\b(?:past|last|recently)\b/i.test(text)) {
+          /\b(?:consum\w*|spend\w*|spent|expend\w*)\b[^.]{0,45}\bfrenzy charges?\b[^.]{0,45}\b(?:past|last|recently)\b/i.test(text)) {
         kind='frenzy_spend';
         const spenders=distinct(frenzySpenders);
         const meleeSources=distinct([...melee.map(row=>row.name),...scannedMelee]);
@@ -740,14 +744,19 @@ function possibleUnusedCapacity(build, question, measuredSpirit) {
     plain(equipment[slot]));
   if (build.equipmentComplete===true && !hasSetTwo) out.push('Weapon Set II has no equipped weapons in the reviewed sheet. Check whether a second set helps before switching in the plan.');
   const set=Number(measuredSpirit?.weaponSet || build.measuredWeaponSet || build.activeWeaponSet || 1);
-  const statsSet=Number(build.statsWeaponSet ?? build.stats?.weaponSet ?? set);
-  const spiritSet=Number(build.spiritWeaponSet ?? build.spirit?.weaponSet ?? set);
-  const spirit=measuredSpirit?.spiritUnreserved ?? build.statsByWeaponSet?.[set]?.spiritUnreserved ??
-    (statsSet===set ? build.stats?.spiritUnreserved : null) ??
-    (spiritSet===set ? build.spirit?.spiritUnreserved ?? build.spiritUnreserved : null);
+  const statsSet=Number(build.statsWeaponSet || build.stats?.weaponSet || build.spiritWeaponSet || set);
+  const spiritSet=Number(build.spiritWeaponSet || build.spirit?.weaponSet || statsSet);
+  // Prefer a measurement for the selected set (including zero). A saved
+  // pool can still be useful, provided it keeps its own set label.
+  const pools=[
+    [set,measuredSpirit?.spiritUnreserved ?? build.statsByWeaponSet?.[set]?.spiritUnreserved],
+    [statsSet,build.stats?.spiritUnreserved],
+    [spiritSet,build.spirit?.spiritUnreserved ?? build.spiritUnreserved],
+  ].filter(([id,value])=>[1,2,3].includes(id) && finite(value));
+  const [measured,spirit]=pools.find(([id])=>id===set) || pools[0] || [];
   if (finite(spirit) && (spirit>=30 || /\bspirit\b/i.test(question)))
-    out.push('The sheet shows '+Math.floor(spirit)+' unreserved Spirit on Weapon Set '+set+'.'+
-      (spirit>=30?' Compare useful options before spending it.':''));
+    out.push('The sheet shows '+Math.floor(spirit)+' unreserved Spirit on Weapon Set '+measured+'.'+
+      (measured!==set?' Spirit on Weapon Set '+set+' is unmeasured.':spirit>=30?' Compare useful options before spending it.':''));
   return out;
 }
 

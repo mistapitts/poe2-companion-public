@@ -304,6 +304,7 @@ test('the real desktop catalog resolves a natural reference to its canonical sav
   const oldName='Fixture_Lightning_Spear';
   const page=await openHero(t,{subTab:'coach',
     builds:[savedBuild('Hero'),savedBuild(oldName,{build:{parserVersion:1,rawXml:'<private-test-xml/>',
+      stats:{combinedDps:21000,totalEhp:5100,life:1500,energyShield:330,coldRes:0,int:80,token:321},
       equipped:{'Weapon 1':{name:'Fixture Spear',explicitMods:['212% increased Physical Damage']}},
       passiveNodes:['1001','1002'],passiveNodeCount:2}})]});
   const bridge=page.app.pobBridge;
@@ -318,6 +319,7 @@ test('the real desktop catalog resolves a natural reference to its canonical sav
   assert.equal(name,oldName);
   const older=bridge.readCoachSavedBuild(name);
   assert.equal(older.characterName,oldName);
+  assert.deepEqual(older.stats,{combinedDps:21000,totalEhp:5100,life:1500,energyShield:330,coldRes:0,int:80});
   assert.deepEqual(older.equipped['Weapon 1'].explicitMods,['212% increased Physical Damage']);
   assert.deepEqual(older.passives.nodeIds,['1001','1002']);
   assert.ok(!Object.hasOwn(older,'rawXml'));
@@ -6186,4 +6188,86 @@ test('Structured copies of the same ring swap preserve the Set 2 resistance loss
     assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
     assert.doesNotMatch(result.answer,/straight upgrade/i);
   }
+});
+
+test('The Hub compares saved stats and rolls directly in question order, independent of hints',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const hub=await makeHub(t,{catalog,savedSnapshot:name=>({...build,characterName:name,
+    stats:{combinedDps:name===catalog[0]?21000:11000,totalEhp:5500},
+    equipped:{'Weapon 1':{name:'Fixture Spear',explicitMods:[(name===catalog[0]?212:108)+'% increased Physical Damage']}}})});
+  for (const question of ['Compare the DPS of ArdenVale and NoraVale','Compare the gear of my saved builds ArdenVale and NoraVale']) {
+    await hub.ask({question,build:{...build,equipped:{'Weapon 1':{name:'Fixture Spear',explicitMods:['155% increased Physical Damage']}}},
+      savedBuildNames:['NoraVale']});
+    const text=promptOf(hub.calls.at(-1));
+    assert.match(text,/ArdenVale vs NoraVale/);
+    assert.match(text,/ArdenVale: DPS 21000, EHP 5500[\s\S]*NoraVale: DPS 11000, EHP 5500/);
+    assert.match(text,/212% increased Physical Damage → 108% increased Physical Damage/);
+    assert.doesNotMatch(text,/→ 155% increased Physical Damage/);
+  }
+});
+
+test('Set-scoped passive requests block the losing set in either order',async t=>{
+  const edit={kind:'passive_remove',nodeName:'Embracing Frost'};
+  for (const order of [[1,2],[2,1]]) {
+    const simRequests=order.map(weaponSet=>({kind:'whatif',weaponSet,label:'Passive '+weaponSet,removeNodeNames:[edit.nodeName]}));
+    const simulationResults=simRequests.map(({weaponSet,label})=>{
+      const proof=positiveRingProof(), before={...proof.before,weaponSet,coldRes:75};
+      return {...proof,label,changes:[edit],measurementType:'passives',measuredWeaponSet:weaponSet,before,
+        after:{...before,life:before.life+60,coldRes:weaponSet===2?35:75}};
+    });
+    const {result}=await askWithSims(t,{own:workerBuild,simRequests,simulationResults,changes:order.map(weaponSet=>({...edit,weaponSet})),
+      answer:'This is a straight upgrade on both weapon sets.'});
+    assert.equal(result.recommendationBlocked,true);
+    assert.deepEqual(codesOf(result),['net_swap_worse']);
+    assert.match(result.verificationWarnings[0].message,/Cold Resistance.*Weapon Set 2/);
+    assert.doesNotMatch(result.answer,/straight upgrade/i);
+  }
+});
+
+test('A Quick Question alone records the infeasible instruction in the bug report',async t=>{
+  const hub=await makeHub(t,{response:{answer:'',clarifyingQuestions:[
+    {question:'Raise Elemental Weakness to level 18. How much Mana do you have left?'}]}});
+  const result=await hub.ask({question:'Can I raise my curse?'});
+  assert.equal(result.recommendationBlocked,true);
+  assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'));
+  assert.ok(result.coachBugBundle.checks.some(w=>w.code==='gem_attribute_shortfall'));
+});
+
+test('Ask PoB accepts minion and crossbow display names only for equipped skills',()=>{
+  const {skillTarget}=require('../overlay/ask-pob');
+  const own={skills:['Skeletal Sniper','Explosive Shot'].map(name=>({activeSkill:{name}}))};
+  for (const skill of ['Skeletal Sniper Minion','Load Explosive Shot','Reload Explosive Shot'])
+    assert.equal(skillTarget(own,'What is my '+skill+' DPS?').name,skill);
+  assert.equal(skillTarget(own,'What is my Load Rapid Shot DPS?').name,undefined);
+});
+
+test('The Hub carries the exact incoming item modifier into a whole-item plus gem check',async t=>{
+  const baseline=positiveRingProof();
+  for (const [int,mod,blocked] of [[150,'Equipment and Skill Gems have 25% increased Attribute Requirements',true],
+    [80,'Skill Gems have no Attribute Requirements',false]]) {
+    const before={...baseline.before,int}, after={...baseline.after,int};
+    const activeSkill={...build.skills[0].activeSkill,requirementsByLevel:[{level:18,reqInt:137,reqStr:0,reqDex:0}]};
+    const skills=[{name:activeSkill.name,enabled:true,socketGroupIndex:1,metric:'DPS',value:10}];
+    const own={...workerBuild,skills:[{socketGroupIndex:1,activeSkill}],stats:before,
+      equipped:{Helmet:{name:'Old Helm'}}};
+    const change={kind:'gear_swap',slot:'Helmet',fromName:'Old Helm',itemName:'Fixture Mask'};
+    const simRequests=[{...ringRequest,slot:'Helmet',itemText:'Rarity: RARE\nFixture Mask\nTribal Mask\n--------\n'+mod}];
+    const proof={...baseline,before,after,changes:[change],skills:{before:skills,after:skills}};
+    const {result}=await askWithSims(t,{own,simulationResults:[proof],simRequests,
+      changes:[change,{kind:'gem_level',gemName:activeSkill.name,targetLevel:18}],answer:'Check this combined plan.'});
+    assert.deepEqual(codesOf(result),blocked?['gem_attribute_shortfall']:[],JSON.stringify(result.verificationWarnings));
+    assert.equal(result.recommendationBlocked,blocked);
+    if (blocked) assert.equal(result.verificationWarnings[0].required,171);
+  }
+});
+
+test('Selecting an alternate-set skill does not relabel the saved Spirit pool in the prompt',async t=>{
+  const hub=await makeHub(t);
+  const own={...build,activeWeaponSet:1,mainSkillName:'Spark',stats:{...build.stats,spiritUnreserved:65},
+    skills:[{socketGroupIndex:1,enabled:true,weaponSets:[2],activeSkill:{name:'Spark',isSupport:false}}]};
+  await hub.ask({question:'How much Spirit is available?',build:own,selectedMainSkills:['Spark']});
+  const text=promptOf(hub.calls.at(-1));
+  assert.match(text,/65 unreserved Spirit on Weapon Set 1/);
+  assert.match(text,/Weapon Set 2 is unmeasured/);
+  assert.doesNotMatch(text,/65 unreserved Spirit on Weapon Set 2/);
 });

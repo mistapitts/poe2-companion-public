@@ -1,6 +1,7 @@
 'use strict';
 
 const { supportsSnapshot } = require('./renderer/ask-routing');
+const { knownSkillTags } = require('../hub/skill-tags');
 const STATS = {
   life: 'Life', energyShield: 'Energy shield', armour: 'Armour', evasion: 'Evasion', mana: 'Mana', spirit: 'Spirit',
   spiritUnreserved: 'Unreserved spirit', spiritReserved: 'Total spirit reserved by all skills', combinedDps: 'Damage', averageDamage: 'Average hit', totalEhp: 'Effective hit pool',
@@ -18,7 +19,7 @@ const norm = value => String(value || '').normalize('NFKC').trim().toLowerCase()
 const SKELETAL_MINION_RE = /^(skeletal (?:sniper|arsonist|brute|frost mage|reaver|storm mage|warrior)) minion$/i;
 const MINION_PAIRS = [['Demon Magus', 'Summon Demon Magus'], ['Detonate Minion', 'Explosive Demise']];
 const measuredName = value => {
-  const name = norm(value).replace(SKELETAL_MINION_RE, '$1');
+  const name = norm(value).replace(SKELETAL_MINION_RE, '$1').replace(/^(?:re)?load\s+/, '');
   return MINION_PAIRS.find(pair => pair.some(alias => norm(alias) === name))?.[0].toLowerCase() || name;
 };
 const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
@@ -32,6 +33,10 @@ function skillTarget(build, question, requested) {
       if (!known.has(key) || enabled) known.set(key, { value: name, enabled });
     };
     put(value);
+    if (knownSkillTags(value).includes('Crossbow')) {
+      put('Load ' + value);
+      put('Reload ' + value);
+    }
     const gem = /^(Skeletal (?:Sniper|Arsonist|Brute|Frost Mage|Reaver|Storm Mage|Warrior))( Minion)?$/i.exec(value);
     if (gem) put(gem[2] ? gem[1] : gem[1] + ' Minion');
     const special = MINION_PAIRS.find(pair => measuredName(value) === norm(pair[0]));
