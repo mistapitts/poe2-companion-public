@@ -35,7 +35,11 @@ if (!process.versions.electron) {
     t.after(async () => {
       if (child.exitCode == null && child.signalCode == null) child.kill();
       await closed.catch(() => {});
-      fs.rmSync(dir, { force: true, recursive: true, maxRetries: 5 });
+      try {
+        fs.rmSync(dir, { force: true, recursive: true, maxRetries: 20, retryDelay: 150 });
+      } catch (err) {
+        if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(err?.code)) throw err;
+      }
     });
     let stdout = '', stderr = '';
     child.stdout.on('data', b => { stdout = (stdout + b).slice(-16000); });
