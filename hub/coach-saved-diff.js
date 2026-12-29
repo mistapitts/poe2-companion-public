@@ -87,16 +87,17 @@ function refusedSaveClause(clause) {
 }
 
 const SAVE_CATEGORY=/\b(?:(?:saved|archived|backup|snapshot)\s+(?:builds?|characters?|saves?)|saves?|backups?|snapshots?)\b/i;
-const OTHER_SAVES=new RegExp('\\bother\\s+'+SAVE_CATEGORY.source,'i');
+const OTHER_SAVES=/\bother\s+(?:saved\s+)?(?:builds?|characters?|saves?|ones?)\b/i;
 // Stop before a name. In particular, "saved build data" is a category, while
 // "saved build called Data" is a specific label.
 const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|may|shall|will|please|strictly|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
-const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
+const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|(?:other|another)(?=\s+(?:builds?|characters?|saves?)\b))\s+(?:(?:builds?|characters?|saves?)(?:\s*[:—–-]\s*|\s+))?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
 function refusesAllSavedBuilds(question,savedBuildNames) {
   const {text,excluded}=savedBuildReferences(question);
   return excluded.some(part=>{
     if (OTHER_SAVES.test(part) && NAMED_SAVE.test(text)) return false;
-    if (!/\bother\b/i.test(part)) {
+    if (!OTHER_SAVES.test(part)) {
+      if (/\b(?:(?:the|my|our|any|that|this)\s+saved\s+ones?|(?:that|this)\s+one)\b/i.test(part)) return true;
       const reference=/\b(?:this|the\s+comparison|comparison|the\s+diff|diff|any\s+of\s+this|any\s+of\s+that|anything|it|them|that|those|both(?:\s+(?:builds?|characters?|saves?))?|either)\b/i.test(part);
       const privacy=/\b(?:with\s+the\s+ai|to\s+the\s+ai|to\s+(?:the\s+)?(?:provider|model|gemini|claude|openai)|private|local|offline|confidential)\b/i.test(part);
       // Before catalog access, defer an explicitly named exception. Once the
@@ -203,8 +204,8 @@ function hasBuildMarker(text,excluded) {
 }
 
 function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
+  if (GAME_COMPARISON.test(text) && !/\b(?:saved|backup|snapshot|archive|previous|older|old)\b|\b(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\b/i.test(text)) return true;
   if (!hasBuildMarker(text,excluded)) {
-    if (GAME_COMPARISON.test(text)) return true;
     // Compare whole operands, so a longer label can still contain a skill name.
     const operands=coachComparisonName(text.replace(/\u0000/g,' ')).split(/\b(?:compare|comparing|with|to|against|vs|versus|and|between|for)\b/);
     if (operands.some(part=>coachSkillNames.has(part.trim().replace(/^(?:(?:my|our|the|current|equipped|active) )+/,'')))) return true;
@@ -286,7 +287,7 @@ const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\
 // consumes its entire slot and cannot lend its prefix to another mention.
 function pluralSavedTargets(text,savedBuildNames) {
   const masked=text.replace(LABEL_QUOTES,quoted=>'_'.repeat(quoted.length));
-  const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled))\s+/gi)];
+  const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
   if (!markers.length) return null;
   const catalog=savedNameCatalog(savedBuildNames), found=new Set();
   for (const marker of markers) {
@@ -294,7 +295,8 @@ function pluralSavedTargets(text,savedBuildNames) {
     const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s+(?:and|or|&|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
     boundary.lastIndex=start;
     for (const end of masked.matchAll(boundary)) {
-      const slot=text.slice(start,end.index).trim();
+      let slot=text.slice(start,end.index).trim();
+      if (!end.groups.join) slot=slot.replace(/\s+(?:please|thanks|thank\s+you|now|first|too|as\s+well|for\s+me)\s*$/i,'');
       if (/^(?:(?:my|our|the|this)\s+)?(?:current|equipped|active|live)\b|\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|deals?|hits?|uses?|gives?|loses?|costs?|requires?)\b/i.test(masked.slice(start,end.index))) break;
       const candidates=[...(catalog.get(normalizeSavedBuildKey(slot)) || [])];
       const quoted=/^["'‘“]/.test(slot);
@@ -611,22 +613,33 @@ function skillShape(build, hasThirdSet) {
       return {name:nameOf(row),level:Number.isInteger(row?.level)?row.level:null,
         quality:Number.isFinite(row?.quality)?row.quality:null,enabled:row?.enabled!==false,sets};
     };
-    const merge = values => {
-      const byName=new Map();
-      for (const raw of values) {
-        if (!nameOf(raw)) continue;
-        const next=gem(raw), id=norm(next.name), prior=byName.get(id);
-        byName.set(id,prior?{...next,level:next.level ?? prior.level,quality:next.quality ?? prior.quality,
-          enabled:typeof raw?.enabled==='boolean'?next.enabled:prior.enabled,sets:next.sets ?? prior.sets}:next);
+    // These lists describe the same sockets. Match the nth copy of a gem
+    // across lists, retaining distinct copies and their individual details.
+    const merge = (...lists) => {
+      const copies=new Map();
+      for (const list of lists) {
+        const seen=new Map();
+        for (const raw of list) {
+          const next=gem(raw), id=norm(next.name);
+          if (!id) continue;
+          const index=seen.get(id) || 0, group=copies.get(id) || [];
+          seen.set(id,index+1);
+          const prior=group[index];
+          group[index]=prior?{...next,level:next.level ?? prior.level,quality:next.quality ?? prior.quality,
+            enabled:typeof raw?.enabled==='boolean'?next.enabled:prior.enabled,sets:next.sets ?? prior.sets}:next;
+          copies.set(id,group);
+        }
       }
-      return [...byName.values()].sort((a,b)=>compare(a.name,b.name));
+      return [...copies.values()].flat().sort((a,b)=>compare(a.name,b.name) || compare(JSON.stringify(a),JSON.stringify(b)));
     };
-    const activeGemNames=new Set([...array(group.gems),...array(group.otherActiveGems),main]
+    const sockets=array(group.gems);
+    const activeGemNames=new Set([...sockets,...array(group.otherActiveGems),main]
       .filter(row=>row?.isSupport===false).map(row=>norm(nameOf(row))));
-    const supports = merge([...array(group.gems).filter(g=>g?.isSupport===true),...array(group.supports)]
-      .filter(row=>row?.isSupport!==false && !activeGemNames.has(norm(nameOf(row)))));
-    const otherGems = merge([...array(group.gems).filter(g=>g?.isSupport!==true && norm(nameOf(g))!==norm(label)),
-      ...array(group.otherActiveGems)]);
+    const supports=merge(sockets.filter(g=>g?.isSupport===true),
+      array(group.supports).filter(row=>row?.isSupport!==false && !activeGemNames.has(norm(nameOf(row)))));
+    const primary=sockets.findIndex(g=>g?.isSupport!==true && norm(nameOf(g))===norm(label));
+    const otherGems=merge(array(group.triggeredSkills),sockets.filter((g,i)=>g?.isSupport!==true && i!==primary),
+      array(group.otherActiveGems));
     // Normalize each build separately. Set III alone is unavailable without
     // Manifold Master, not an unrestricted or moved skill.
     const socket=quote(group.slot);
@@ -690,8 +703,15 @@ function diffSkills(active,saved,activeHasThird,savedHasThird) {
     }
   }
   const gemSets=sets=>sets===null?'':sets.length?' [weapon set '+sets.join('/')+']':' [disabled on every weapon set]';
-  const gems = rows => rows.map(g=>g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
-    (g.enabled?'':' (disabled)')+gemSets(g.sets));
+  const gems = rows => {
+    const counts=new Map();
+    for (const g of rows) {
+      const label=g.name+(g.level!==null?' lv '+g.level:'')+(g.quality!==null?', '+g.quality+'% quality':'')+
+        (g.enabled?'':' (disabled)')+gemSets(g.sets);
+      counts.set(label,(counts.get(label) || 0)+1);
+    }
+    return [...counts].map(([label,n])=>n>1?label+' (x'+n+')':label);
+  };
   const core=row=>row.label+(row.main.level===null?'':' lv '+row.main.level)+
     (row.main.quality===null?'':', '+row.main.quality+'% quality')+(row.enabled?'':' (disabled)')+gemSets(row.main.sets);
   const links=row=>row ? (row.slot?' in '+row.slot:'')+gemSets(row.sets)+

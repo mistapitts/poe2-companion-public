@@ -760,6 +760,71 @@ test('Explicit saved targets consume complete names and use the written span for
     ['Frost','Frost_Mage']),['Frost_Mage']);
 });
 
+test('Sharing refusals cover saved pronouns and other providers before catalog access',()=>{
+  const {refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
+  const comparison='Compare my current build with my saved build Storm. ';
+  const names=['Storm','Flame'];
+  for (const question of [comparison+'Do not send this to the AI or any other provider.',
+    "Compare my current build to my saved build Storm. Don't send the saved one.",
+    comparison+'Do not share this with any other service.',comparison+'Never send it to another AI or other model.',
+    comparison+"Don't send that one.",comparison+'Do not share our saved ones.']) {
+    assert.equal(refusesAllSavedBuilds(question),true,question);
+    assert.deepEqual(findMentionedSavedBuilds(question,names),[],question);
+  }
+  assert.deepEqual(findMentionedSavedBuilds(comparison+'Do not include my other saved builds.',names),['Storm']);
+});
+
+test('Skill comparisons in a build stay local unless the player names a save',()=>{
+  const names=['Comet','Spark','Arc','Storm'];
+  for (const question of ['Compare the skills Comet and Arc for my build.',
+    'Compare the skills Spark and Arc in my current build']) {
+    assert.deepEqual(findMentionedSavedBuilds(question,names),[],question);
+    assert.deepEqual(findMentionedSavedBuilds(question,names,{currentBuildNames:['Spark']}),[],question);
+  }
+  assert.deepEqual(findMentionedSavedBuilds('Compare the skills Spark and Arc to my saved build Storm.',names),['Storm']);
+});
+
+test('Save list punctuation and courtesy words preserve whole labels',()=>{
+  const names=['Frost','Ember'];
+  for (const separator of [':','—','–','-']) {
+    assert.deepEqual(findMentionedSavedBuilds('Compare my saved builds'+separator+' Frost Mage and Ember',names),['Ember']);
+    assert.deepEqual(findMentionedSavedBuilds('Compare my saved build'+separator+' Frost Mage',names),[]);
+    assert.deepEqual(findMentionedSavedBuilds('Compare my saved build'+separator+' Frost. Skip other saved builds.',names),['Frost']);
+  }
+  for (const suffix of ['please','thanks','thank you','now','first','too','as well','for me'])
+    assert.deepEqual(findMentionedSavedBuilds('Compare my saved builds Frost and Ember '+suffix+'.',names),names,suffix);
+});
+
+test('Socketed copies count once each across overlapping trigger and socket lists',()=>{
+  const trigger={name:'Cast on Critical',isSupport:false};
+  const make=(count,mirrors=true)=>{
+    const spells=Array.from({length:count},()=>({name:'Comet',isSupport:false}));
+    return {skills:[{activeSkill:trigger,gems:[trigger,...spells],
+      ...(mirrors?{otherActiveGems:spells,triggeredSkills:spells.map(g=>g.name)}:{})}]};
+  };
+  for (const [now,previous] of [[1,2],[2,1]]) {
+    const diff=diffBuildsForCoach(make(now),make(previous),fixtureSaved).skills;
+    assert.equal(diff.unchanged.length,0);
+    assert.equal(diff.changed.length,1);
+    assert.match(diff.changed[0],/Comet \(x2\)/);
+  }
+  assert.deepEqual(diffBuildsForCoach(make(2),make(2,false),fixtureSaved).skills.changed,[]);
+  for (const field of ['triggeredSkills','otherActiveGems','supports']) {
+    const only=n=>({skills:[{activeSkill:trigger,[field]:Array(n).fill('Comet')}]});
+    assert.match(diffBuildsForCoach(only(1),only(2),fixtureSaved).skills.changed[0],/Comet \(x2\)/,field);
+  }
+});
+
+test('Withdrawal and pending input override a direct request to search',()=>{
+  const ai=require('../hub/ai');
+  for (const tail of ['. I do not consent.',". I don't consent to that.",'. I do not give you permission.',
+    '. We withdraw our approval.', ' after I upload my build',' after I paste the item',
+    ' once we have imported the build'," when I've attached the file",' until we share the item']) {
+    const question='Search the web for Spark'+tail;
+    for (const checked of [true,false]) assert.equal(ai.coachWebConsent(question,checked),false,question);
+  }
+});
+
 test('A standalone privacy decision can refer to a previously named save',()=>{
   const {refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
   const compare='Compare my saved build Storm with my current character. ';

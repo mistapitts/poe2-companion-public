@@ -230,16 +230,17 @@
     }
 
     const SAVE_CATEGORY=/\b(?:(?:saved|archived|backup|snapshot)\s+(?:builds?|characters?|saves?)|saves?|backups?|snapshots?)\b/i;
-    const OTHER_SAVES=new RegExp('\\bother\\s+'+SAVE_CATEGORY.source,'i');
+    const OTHER_SAVES=/\bother\s+(?:saved\s+)?(?:builds?|characters?|saves?|ones?)\b/i;
     // Stop before a name. In particular, "saved build data" is a category, while
     // "saved build called Data" is a specific label.
     const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|may|shall|will|please|strictly|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
-    const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
+    const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|(?:other|another)(?=\s+(?:builds?|characters?|saves?)\b))\s+(?:(?:builds?|characters?|saves?)(?:\s*[:—–-]\s*|\s+))?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
     function refusesAllSavedBuilds(question,savedBuildNames) {
       const {text,excluded}=savedBuildReferences(question);
       return excluded.some(part=>{
         if (OTHER_SAVES.test(part) && NAMED_SAVE.test(text)) return false;
-        if (!/\bother\b/i.test(part)) {
+        if (!OTHER_SAVES.test(part)) {
+          if (/\b(?:(?:the|my|our|any|that|this)\s+saved\s+ones?|(?:that|this)\s+one)\b/i.test(part)) return true;
           const reference=/\b(?:this|the\s+comparison|comparison|the\s+diff|diff|any\s+of\s+this|any\s+of\s+that|anything|it|them|that|those|both(?:\s+(?:builds?|characters?|saves?))?|either)\b/i.test(part);
           const privacy=/\b(?:with\s+the\s+ai|to\s+the\s+ai|to\s+(?:the\s+)?(?:provider|model|gemini|claude|openai)|private|local|offline|confidential)\b/i.test(part);
           // Before catalog access, defer an explicitly named exception. Once the
@@ -405,8 +406,8 @@
     }
 
     function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
+      if (GAME_COMPARISON.test(text) && !/\b(?:saved|backup|snapshot|archive|previous|older|old)\b|\b(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\b/i.test(text)) return true;
       if (!hasBuildMarker(text,excluded)) {
-        if (GAME_COMPARISON.test(text)) return true;
         // Compare whole operands, so a longer label can still contain a skill name.
         const operands=coachComparisonName(text.replace(/\u0000/g,' ')).split(/\b(?:compare|comparing|with|to|against|vs|versus|and|between|for)\b/);
         if (operands.some(part=>coachSkillNames.has(part.trim().replace(/^(?:(?:my|our|the|current|equipped|active) )+/,'')))) return true;
@@ -508,7 +509,7 @@
     // consumes its entire slot and cannot lend its prefix to another mention.
     function pluralSavedTargets(text,savedBuildNames) {
       const masked=text.replace(LABEL_QUOTES,quoted=>'_'.repeat(quoted.length));
-      const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled))\s+/gi)];
+      const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
       if (!markers.length) return null;
       const catalog=savedNameCatalog(savedBuildNames), found=new Set();
       for (const marker of markers) {
@@ -516,7 +517,8 @@
         const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s+(?:and|or|&|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
         boundary.lastIndex=start;
         for (const end of masked.matchAll(boundary)) {
-          const slot=text.slice(start,end.index).trim();
+          let slot=text.slice(start,end.index).trim();
+          if (!end.groups.join) slot=slot.replace(/\s+(?:please|thanks|thank\s+you|now|first|too|as\s+well|for\s+me)\s*$/i,'');
           if (/^(?:(?:my|our|the|this)\s+)?(?:current|equipped|active|live)\b|\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|deals?|hits?|uses?|gives?|loses?|costs?|requires?)\b/i.test(masked.slice(start,end.index))) break;
           const candidates=[...(catalog.get(normalizeSavedBuildKey(slot)) || [])];
           const quoted=/^["'‘“]/.test(slot);
@@ -2970,6 +2972,12 @@
       bState.planQueueWarning = '';
     }
 
+    function clearCoachDraftExtras() {
+      bState.attachments = [];
+      const webOnce = $('build-coach-web-once');
+      if (webOnce) webOnce.checked = false;
+    }
+
     function clearCurrentBuild() {
       stopRequestsForBuild();
       bState.build = null;
@@ -2983,7 +2991,7 @@
       bState.pendingLabRescan = false;
       pendingLabExplicitRefresh = false;
       clearShopperPlan();
-      bState.attachments = [];
+      clearCoachDraftExtras();
       bState.freshnessConfirmedAt = 0;
       bState.pendingManualPrefs = {};
       bState.playstyle = createDefaultPlaystyle();
@@ -3039,7 +3047,7 @@
       } else {
         clearShopperPlan();
       }
-      if (!sameCharacter) bState.attachments = [];
+      if (!sameCharacter) clearCoachDraftExtras();
       bState.pobLab = null;
       bState.scenarios = null;
       bState.activeLabSkillGroup = null;

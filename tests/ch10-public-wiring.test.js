@@ -718,6 +718,30 @@ const positiveRingProof=()=>{
   return {...workerResponse,kind:'whatif',label:ringRequest.label,before,
     after:{...before,life:before.life+60},warnings:[],lostSkills:[],lostTriggers:[]};
 };
+test('A shared ring upgrade must hold on every measured weapon set in either order',async t=>{
+  const run=async(order,answer)=>{
+    const simRequests=order.map(weaponSet=>({...ringRequest,weaponSet,label:'Band on set '+weaponSet}));
+    const simulationResults=simRequests.map(({weaponSet,label})=>{
+      const base=positiveRingProof();
+      const before={...base.before,weaponSet,fireRes:75,fireMaxHit:5000};
+      const after={...before,life:before.life+60,...(weaponSet===2?{fireRes:40,fireMaxHit:3000}:{})};
+      return {...base,label,measuredWeaponSet:weaponSet,before,after};
+    });
+    const {result}=await askWithSims(t,{...ringPlan,own:{...workerBuild,activeWeaponSet:1},answer,simRequests,simulationResults,
+      changes:order[0]===1?[]:ringPlan.changes});
+    return result;
+  };
+  for (const order of [[1,2],[2,1]]) {
+    const result=await run(order,'Equip Better Band in Ring 1. This is a straight upgrade.');
+    assert.deepEqual(codesOf(result),['net_swap_worse'],JSON.stringify(result.verificationWarnings));
+    assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
+    assert.equal(result.recommendationBlocked,true);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/);
+  }
+  const scoped=await run([2,1],'Equip Better Band in Ring 1 on Weapon Set 1 only.');
+  assert.deepEqual(scoped.verificationWarnings,[]);
+});
+
 test('RC4-02 life gained cannot hide broken Spirit or disabled dependencies, in the answer or its receipt',async t=>{
   const positive=positiveRingProof();
   for(const receipt of [
@@ -859,6 +883,15 @@ test('RC4-12 a same-text agent replay adds the ring warning without losing the a
   assert.match(later.answer,/Ring 1 is not a proven upgrade/);
   assert.equal(later.answer.split('Check before making these changes').length,2);
   assert.doesNotMatch(JSON.stringify(later.coachBugBundle),/Fixture A|Better Band|Strugglescream/);
+});
+
+test('A one-turn web search choice is cleared when the character changes',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Mage'),savedBuild('Hero')]});
+  const box=page.el('build-coach-web-once');
+  box.checked=true;
+  await page.receive('overlay:character-updated',{name:'Mage',level:80,className:'Sorceress',identityConfirmed:true});
+  assert.match(page.text('build-char-summary'),/Mage/);
+  assert.equal(box.checked,false);
 });
 
 test('RC4-17 a local habit command consumes the checkbox without sending anything to a provider',async t=>{

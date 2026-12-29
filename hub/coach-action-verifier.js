@@ -1547,19 +1547,22 @@ function verifyCoachRecommendations(options={}) {
   const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
   const checks=[];
   const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
-  if (hasChanges) checks.push(verifyPlan({...options,answer:'',changes}));
+  let swapScope;
   for (const text of visible) {
     if (typeof text!=='string' || !text.trim()) continue;
     const prose=verifyPlan({...options,answer:text,changes:[]});
     checks.push(prose);
+    if (text===written) swapScope=prose.swapScope;
     // A separate gear or passive edit can invalidate a recommended gem.
     // Test the dependency as an additional scenario, without passing any
     // structured fields into the text check or overriding either verdict.
     if (text===written && prose.gemTargets.length && array(changes).some(row=>['gear_swap','passive_remove'].includes(row?.kind))) {
       const edits=changes.filter(row=>row?.kind!=='gem_level');
-      checks.push(verifyPlan({...options,answer:'',changes:[...edits,...prose.gemTargets]}));
+      checks.push(verifyPlan({...options,answer:'',swapScope,changes:[...edits,...prose.gemTargets]}));
     }
   }
+  // Only an explicit scope for the same visible swap can limit its proofs.
+  if (hasChanges) checks.unshift(verifyPlan({...options,answer:'',changes,swapScope}));
   if (!checks.length) checks.push(verifyPlan({...options,answer:'',changes:[]}));
   const warnings=new Map();
   for (const check of checks) for (const w of check.warnings) {
@@ -1571,11 +1574,11 @@ function verifyCoachRecommendations(options={}) {
     else if (!previous.message.includes(w.message)) warnings.set(id,{...w,message:previous.message+' '+w.message});
   }
   const blocked=checks.some(check=>check.blockRecommendations);
-  const {gemTargets,...result}=checks[0];
+  const {gemTargets,swapScope:scope,...result}=checks[0];
   return {...result,ok:!blocked,blockRecommendations:blocked,warnings:[...warnings.values()]};
 }
 
-function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,coachingWeaponSet}) {
+function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
   const data=object(build)?build:{};
   const owner=buildName(data);
   const savedSet=coachActiveWeaponSet(data);
@@ -1698,25 +1701,37 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
 
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
-  const proofSet=prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet;
   const fromGear=structural.filter(row=>row.kind==='gear_swap');
-  let rejectedItem=false;
-  const matches = structural.length&&!conflict&&prose.structuralSets.size<=1&&!prose.unresolvedSlots.size&&!prose.unverifiedPassives&&!prose.needsReview.includes('gear')
-    ? receipts.filter(row=>{
-      const set=(row?.data || row)?.measuredWeaponSet;
-      return set===proofSet || set===undefined && proofSet===savedSet;
-    })
-      .map(row=>{
-        const result=measures(row,structural,owner,baselineForSet(proofSet),worn,gems,data.measurementKey,characterLevel,proofSet);
-        // A receipt can also fail the final coverage and baseline checks here.
-        const changes=array((row?.data || row)?.changes);
-        if (!result && (row?.itemConflict || changes.length===structural.length) && changes.some(change=>
-          change?.kind==='gear_swap' && fromGear.some(gear=>gear.slot===normalizeSlot(change.slot,proofSet) &&
-            key(gear.itemName)===key(change.itemName || change.toItemName)))) rejectedItem=true;
-        return result;
-      }).filter(Boolean) : [];
-  const ambiguous = rejectedItem || matches.some(row=>row.outcome!==matches[0].outcome);
-  const measurement = ambiguous ? null : matches[0] || null;
+  const shared=structural.length===1 && fromGear.length===1 && !coachWeaponSet(fromGear[0].slot);
+  const swapId=shared ? signature(fromGear[0]) : null;
+  if (shared && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
+  const scoped=shared && swapScope?.id===swapId ? swapScope.set : null;
+  const proofSet=scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
+  const allSets=shared && !scoped;
+  // Compare competing versions within a set. Different sets have independent
+  // baselines and can legitimately report different outcomes for the same item.
+  const matches=new Map(), ambiguousSets=new Set();
+  if (structural.length && !conflict && (allSets || prose.structuralSets.size<=1) &&
+      !prose.unresolvedSlots.size && !prose.unverifiedPassives && !prose.needsReview.includes('gear')) {
+    for (const row of receipts) {
+      const proof=row?.data || row;
+      const set=proof?.measuredWeaponSet===undefined ? savedSet : proof.measuredWeaponSet;
+      if (![1,2,3].includes(set) || set!==proofSet && !allSets) continue;
+      const result=measures(row,structural,owner,baselineForSet(set),worn,gems,data.measurementKey,characterLevel,set);
+      if (result) {
+        if (matches.has(set) && matches.get(set).outcome!==result.outcome) ambiguousSets.add(set);
+        matches.set(set,result);
+        continue;
+      }
+      const changes=array(proof?.changes);
+      if ((row?.itemConflict || changes.length===structural.length) && changes.some(change=>
+        change?.kind==='gear_swap' && fromGear.some(gear=>gear.slot===normalizeSlot(change.slot,set) &&
+          key(gear.itemName)===key(change.itemName || change.toItemName)))) ambiguousSets.add(set);
+    }
+  }
+  const ambiguous=ambiguousSets.size>0;
+  const missingSet=[...prose.structuralSets].some(set=>!matches.has(set));
+  const measurement=ambiguous || missingSet ? null : matches.get(proofSet);
   if (prose.unverifiedPassives && !structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified',
     'Check the exact passive changes in Path of Building before presenting them as an upgrade.');
   if (structural.length&&!measurement) {
@@ -1727,10 +1742,13 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
         (ambiguous?' The matching measurements disagree. Check the exact version of the item.':''));
     }
     if (structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified','Check the combined passive changes in Path of Building before presenting them as an upgrade.');
-  } else if (measurement) {
-    if (measurement.regressions.length) warn('net_swap_worse','The measured plan gives up '+measurement.regressions.slice(0,8).join(', ')+
+  }
+  for (const [set,result] of [...matches].sort(([a],[b])=>a-b)) {
+    if (ambiguousSets.has(set)) continue;
+    const where=matches.size>1 ? ' on Weapon Set '+set : '';
+    if (result.regressions.length) warn('net_swap_worse','The measured plan gives up '+result.regressions.slice(0,8).join(', ')+where+
       '. Show it as a trade-off, not a proven upgrade.');
-    else if (!measurement.gains.length) warn('net_swap_not_better','The measured plan did not show an improvement. Do not call it an upgrade.');
+    else if (!result.gains.length) warn('net_swap_not_better','The measured plan did not show an improvement'+where+'. Do not call it an upgrade.');
   }
 
   function attributesAfter(base,set,proof) {
@@ -1815,7 +1833,8 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
     }
     for (const set of assigned.length?assigned:[activeSet]) {
       evaluatedGemSets.add(set);
-      const proof=assigned.length ? measurement?.weaponSet===set ? measurement : null : activeProof;
+      const ownProof=!ambiguous && matches.get(set);
+      const proof=assigned.length ? ownProof?.weaponSet===set ? ownProof : null : activeProof;
       const lab=labForSet(set);
       const measured=bySet.get(set);
       const matched=measured || ATTR.some(attr=>attribute(lab,attr)!==null)
@@ -1866,7 +1885,7 @@ function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,co
   const distinct=[...new Map(warnings.map(w=>[w.code+':'+w.message,w])).values()];
   const gemTargets=actions.filter(row=>row.kind==='gem_level')
     .map(row=>({kind:row.kind,gemName:row.name,targetLevel:row.level}));
-  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, gemTargets,
+  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, gemTargets,swapScope,
     characterBaseline:{level:characterLevel,...(evaluatedGemSets.size===1?baselineForSet([...evaluatedGemSets][0]):current)},
     postChangeAttributes:post.values,
     attributesMeasured:!!measurement, warnings:distinct};

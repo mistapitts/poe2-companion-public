@@ -3739,7 +3739,7 @@ function createLocalHubServer({
         ...(flaggedLoss('lostTriggers') ? {lostTriggers:['A trigger link was lost.']} : {})}}];
     });
     return candidates.map(({conflicts,...proof})=>conflicts()
-      ? {tool:proof.tool,ok:false,itemConflict:true,data:{changes:proof.data.changes}}
+      ? {tool:proof.tool,ok:false,itemConflict:true,data:{changes:proof.data.changes,measuredWeaponSet:proof.data.measuredWeaponSet}}
       : proof);
   }
 
