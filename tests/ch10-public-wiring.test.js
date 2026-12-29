@@ -4868,3 +4868,55 @@ test('RC25 transcendent legs and Prospero coins displace the outgoing item attri
     assert.equal(blockRecommendations,true,answer);
   }
 });
+
+test('RC26 a general opt-out sends no save hints and never opens the catalog on either route',async t=>{
+  const {refusesAllSavedBuilds,hasSavedBuildReferenceIntent,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const catalog=['Spark','Arc'], opts={currentBuildNames:catalog,savedBuildNames:catalog};
+  const hub=await makeHub(t,{catalog});
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero',...catalog].map(name=>savedBuild(name)),
+    answers:{'POST /api/build/chat':reply('Compare the active skills.')}});
+  for (const question of [
+    "Compare Spark and Arc. Do not use saved builds.",
+    "Compare Spark and Arc. Don't load any saved builds.",
+    "Without saved builds, compare Spark and Arc.",
+    "Compare Spark and Arc. No saved builds.",
+  ]) {
+    assert.equal(refusesAllSavedBuilds(question),true,question);
+    assert.equal(hasSavedBuildReferenceIntent(question,opts),false,question);
+    assert.deepEqual(findMentionedSavedBuilds(question,catalog),[],question);
+    await ask(page,question);
+    const sent=page.sent('POST /api/build/chat').at(-1);
+    assert.equal(sent.question,question);
+    assert.equal(sent.savedBuildNames,undefined,question);
+    for (const route of ['/api/build/ask','/api/build/chat']) {
+      assert.equal((await hub.post(route,{build,question,savedBuildNames:catalog})).status,200);
+      assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/\[Saved Build Comparison\]/,question);
+    }
+  }
+  assert.deepEqual(hub.catalogReads,[]);
+  assert.deepEqual(hub.lookedUp,[]);
+  const unknown="Compare Spark and Arc, but don't load Sunder.";
+  assert.deepEqual(findMentionedSavedBuilds(unknown,catalog,opts),[]);
+  const named="Compare Spark and Arc, but don't load my saved Spark build.";
+  assert.equal(refusesAllSavedBuilds(named),false);
+  assert.deepEqual(findMentionedSavedBuilds(named,catalog,opts),['Arc']);
+});
+
+test('RC26 local and bundled knowledge sources keep patch notes offline with grounding enabled',async t=>{
+  const {requestsCoachWebSearch,coachWebConsent}=require('../hub/ai');
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  for (const question of [
+    "Check the patch notes in the local KB only.",
+    "Check the patch notes in the local knowledge base only.",
+    "Check the patch notes from the bundled KB only.",
+    "Check the patch notes from the bundled knowledge base only.",
+    "Check the patch notes in the built-in knowledge base only.",
+  ]) {
+    assert.equal(requestsCoachWebSearch(question),false,question);
+    assert.equal(coachWebConsent(question,true),false,question);
+    for (const route of ['/api/build/ask','/api/build/chat']) {
+      assert.equal((await hub.post(route,{build,question,webSearch:true})).status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,question);
+    }
+  }
+});

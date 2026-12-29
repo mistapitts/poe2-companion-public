@@ -47,6 +47,11 @@ function savedBuildReferences(question) {
   return {text,excluded};
 }
 
+function refusesAllSavedBuilds(question) {
+  if (typeof question!=='string') return false;
+  return /\b(?:no|without(?:\s+(?:using|loading|checking))?|(?:do\s+not|don['\u2019]t|never|avoid|cannot|must\s+not)\s+(?:use|load|open|read|compare|attach|include|check|review|reference|look\s+at|refer\s+to)|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))/i.test(question.normalize('NFKC'));
+}
+
 function coachComparisonName(value) {
   return typeof value==='string'?value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)?.join(' ') || '' : '';
 }
@@ -55,8 +60,10 @@ function withoutCombatMatchup(text) {
   return text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
 }
 
-function explicitSavedComparison(text,excluded) {
-  const excludesSave=excluded.some(part=>/\b(?:not|never|cannot|don['\u2019]t|avoid|to)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:load|open|attach)\b|\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part));
+const isSaveExclusion=part=>/\b(?:not|never|cannot|don['\u2019]t|avoid|to)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:load|open|attach)\b|\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part);
+
+function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
+  const excludesSave=excluded.some(part=>isSaveExclusion(part) && matchSavedBuildNames(part,savedBuildNames,true).length>0);
   const explicitSave=/\b(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:[\p{L}\p{N}_'\u2019\u00b7|;[\].-]+\s+){0,5}(?:builds?|characters?|saves?|snapshots?)\b|\b(?:my|your|the|a)\s+(?:backup|snapshot|archive)\b|\b(?:check|review|show|use|load|open)\s+(?:(?:my|your|the|a)\s+)?(?:saved|archived|previously\s+saved)\b/iu;
   const buildComparison=/\b(?:builds?|characters?|saves?|snapshots?)\s+(?:(?:is|was|has|had|does|would|did|changed)\s+){0,2}(?:different\s+from|chang(?:e[sd]?|ing)\b|since|against|(?:better|worse)\s+than|instead\s+of)\b|\b(?:against|different\s+from|(?:better|worse)\s+than|instead\s+of|changes?\s+since)\s+(?:(?:my|your|the|this|that)\s+)?(?:current\s+)?(?:builds?|characters?|saves?|snapshots?)\b/i.test(text);
   const pastChangeComparison=/\b(?:what|how|anything|everything)\s+(?:has\s+)?changed\s+(?:from|since|between)\b|\b(?:did|has|have)\s+(?:(?:my|the|our)\s+)?(?:main\s+skill|skills?|gear|items?|passives?|tree|stats?|dps|resistances?|build|character|setup)\s+change\s+(?:from|since|between)\b/i;
@@ -66,13 +73,13 @@ function explicitSavedComparison(text,excluded) {
   return excludesSave || namedSave || explicitSave.test(text) || buildComparison || pastChangeComparison.test(text) || buildOperand;
 }
 
-function isCurrentBuildComparison(question,currentBuildNames) {
+function isCurrentBuildComparison(question,currentBuildNames,savedBuildNames) {
   const {text,excluded}=savedBuildReferences(question);
-  return isAmbiguousCurrentComparison(withoutCombatMatchup(text),excluded,currentBuildNames);
+  return isAmbiguousCurrentComparison(withoutCombatMatchup(text),excluded,currentBuildNames,savedBuildNames);
 }
 
-function isAmbiguousCurrentComparison(text,excluded,currentBuildNames) {
-  if (!Array.isArray(currentBuildNames) || !currentBuildNames.length || explicitSavedComparison(text,excluded)) return false;
+function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
+  if (!Array.isArray(currentBuildNames) || !currentBuildNames.length || explicitSavedComparison(text,excluded,savedBuildNames)) return false;
   if (!/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i.test(text)) return false;
   const question=' '+coachComparisonName(text)+' ';
   return currentBuildNames.some(value=>{
@@ -96,13 +103,20 @@ function currentCoachBuildNames(build) {
   ].filter(value=>typeof value==='string'&&value.trim()))];
 }
 
-function hasSavedBuildReferenceIntent(question, {currentBuildNames=[]}={}) {
+function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuildNames=[]}={}) {
+  if (refusesAllSavedBuilds(question)) return false;
   const {text,excluded}=savedBuildReferences(question);
   const scoped=withoutCombatMatchup(text);
-  if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames)) return false;
+  if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
   const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
   // A named exclusion clarifies a comparison; it never initiates a read by itself.
   return directComparison.test(scoped) || explicitSavedComparison(scoped,[]);
+}
+
+// Defer a possible named exclusion until the desktop can check its catalog.
+function needsSavedBuildCatalog(question,currentBuildNames) {
+  const {excluded}=savedBuildReferences(question);
+  return hasSavedBuildReferenceIntent(question,{currentBuildNames:excluded.some(isSaveExclusion)?[]:currentBuildNames});
 }
 
 function excludedSavedBuilds(question,savedBuildNames) {
@@ -110,10 +124,10 @@ function excludedSavedBuilds(question,savedBuildNames) {
 }
 
 function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
-  if (!hasSavedBuildReferenceIntent(question,{currentBuildNames})) return [];
+  if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
   const {text,excluded}=savedBuildReferences(question);
   const refused=new Set(excludedSavedBuilds(question,savedBuildNames));
-  const current=explicitSavedComparison(withoutCombatMatchup(text),excluded) ? null
+  const current=explicitSavedComparison(withoutCombatMatchup(text),excluded,savedBuildNames) ? null
     : new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
   return matchSavedBuildNames(text,savedBuildNames).filter(name=>!refused.has(name) && !current?.has(coachComparisonName(name)));
 }
@@ -585,4 +599,4 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+module.exports = { refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

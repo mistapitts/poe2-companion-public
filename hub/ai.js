@@ -909,6 +909,7 @@ const WEB_TOPIC_BEFORE=/^(?:search|browse|check|look(?:\s+up)?|verify|confirm|re
 const WEB_DELAY_COMMAND=/(?:^|[.!?;,:—–]\s*|\b(?:but|instead|actually)\s+)(?:please\s+)?(?:hold\s+(?:on|up|tight|off)|wait|stop|pause|stand\s+by|defer|leave\s+it|forget\s+(?:it|that)|scratch\s+that|never\s*mind|do\s+not\s+(?:start|proceed|do\s+it))\b/i;
 const WEB_CAPABILITY=/^\s*(?:(?:how|where|whether|if|when|why)\s+)?(?:do|does|did|can|could|would|should|is|are|will)\b[^.!?;]{0,150}\b(?:(?:should|must|may|can|do|would|could|will)\s+(?:i|we)\s+(?:first\s+)?(?:need\s+to\s+|have\s+to\s+)?(?:allow|authorize|enable|turn\s+on|activate|permit|opt\s+in|grant)|(?:do|would)\s+(?:i|we)\s+need\s+(?:to|permission)|(?:setting|option|toggle|checkbox|capability|feature|permission)\b[^.!?;]{0,40}\b(?:required|needed|available|defaults?|toggle|enable|turn\s+on)|(?:am|are|is)\s+(?:i|we|it|search(?:ing)?)\s+(?:allowed|able|permitted|enabled))\b/i;
 const WEB_LOOKUP_META=/^\s*(?:(?:why|when|how|what\s+for)\s+(?:(?:would|should|could|do|did|will|can|are|were)\s+(?:you|it|the\s+(?:app|assistant|coach|model)))|(?:what|when|why|how)\s+(?:is|does|would|should|can)\s+(?:web|online|internet)\s+(?:search|lookup)|(?:should|must|may)\s+(?:you|it|the\s+(?:app|assistant|coach|model))\s+(?:be\s+)?(?:search(?:ing)?|brows(?:e|ing)|look(?:ing)?\s+up)|(?:would|will|could|can)\s+(?:searching|browsing|looking\s+up))\b/i;
+const LOCAL_KNOWLEDGE_BASE=/\b(?:local|bundled|built[\s-]?in)\s+(?:kb|knowledge\s+base)\b/i;
 const LOCAL_ANSWER_ONLY=/\b(?:(?:(?:just|only|rather|instead)\s+(?:answer|respond|reply|work|check|use)|(?:answer|respond|reply|work|check|use))\s+(?:(?:me\s+)?(?:only|entirely|solely)\s+)?(?:locally|offline|on\s+(?:this|my)\s+(?:pc|computer|device))\b|\b(?:local[-\s]+only|locally\s+instead|without\s+(?:the\s+)?(?:web|internet)|(?:keep|leave)\s+(?:it|this|the\s+(?:answer|reply))\s+local|(?:stick\s+to|rely\s+on)\s+(?:local\s+(?:data|sources?|evidence)|what\s+i\s+(?:gave|sent|provided))))\b/i;
 // Replace cited material with a boundary so it cannot either supply a search verb or
 // join unrelated words into a request. Apostrophes in contractions/names are not quotes.
@@ -1010,7 +1011,7 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
   if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
-      WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
+      WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_KNOWLEDGE_BASE.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
       /(?:^|[.!?;]\s*)(?:please\s+)?(?:not\s+today|postpone|delay)\s*(?=[.!?;]|$)/i.test(raw) ||
       WEB_TOPIC_RE.test(raw) && (WEB_WAIT_RE.test(raw) || INDIRECT_WEB_RE.test(raw) || BEFORE_COACH_LOOKUP.test(raw) ||
         LOOKUP_CONDITIONAL.test(raw) || LOOKUP_TIME_PREFIX.test(raw) || LOOKUP_NO_COST.test(raw) ||
