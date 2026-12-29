@@ -66,6 +66,26 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
   return {calls,lookedUp,catalogReads,post,ask,base};
 }
 
+test('A local data veto prevents even catalog reads and metric names cannot expand a comparison',async t=>{
+  const hub=await makeHub(t,{catalog:['Storm','Storm for Maps','Life','Mana']});
+  const question='Compare my current build with my saved build Storm';
+  await hub.ask({question:question+". Don't send any of my data off my PC.",savedBuildNames:['Storm']});
+  assert.deepEqual(hub.catalogReads,[]);
+  assert.deepEqual(hub.lookedUp,[]);
+  assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/212% increased Physical Damage|google_search/);
+  const direct=await hub.post('/api/ask',{question});
+  assert.equal(direct.status,200);
+  assert.equal(hub.calls.at(-1).tools,undefined);
+  await hub.ask({question:question+' for Maps',savedBuildNames:['Storm']});
+  await hub.ask({question:"Compare my gear with Storm, especially life and mana. Don't share my other builds."});
+  assert.deepEqual(hub.lookedUp,['Storm for Maps','Storm']);
+  for (const question of ['Search the web for Spark was an example, not a request. How much Life do I have?',
+    'Search the web for Spark in a future turn.']) {
+    await hub.ask({question,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined);
+  }
+});
+
 test('an authenticated mention loads only the matching read-only saved snapshot and sends only the compact diff',async t=>{
   const hub=await makeHub(t);
   const idle=await hub.ask({question:'Can I improve my current character?'});
@@ -168,6 +188,20 @@ async function ask(page,text) {
   await page.click('build-ask-send-btn');
 }
 const settings={aiMode:'api',aiProvider:'gemini',apiKeys:{gemini:'synthetic-ui-key'}};
+
+test('The first Ask drawer comparison goes directly to Build Coach with the exact catalog hint',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero','Storm','Storm for Maps'].map(name=>savedBuild(name)),
+    answers:{'POST /api/build/chat':reply('Review the comparison.')}});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  const question='Compare my current build with my saved build Storm';
+  await page.type('ask-input',question);
+  await page.click('ask-send-btn');
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+  const body=page.sent('POST /api/build/chat').at(-1);
+  assert.equal(body.question,question);
+  assert.deepEqual(body.savedBuildNames,['Storm']);
+  assert.notEqual(body.webSearch,true);
+});
 
 test('RC23 the Build Coach and Ask AI renderer send saved-build hints only for an explicit reference',async t=>{
   const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero'),savedBuild('Spark')],
@@ -358,6 +392,22 @@ async function askWithSims(t,{simRequests,simulationResults,answer,changes=[],ow
   const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,simulationResults,...(pobLab?{pobLab}:{}),...change});
   return {result,prompt:promptOf(hub.calls.at(-1))};
 }
+
+test('Set 2 requests and measured swap slots prove the same whole item through the Hub',async t=>{
+  const aliases=[['Main Hand',1],['Wand',1],['Weapon 1',1],['Off Hand',2],['Shield',2],['Weapon 2',2]];
+  for (const [slot,hand] of aliases) for (const activeWeaponSet of [1,2]) {
+    const target='Weapon '+hand+' Swap';
+    const own={...proofBuild,activeWeaponSet,equipped:{...proofBuild.equipped,[target]:{name:'Old Item'}}};
+    const change={kind:'gear_swap',slot:target,itemName:'Test Item',fromItemName:'Old Item'};
+    const request={kind:'whatif',label:'Test replacement',slot,weaponSet:'2',itemText:'Rarity: RARE\nTest Item\n'+(hand===1?'Wand':'Shield')};
+    const proof=planProof({label:request.label,measurementType:'whole_item',measuredWeaponSet:2,weaponSetApplied:true,
+      changes:[change],before:{...own.stats,weaponSet:2},after:{...own.stats,weaponSet:2,fireRes:20}});
+    const {result}=await askWithSims(t,{own,answer:'Use Test Item.',changes:[{...change,slot,weaponSet:2}],
+      simRequests:[request],simulationResults:[proof]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='net_swap_worse' && /Fire Resistance/.test(w.message)),
+      slot+JSON.stringify(result.verificationWarnings));
+  }
+});
 
 test('RC2-01 an explicit refusal sends no search tool, whatever else the question says',async t=>{
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
@@ -732,8 +782,11 @@ test('Desktop What-If requests preserve the selected weapon set through the work
   assert.deepEqual(commands.map(row=>[row.cmd,row.slot,row.weaponSet]),[
     ['SIMULATE_WHATIF','Ring 1',1],['SIMULATE_WHATIF','Ring 1',2],
   ]);
-  for (const weaponSet of [3,4,undefined]) await engine.simulateWhatIf('<PathOfBuilding2/>',{...ringRequest,weaponSet});
-  assert.deepEqual(commands.slice(2).map(row=>row.weaponSet),[3,undefined,undefined]);
+  for (const weaponSet of [3,undefined]) await engine.simulateWhatIf('<PathOfBuilding2/>',{...ringRequest,weaponSet});
+  const invalid=await engine.simulateWhatIf('<PathOfBuilding2/>',{...ringRequest,weaponSet:4});
+  assert.equal(invalid.ok,false);
+  assert.match(invalid.error,/invalid weapon set/i);
+  assert.deepEqual(commands.slice(2).map(row=>row.weaponSet),[3,undefined]);
 });
 
 test('Legacy saved triggers preserve every copy without a mirrored socket list',async t=>{

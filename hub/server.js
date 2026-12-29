@@ -3556,7 +3556,6 @@ function createLocalHubServer({
     const itemKey=(slot,name)=>JSON.stringify([slot,norm(name).split(',')[0].trim()]);
     const itemRows=new Map(), accepted=new Set();
     const rows=value=>Array.isArray(value) ? value : [];
-    const slotsOf=item=>[item?.slot,...rows(item?.slots)].map(slot=>normalizeSlot(slot)).filter(Boolean);
     const title=item=>item?.itemName || item?.toItemName || item?.item?.name || item?.name;
     const itemChanges=source=>rows(source?.changes).filter(change=>change?.kind==='gear_swap' ||
       change?.itemText || change?.itemName || change?.toItemName || change?.slot && title(change));
@@ -3567,6 +3566,8 @@ function createLocalHubServer({
       const items=entries(request);
       if (request?.itemText || request?.listingId || kind==='item') items.push(request);
       const reported=entries(row);
+      const set=request?.weaponSet ?? row?.measuredWeaponSet ?? row?.weaponSet ?? row?.after?.weaponSet;
+      const slotsOf=item=>[item?.slot,...rows(item?.slots)].map(slot=>normalizeSlot(slot,item?.weaponSet ?? set)).filter(Boolean);
       const slots=[...slotsOf(request),...slotsOf(row)];
       // A bundle can supply only a list of applied slots. Associate explicit
       // entries by slot, and keep every possible slot for an unplaced item.
@@ -3622,15 +3623,17 @@ function createLocalHubServer({
       if (request.gemChanges?.length || Object.keys(request.configOverrides || {}).length ||
           ['anointNotable','addSupportName','removeSupportName'].some(key=>norm(request[key]))) return [];
       const items=itemsOf(request);
+      const set=request.weaponSet ?? row.measuredWeaponSet ?? row.weaponSet ?? row.after?.weaponSet;
+      const slotOf=item=>normalizeSlot(item?.slot,item?.weaponSet ?? set);
       const expected=[...listed(request.addNodeNames).map(name=>'passive_add:'+name),...listed(request.removeNodeNames).map(name=>'passive_remove:'+name),
-        ...items.map(item=>'gear_swap:'+normalizeSlot(item?.slot))].sort();
-      const measured=row.changes.map(change=>change?.kind==='gear_swap' ? 'gear_swap:'+normalizeSlot(change.slot)
+        ...items.map(item=>'gear_swap:'+slotOf(item))].sort();
+      const measured=row.changes.map(change=>change?.kind==='gear_swap' ? 'gear_swap:'+slotOf(change)
         : change?.kind+':'+norm(change?.nodeName || change?.passiveName)).sort();
       if (!expected.length || JSON.stringify(expected)!==JSON.stringify(measured)) return [];
       const isRequestedItem=change=>{
-        const item=items.find(entry=>normalizeSlot(entry?.slot)===normalizeSlot(change.slot));
+        const item=items.find(entry=>slotOf(entry)===slotOf(change));
         const name=norm(change.itemName || change.toItemName);
-        return Boolean(name) && change.remove!==true && (!item.itemText || norm(item.itemText).includes(name));
+        return Boolean(item && name) && change.remove!==true && (!item.itemText || norm(item.itemText).includes(name));
       };
       if (!row.changes.filter(change=>change.kind==='gear_swap').every(isRequestedItem)) return [];
       if (row.notApplied || row.partiallyApplied || Number(row.failedItemCount)>0 ||
@@ -3672,22 +3675,23 @@ function createLocalHubServer({
         if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(net)) result.netManaRegen=net;
         return result;
       };
+      const setNumber=value=>['1','2','3'].includes(value)?Number(value):value;
       const snapshotSet=value=>{
-        const tags=[value?.weaponSet,value?.stats?.weaponSet,value?.stats?.stats?.weaponSet].filter(set=>set!==undefined);
+        const tags=[value?.weaponSet,value?.stats?.weaponSet,value?.stats?.stats?.weaponSet].filter(set=>set!==undefined).map(setNumber);
         return tags.every(set=>set===tags[0]) ? tags[0] : null;
       };
       const beforeSet=snapshotSet(row.before), afterSet=snapshotSet(row.after);
       if ((beforeSet!==undefined || afterSet!==undefined) && (![1,2,3].includes(beforeSet) || beforeSet!==afterSet) ||
-          row.measuredWeaponSet!==undefined && row.measuredWeaponSet!==beforeSet ||
-          row.weaponSet!==undefined && row.weaponSet!==beforeSet ||
-          request.weaponSet!==undefined && beforeSet!==request.weaponSet) return [];
+          row.measuredWeaponSet!==undefined && setNumber(row.measuredWeaponSet)!==beforeSet ||
+          row.weaponSet!==undefined && setNumber(row.weaponSet)!==beforeSet ||
+          request.weaponSet!==undefined && beforeSet!==setNumber(request.weaponSet)) return [];
       const anointments={before:names(row.anointments.before),after:names(row.anointments.after)};
       const skills={before:readSkills(row.skills.before),after:readSkills(row.skills.after)};
       if (!anointments.before || !anointments.after || !skills.before || !skills.after) return [];
       const changes=row.changes.map(change=>{
         if (change.kind==='gear_swap') {
           const itemName=name(change.itemName || change.toItemName), fromName=name(change.fromName || change.fromItemName);
-          return itemName && fromName ? {kind:change.kind,slot:normalizeSlot(change.slot),itemName,fromName,
+          return itemName && fromName ? {kind:change.kind,slot:slotOf(change),itemName,fromName,
              ...(Number.isSafeInteger(change.reqLevel) && change.reqLevel>0 && change.reqLevel<=1000 ? {reqLevel:change.reqLevel} : {})} : null;
         }
         const nodeName=name(change.nodeName || change.passiveName);
@@ -3699,7 +3703,7 @@ function createLocalHubServer({
       const conflicts=()=>changes.some(change=>change.kind==='gear_swap' &&
         (itemRows.get(itemKey(change.slot,change.itemName)) || []).some(other=>{
           if (other.index===index) return false;
-          const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
+          const requested=items.find(entry=>slotOf(entry)===change.slot);
           if (!sameRequestedItem(requested,other.request) || other.kind==='whatif' && !accepted.has(other.index)) return true;
           if (other.row?.ok!==true || [other.row,other.result,other.request].some(part=>part &&
               (part.ok===false || part.notApplied || part.partiallyApplied || part.incomplete || part.failedItemCount>0 ||

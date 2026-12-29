@@ -1533,7 +1533,7 @@ function isMetaTriggerGem(g) {
     /^cast on\b/i.test(nm) ||
     /\binvocation\b/i.test(nm) ||
     /\bblasphemy\b/i.test(nm) ||
-    /\bcast when\b/i.test(nm) ||
+    /\bcast when\b/i.test(nm) || nm === 'spellslinger' ||
     /\btriggers?\b/i.test(nm)
   );
 }
@@ -1684,10 +1684,14 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       const firstActive=activeGems[0];
       const primaryActive=isMetaTriggerGem(firstActive)?firstActive:
         activeGems.find(gem=>groupSets.some(set=>canUse(gem,set))) || activeGems.find(gem=>gem.enabled) || firstActive;
-      const visibleSets=groupSets.filter(set=>canUse(primaryActive,set));
-      const isMetaGroup = isMetaTriggerGem(primaryActive);
-      // The skill inside a meta gem or a totem is no support, although it shares the group.
-      const triggeredActiveGems = gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false);
+      const isMetaGroup = isMetaTriggerGem(primaryActive) || sa.triggered === 'true';
+      // A totem also casts its linked spell. Ordinary copies are independent
+      // sockets and can keep the group available on different weapon sets.
+      const castsLinked = isMetaGroup || /\btotem\b/i.test(primaryActive.name);
+      const visibleSets=groupSets.filter(set=>castsLinked ? canUse(primaryActive,set) :
+        activeGems.some(gem=>canUse(gem,set)));
+      const triggeredActiveGems = castsLinked
+        ? activeGems.filter(gem=>gem!==primaryActive && gem.enabled!==false) : [];
       const supportGems = gems.filter((g) => g.isSupport);
       const triggeredNames = triggeredActiveGems.map((g) => g.name);
       const visibleTriggerNames=triggeredActiveGems.filter(gem=>visibleSets.some(set=>canUse(gem,set))).map(gem=>gem.name);

@@ -1,6 +1,7 @@
 'use strict';
 
 const {compareRecovery}=require('./coach-recovery');
+const {coachWeaponSlot,validCoachWeaponSet}=require('../overlay/coach-weapon-set');
 
 const {coachWeaponSet,coachActiveWeaponSet,hasThirdWeaponSet}=require('./pob-parser');
 
@@ -96,7 +97,7 @@ const verifiedReceipt = (row,owner) => row?.ok === true && (owner && buildName(r
 function socketAssignments(copies) {
   if (!copies.some(({gem,group,trigger})=>[gem,group,...array(trigger)].some(row=>
       row?.enabled===false || row?.weaponSetActive===false || Array.isArray(row?.weaponSets) ||
-      [1,2,3].includes(row?.weaponSet) || coachWeaponSet(String(row?.slot || ''))))) return [];
+      [1,2,3].includes(Number(row?.weaponSet)) || coachWeaponSet(String(row?.slot || ''))))) return [];
   const weaponSets=[1,2,3].filter(set=>copies.some(row=>skillCoveredOnSet({...row,active:true},set)));
   return [{weaponSets}];
 }
@@ -133,7 +134,7 @@ function observedGems(build, lookups) {
             // An untagged alias cannot broaden a detailed socket. Two rows
             // in the socket list itself are separate copies, even if one is unrestricted.
             const sockets=copies.filter(({gem})=>array(group.gems).includes(gem));
-            const detailed=copies.filter(({gem})=>Array.isArray(gem.weaponSets) || [1,2,3].includes(gem.weaponSet) || gem.enabled===false);
+            const detailed=copies.filter(({gem})=>Array.isArray(gem.weaponSets) || [1,2,3].includes(Number(gem.weaponSet)) || gem.enabled===false);
             const triggered=triggers.filter(skill=>object(skill) && key(named(skill))===label).map(gem=>({gem}));
             const actual=sockets.length>1 ? sockets : detailed.length ? detailed : copies;
             assignments.set(label,[...socketAssignments(actual),...socketAssignments(triggered)]);
@@ -196,15 +197,14 @@ const normalizeSlot = (v,set=1) => {
   if (coin) return "prospero's coin "+coin[1];
   const jewel=/^(?:tree )?jewel (\d{1,16})$/.exec(slot);
   if (jewel) return 'tree jewel '+jewel[1].replace(/^0+(?=\d)/,'');
-  const hand=/^(?:main[- ]?hand|spears?|bows?|wands?|staff|staves|quarterstaff|quarterstaves|crossbows?|maces?|sceptres?|scepters?|swords?|axes?|daggers?|claws?|flails?)$/.test(slot)?1:
-    /^(?:off[- ]?hand|shields?|bucklers?|focus|quivers?)$/.test(slot)?2:0;
-  if (hand) return 'weapon '+hand+(set===2?' swap':set===3?' set 3':'');
+  const weapon=coachWeaponSlot(slot,set);
+  if (weapon) return weapon.toLowerCase();
   return /^(?:weapon [12](?: swap| set [23])?|amulet|ring(?: [123])?|(?:flask|charm) [1-9]\d?|helmet|body armou?r|gloves|boots|belt)$/.test(slot)?slot:'';
 };
 const slotLabel = v => v ? v[0].toUpperCase()+v.slice(1) : '';
 function structured(raw,weaponSet=1) {
   const kind=raw?.kind || raw?.type;
-  if (!KINDS.has(kind)) return null;
+  if (!KINDS.has(kind) || !validCoachWeaponSet(raw.weaponSet)) return null;
   if (kind==='gem_level') {
     const name=named(raw.gemName || raw.skillName || raw.gem);
     const level=raw.targetLevel ?? raw.toLevel ?? raw.level;
@@ -212,11 +212,11 @@ function structured(raw,weaponSet=1) {
     if (!name || !safeInt(level,1,40) || (groupIndex!==undefined&&!safeInt(groupIndex,1,100))) return null;
     const restricted=raw.restrictToWeaponSets;
     if (restricted!==undefined && (!Array.isArray(restricted) || restricted.length<1 || restricted.length>3 ||
-        !restricted.every(set=>[1,2,3].includes(set)))) return null;
-    return {kind,name,level,groupIndex,...(restricted?{restrictedSets:[...new Set(restricted)].sort()}: {})};
+        !restricted.every(set=>[1,2,3,'1','2','3'].includes(set)))) return null;
+    return {kind,name,level,groupIndex,...(restricted?{restrictedSets:[...new Set(restricted.map(Number))].sort()}: {})};
   }
   if (kind==='gear_swap') {
-    const slot=normalizeSlot(raw.slot,weaponSet);
+    const slot=normalizeSlot(raw.slot,raw.weaponSet || weaponSet);
     const itemName=named(raw.itemName || raw.toItemName || raw.replaceWith || raw.item);
     const fromName=named(raw.fromItemName || raw.fromName);
     if (!slot||(!itemName&&raw.remove!==true)) return null;
@@ -246,6 +246,11 @@ function passivePlanSet(rows,build) {
     only=[...assigned][0];
   }
   return only;
+}
+
+function weaponPlanSet(rows) {
+  const sets=new Set(rows.filter(row=>row.kind==='gear_swap').map(row=>coachWeaponSet(row.slot)).filter(Boolean));
+  return sets.size===1 && !sets.has(1) ? [...sets][0] : null;
 }
 
 const signature = action => {
@@ -976,8 +981,8 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
       const equipped=gems.filter(row=>row.group && key(named(row.gem))===key(name) &&
         (requestedSets.length?requestedSets:[1,2,3]).some(set=>
           [row.group,row.gem,...array(row.trigger)].every(entry=>entry?.enabled!==false && entry?.weaponSetActive!==false &&
-            (!Array.isArray(entry?.weaponSets) || entry.weaponSets.includes(set)) &&
-            (![1,2,3].includes(entry?.weaponSet) || entry.weaponSet===set)) &&
+            (!Array.isArray(entry?.weaponSets) || entry.weaponSets.map(Number).includes(set)) &&
+            (![1,2,3].includes(Number(entry?.weaponSet)) || Number(entry.weaponSet)===set)) &&
           (coachWeaponSet(String(row.group.slot || '').trim()) ?? set)===set));
       const levels=[...new Set(equipped.map(row=>row.gem.level))];
       const target=levels.length===1 && safeInt(levels[0],1,40) ? levels[0]+relativeGemIncrement(relative) : null;
@@ -1479,8 +1484,8 @@ function perSkill(rows) {
 }
 function skillCoveredOnSet({gem,group,active,trigger},set) {
   if (!active || [gem,group,...array(trigger)].some(row=>row?.enabled===false || row?.weaponSetActive===false ||
-      Array.isArray(row?.weaponSets) && !row.weaponSets.includes(set) ||
-      [1,2,3].includes(row?.weaponSet) && row.weaponSet!==set)) return false;
+      Array.isArray(row?.weaponSets) && !row.weaponSets.map(Number).includes(set) ||
+      [1,2,3].includes(Number(row?.weaponSet)) && Number(row.weaponSet)!==set)) return false;
   const socketSet=coachWeaponSet(String(group?.slot || '').trim());
   return socketSet===null || socketSet===set;
 }
@@ -1642,7 +1647,7 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   const equipped=Object.entries(gearMap(data));
   const worn={};
   for (const [label,item] of equipped) {
-    const slot=normalizeSlot(label,savedSet);
+    const slot=normalizeSlot(label,coachWeaponSet(label) ?? savedSet);
     if (slot && (!Object.hasOwn(worn,slot) || /^(?:weapon|ring|tree jewel)\s+\d/i.test(label))) worn[slot]=item;
   }
   const gems=observedGems(data,lookups);
@@ -1664,9 +1669,13 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   if ((supplied!==undefined&&!Array.isArray(supplied))||list.length>50||known.some(row=>!row)) warn('unstructured_advice','Some proposed changes could not be checked. Ask the Coach to list the exact changes.');
   const receipts=[...array(whatIfResults),...array(lookups).filter(row=>row.tool==='run_pob_whatif')].slice(0,24).map(row=>{
     const proof=row?.data || row;
-    const set=proof?.weaponSet ?? proof?.after?.weaponSet;
-    if (proof?.measuredWeaponSet!=null || ![1,2,3].includes(set)) return row;
+    const setNumber=value=>['1','2','3'].includes(value) ? Number(value) : value;
+    const set=setNumber(proof?.measuredWeaponSet ?? proof?.weaponSet ?? proof?.after?.weaponSet);
+    if (![1,2,3].includes(set)) return row;
     const tagged={...proof,measuredWeaponSet:set};
+    for (const field of ['weaponSet','requestedWeaponSet']) if (field in tagged) tagged[field]=setNumber(tagged[field]);
+    for (const field of ['before','after']) if (tagged[field]?.weaponSet!=null)
+      tagged[field]={...tagged[field],weaponSet:setNumber(tagged[field].weaponSet)};
     return row.data ? {...row,data:tagged} : tagged;
   });
   // Resolve item and passive names in prose against the local PoB results.
@@ -1769,7 +1778,7 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
   const scoped=shared && swapScope?.id===swapId ? swapScope.set : null;
-  const proofSet=passiveSet ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
+  const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   const allSets=shared && !scoped;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
@@ -1852,7 +1861,7 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
           key(named(gem))!==key(action.name) ||
           action.groupIndex!=null && index!==null && action.groupIndex!==index) continue;
       const tagged=coachWeaponSet(String(group?.slot || '').trim()) ||
-        [gem,group,...array(trigger)].some(row=>Array.isArray(row?.weaponSets) || [1,2,3].includes(row?.weaponSet));
+        [gem,group,...array(trigger)].some(row=>Array.isArray(row?.weaponSets) || [1,2,3].includes(Number(row?.weaponSet)));
       if (tagged) {
         const assigned=[1,2,3].filter(set=>skillCoveredOnSet({gem,group,trigger,active:true},set));
         for (const set of assigned) sets.add(set);

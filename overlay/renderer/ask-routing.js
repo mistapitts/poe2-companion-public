@@ -23,12 +23,15 @@
   const STAT = /\b(?:stat\w*|armou?r|evasion|accuracy|hit chance|crit\w*|life|es|energy shield|mana|spirit|damage|dps|resist\w*|defen[cs]\w*|attribute\w*|strength|dexterity|intelligence|speed|block|ward|leech|regen\w*|effective hit pool|ehp)\b/i;
   const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: (?:hit|strike))? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
   const SUBJECT = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:build|character))\b|\b(?:how much|how many|what)\b[^?]{0,65}\b(?:do i (?:have|do|deal)|am i (?:doing|dealing))\b|\bam i\b[^?]{0,45}\b(?:resist\w*|capped|overcapped)\b|\bwhat if i\b[^?]{0,55}\b(?:allocate|unallocate|swap|remove|equip|add)\b/i;
+  const isBuildComparison = q => /\b(?:compar(?:e|ing|ison)|versus|vs|diff)\b/i.test(q) &&
+    /\b(?:my\s+(?:(?:current|active|loaded|imported|equipped)\s+)?build|saved\s+builds?)\b/i.test(q);
   const needsCoachAdvice = input => {
     const q = String(input || '').trim();
     if (campaignOrVendor.test(q)) return false;
+    if (isBuildComparison(q)) return true;
     if (/^how\s+(?:do|can|could|should)\s+i\s+(?:get|improve|keep)\b/i.test(q) &&
         /\b(?:my permanent minions?\b[^?]{0,45}\b(?:more|better|higher)\s+(?:damage|dps)|my\b[^?]{0,35}\bpermanent uptime\b[^?]{0,35}\bmy\b[^?]{0,15}\bflask)\b/i.test(q)) return true;
-    return /\bmy (?:build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
+    return /\bmy\s+(?:(?:(?:current|active|loaded|imported|equipped)\s+)?build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
       && /\b(?:faster|upgrad\w*|improve|avoid|survive|what should|where should|which|optimi[sz]\w*)\b/i.test(q);
   };
   const campaignOrVendor = /^(?:(?:which|what)\s+(?:quest|vendor)\b|(?:where|how)\s+(?:do|can|could|should)\s+i\s+(?:get|obtain|unlock|claim|find)\s+(?:(?:my|the|a)\s+)?(?:\+?\d+%\s+)?permanent\s+(?:\+?\d+%\s+)?(?:(?:(?:maximum|max)\s+)?(?:mana|life|spirit|energy shield)|(?:(?:fire|cold|lightning|chaos|elemental|all|maximum|max)\s+){0,2}resistances?|stun threshold|movement speed|attributes?|strength|dexterity|intelligence|passive(?: skill)? points?|bonuses?|rewards?|buffs?)\b|where\s+(?:do|can|could|should)\s+i\s+(?:respec|refund|salvage|buy)\b)/i;
@@ -48,5 +51,5 @@
 
   const supportsSnapshot = question => needsCharacterMath(question) && SNAPSHOT_STAT.test(question) &&
     !/\b(?:swaps?|if i|equip|unallocate|remove|would|change|replace|ward|leech|regen\w*|enough)\b/i.test(question);
-  return { route, isGeneralQuestion, needsCoachAdvice, needsCharacterMath, supportsSnapshot };
+  return { route, isGeneralQuestion, isBuildComparison, needsCoachAdvice, needsCharacterMath, supportsSnapshot };
 });

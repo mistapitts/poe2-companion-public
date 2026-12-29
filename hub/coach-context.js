@@ -202,11 +202,14 @@ function groupGemsInSet(group, set) {
   const enabled=gem=>gem?.enabled!==false && gem?.active!==false && gem?.weaponSetActive!==false;
   // Bare names and the primary display row can alias a socket. Only a real
   // copy can override another copy's set restriction or disabled state.
+  // Compact receipts split the sockets across activeSkill, otherActiveGems
+  // and supports. A disabled sibling cannot veto an enabled unrestricted copy.
+  const socketNames=new Set(sockets.map(labelOf));
   const known=new Set(), active=new Set();
   for (const gem of listed) {
     const label=labelOf(gem);
     if (!label || !plain(gem)) continue;
-    if (restricted(gem) || !enabled(gem) || gem.enabled===true && sockets.includes(gem)) {
+    if (restricted(gem) || !enabled(gem) || gem.enabled===true && (!socketNames.has(label) || sockets.includes(gem))) {
       known.add(label);
       if (enabled(gem) && onWeaponSet(gem,set)) active.add(label);
     }
@@ -416,7 +419,7 @@ function collectSkillGroups(rows, source) {
     }
   }
 }
-const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets.map(Number):
+const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets.map(Number).filter(set=>[1,2,3].includes(set)):
   [1,2,3].includes(Number(value?.weaponSet))?[Number(value.weaponSet)]:null;
 function mergeCoachGems(saved,incoming) {
   return mergeGemCopies(saved,incoming,nameKey,(prior,gem)=>{

@@ -39,12 +39,15 @@
   const firstText = (...values) => values.map(text).find(Boolean) || '';
   const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
   const isMissing = (value) => value === undefined || value === null || value === '';
+  const validWeaponSet = value => isMissing(value) || [1,2,3,'1','2','3'].includes(value);
+  const invalidSetMessage = 'Invalid weapon set. Choose 1, 2 or 3.';
   const hasTextEntry = (list) => Array.isArray(list) && list.some((entry) => text(entry));
 
   /** The request with every list as a list, and its skill group under one name. Models write a single entry without a list. */
   function withLists(req) {
     const out = { ...req };
-    if (typeof out.weaponSet === 'string' && [1,2,3].includes(Number(out.weaponSet))) out.weaponSet = Number(out.weaponSet);
+    if (isMissing(out.weaponSet)) delete out.weaponSet;
+    else if (['1','2','3'].includes(out.weaponSet)) out.weaponSet = Number(out.weaponSet);
     const groupIndex = normalizeGroupIndex(req.skillGroupIndex) ?? normalizeGroupIndex(req.socketGroupIndex);
     const groupName = firstText(req.skillGroupName, req.skillGroup);
     if (groupIndex !== null) out.skillGroupIndex = groupIndex;
@@ -168,6 +171,7 @@
   /** Why a calculation could not include every change `raw` asks for, or '' when it can. */
   function findSimProblem(raw) {
     const req = withLists(raw);
+    if (!validWeaponSet(req.weaponSet)) return invalidSetMessage;
     for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
@@ -205,6 +209,7 @@
   function isValidCoachSimRequest(raw) {
     if (!isPlainObject(raw)) return false;
     const sr = withLists(raw);
+    if (!validWeaponSet(sr.weaponSet)) return false;
     // A missing kind means "whatif"; any other unknown kind is rejected.
     const kind = kindFor(sr);
     if (!kind) return false;
@@ -236,6 +241,10 @@
     const usable = [];
     const dropped = [];
     for (const sr of list) {
+      if (!validWeaponSet(sr?.weaponSet)) {
+        dropped.push({ label: 'PoB2 Check', reason: invalidSetMessage });
+        continue;
+      }
       const kind = isPlainObject(sr) ? kindFor(sr) : '';
       const problem = ['item', 'bundle', 'whatif', 'synergy'].includes(kind) ? findSimProblem(sr) : '';
       if (!problem && isValidCoachSimRequest(sr)) usable.push({ ...withLists(sr), kind });

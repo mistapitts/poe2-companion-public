@@ -224,10 +224,14 @@ function resolveHeadlessAssetsDir() {
   return null;
 }
 
+const { validCoachWeaponSet, coachWeaponSlot } = require('./coach-weapon-set');
 function weaponSetOption(req) {
-  if (typeof req.weaponSet !== 'number' && typeof req.weaponSet !== 'string') return {};
-  return [1, 2, 3].includes(Number(req.weaponSet)) ? { weaponSet: Number(req.weaponSet) } : {};
+  return req.weaponSet && validCoachWeaponSet(req.weaponSet) ? { weaponSet: Number(req.weaponSet) } : {};
 }
+function requestedSlot(slot, set) {
+  return set && coachWeaponSlot(slot, set) || slot;
+}
+const invalidSet = () => ({ ok: false, error: 'Invalid weapon set. Choose 1, 2 or 3.' });
 
 class Pob2HeadlessEngine {
   constructor() {
@@ -706,11 +710,12 @@ if ($rc -ne 0) {
   }
 
   async simulateItem(xml, { weaponSet, slot = '', itemText = '', characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+    if (!validCoachWeaponSet(weaponSet)) return invalidSet();
     return withLeftOutWarning(await this.sendCommand({
       cmd: 'SIMULATE_ITEM',
       ...weaponSetOption({ weaponSet }),
       xml,
-      slot,
+      slot: requestedSlot(slot, weaponSet),
       itemText: sanitizePoe2ItemTextForPob(itemText),
       characterName,
       focusTick,
@@ -723,8 +728,10 @@ if ($rc -ne 0) {
   }
 
   async simulateBundle(xml, { weaponSet, items = [], characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+    if (!validCoachWeaponSet(weaponSet)) return invalidSet();
     const cleanItems = [items || []].flat().map((it) => ({
       ...it,
+      ...(it?.slot ? { slot: requestedSlot(it.slot, weaponSet) } : {}),
       itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
     }));
     const emptyAt = cleanItems.findIndex((it) => !it.itemText);
@@ -751,7 +758,7 @@ if ($rc -ne 0) {
     const problem = findSimProblem(request);
     if (problem) return { ok: false, error: problem };
     const req = withLists(request);
-    const cleanItem = (it) => ({ slot: String(it?.slot || ''), itemText: sanitizePoe2ItemTextForPob(it?.itemText || '') });
+    const cleanItem = (it) => ({ slot: requestedSlot(String(it?.slot || ''), req.weaponSet), itemText: sanitizePoe2ItemTextForPob(it?.itemText || '') });
     const items = (req.items || []).map(cleanItem);
     const emptyAt = items.findIndex((it) => !it.itemText);
     if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
@@ -765,7 +772,7 @@ if ($rc -ne 0) {
       addNodeNames: (req.addNodeNames || []).filter((name) => name.trim()),
       removeNodeNames: (req.removeNodeNames || []).filter((name) => name.trim()),
       anointNotable: typeof req.anointNotable === 'string' ? req.anointNotable.trim().slice(0, 100) : '',
-      slot: req.slot || '',
+      slot: requestedSlot(req.slot || '', req.weaponSet),
       itemText: sanitizePoe2ItemTextForPob(req.itemText || ''),
       items: items.length ? items : undefined,
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
@@ -791,6 +798,7 @@ if ($rc -ne 0) {
   }
 
   async queryPobData(xml, req = {}) {
+    if (!validCoachWeaponSet(req.weaponSet)) return invalidSet();
     const { normalizeQueryType, QUERY_TYPES } = require('../hub/coach-sim-schema');
     const queryType = normalizeQueryType(req.queryType || 'stats');
     if (!queryType) return { ok: false, error: `Unknown queryType. Use ${QUERY_TYPES.join(', ')}.` };

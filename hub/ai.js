@@ -1,3 +1,4 @@
+const { isBuildComparison } = require('../overlay/renderer/ask-routing');
 const { PROVIDERS, callAiProvider } = require('./providers');
 const { evidence, guardAnswer, needsCharacterMath, rules: askMechanicsRules } = require('./ask-mechanics');
 const { snapshotText } = require('../overlay/ask-pob');
@@ -107,7 +108,7 @@ async function answerQuestion({
     audioBase64,
     audioMimeType,
     needsSpeech: !effectiveQuery,
-    enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+    enableGeminiSearch: cfg.geminiSearchGrounding !== false && !isBuildComparison(effectiveQuery),
     fetchImpl,
     signal,
   });
@@ -1197,6 +1198,7 @@ function coachWebConsent(question,requested) {
   // Remove only that conversational preface; any condition in the turn still wins.
   question=question.replace(/^\s*wait\s*[,—–]\s*actually\s*,?\s+(?=(?:(?:please|now)\s+)*(?:search|browse|look\s+up|check|verify)\b)/i,'');
   if (refusesCoachWebSearch(question,{webOnly:true})) return false;
+  if (WEB_TOPIC_RE.test(question) && /\b(?:(?:was|is|just|as)\s+(?:just\s+)?an\s+example|not\s+a\s+request|for\s+example|(?:future|later|next)\s+turn|not\s+yet|(?:don['’]?t|do\s+not)\s+search\s+(?:now|yet)|save\s+[^.!?;]*\bfor\s+later)\b|\be\.\s?g\./i.test(question)) return false;
   const {coach,player,unacceptedOffer,capability,postponed,reported}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
     ((coach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer && !reported));

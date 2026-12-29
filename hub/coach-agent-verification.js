@@ -18,8 +18,8 @@ const isNumber = value => typeof value === 'number' && Number.isFinite(value);
 const isFlag = value => typeof value === 'boolean';
 const isSet = value => [1, 2, 3].includes(value);
 const assignedSets = row => {
-  const sets=[...new Set(array(row?.weaponSets).slice(0,3).filter(isSet))];
-  return {...(Array.isArray(row?.weaponSets) ? {weaponSets:sets} : {}), ...pick(row,['weaponSet'],isSet)};
+  const sets=[...new Set(array(row?.weaponSets).map(Number).filter(isSet))];
+  return {...(Array.isArray(row?.weaponSets) ? {weaponSets:sets} : {}), ...pick({weaponSet:Number(row?.weaponSet)},['weaponSet'],isSet)};
 };
 const MODS = ['mods', 'implicitMods', 'implicits', 'explicitMods', 'explicits', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'bloodmarkedMods', 'mutatedMods', 'anointments'];
 const SOCKET_MODS=['runes','runeMods','enchantMods','enchants'];

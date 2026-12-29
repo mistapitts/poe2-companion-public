@@ -98,7 +98,7 @@ function savedBuildReferences(question) {
 const SAVE_PRIVACY=/\b(?:stop(?=\s+(?:sharing|sending|uploading|including|attaching|using|reading|looking|accessing|comparing)\b)|private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block(?=\s+(?:sharing|sending|reading|loading|access|any|all|the|my|our|saved)\b)|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off|local|offline)\b/i;
 const SAVE_WITHDRAWAL=/\b(?:withdraw(?:ing|n)?|withh(?:old(?:ing)?|eld)|revok(?:ed?|ing)|rescind(?:ing|ed)?|retract(?:ing|ed)?|deny|cancel(?:l?ing|l?ed)?|pull(?:ing|ed)?(?=\s+(?:(?:back|my|our|any|all)\s+)*(?:consent|permission|approval|authori[sz]ation)\b))\b/i;
 const SAVE_PERMISSION=/\b(?:consent|permission|approval|authori[sz]ation)\b/i;
-const SAVE_ACTION=/\b(?:shar(?:e|ing|ed)|send(?:ing)?|sent|upload(?:ing|ed)?|includ(?:e|ing|ed)|attach(?:ing|ed)?|us(?:e|ing|ed)|read(?:ing)?|look(?:ing)?\s*up|access(?:ing|ed)?|transmit(?:ting|ted)?|disclos(?:e|ing|ed)|pull(?:ing)?|compar(?:e|ing))\b/i;
+const SAVE_ACTION=/\b(?:shar(?:e|ing|ed)|send(?:ing)?|sent|upload(?:ing|ed)?|includ(?:e|ing|ed)|attach(?:ing|ed)?|us(?:e|ing|ed)|read(?:ing)?|look(?:ing)?\s*up|access(?:ing|ed)?|transmit(?:ting|ted)?|disclos(?:e|ing|ed)|export(?:ing|ed)?|leav(?:e|ing)|pull(?:ing)?|compar(?:e|ing))\b/i;
 const SAVE_OBJECT=/\b(?:builds?|characters?|chars?|saves?|snapshots?|profiles?)\b/i;
 function sharingRefused(clause) {
   const denied=SAVE_WITHDRAWAL.test(clause) || SAVE_NEGATIVE.test(clause) ||
@@ -130,6 +130,12 @@ const SAVE_REFERENCE=/\b(?:this|comparison|diff|anything|it|them|that|those|both
 // refusal. Before catalog access a named object can still be excluded locally.
 function refusesBuildData(part,savedBuildNames) {
   if (!sharingRefused(part)) return false;
+  // General data can include every snapshot. Keep the object adjacent to the
+  // transfer verb so "my other builds" and named exceptions remain selective.
+  const data=String.raw`(?:(?:any|all)\s+(?:of\s+)?)?(?:(?:my|our|the|any|all)\s+)?(?:(?:local|personal|saved|build|character)\s+)*(?:data|info(?:rmation)?|details?|files?|saves|builds|characters|(?:save|build|character)(?=\s*(?:$|[.,;!)?])|\s+(?:off|outside|from|to|with|leave|leaving|online|publicly|anywhere)\b))\b`;
+  const transfer=String.raw`(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|disclos(?:e|ing)|export(?:ing)?|includ(?:e|ing)|attach(?:ing)?|leav(?:e|ing))`;
+  if (new RegExp('\\b'+transfer+'\\s+'+data+'(?!\\s+(?:called|named|titled|labelled|labeled)\\b)','i').test(part) ||
+      new RegExp('\\b'+data+'\\s+(?:to\\s+)?leav(?:e|ing)\\b','i').test(part)) return true;
   const rest=part.replace(new RegExp(OTHER_SAVES,'gi'),' ');
   if (!SAVE_OBJECT.test(rest)) {
     if (OTHER_SAVES.test(part) || !SAVE_PERMISSION.test(part)) return false;
@@ -193,12 +199,29 @@ function coachComparisonName(value) {
   return typeof value==='string'?value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)?.join(' ') || '' : '';
 }
 
-const CONTENT_TYPE=String.raw`\b(?:mapping|bossing|bosses|maps|campaign|endgame|pinnacle|ubers?|leveling|clear|clearing|single[- ]target|aoe|delirium|breach|ritual|expedition|sim(?:ulacrum)?|trials?|sanctum|ultimatum|atlas)\b`;
-const CONTENT_MATCHUP=new RegExp(String.raw`\bfor\s+`+CONTENT_TYPE+String.raw`(?:\s+(?:vs\.?|versus|and|or)\s+`+CONTENT_TYPE+')*','gi');
-function comparisonText(text) {
-  // Quoted labels are opaque, even when they look like ordinary prose.
-  const prose=new RegExp(LABEL_QUOTES.source+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
-  return text.replace(prose,part=>/^["'‘“]/.test(part)?part:' ').replace(/[ \t]+/g,' ').trim();
+const CONTENT_TYPE=String.raw`\b(?:mapping|bossing|bosses|maps|campaign|endgame|pinnacle|ubers?|leveling|clear|clearing|single[- ]target|aoe|delirium|breach|ritual|expedition|sim(?:ulacrum)?|trials?|sanctum|ultimatum|atlas|dps|damage|survivability|defenses?|ehp|tankiness|resistances?|res|life|mana|es|energy\s+shield|speed|mobility|stats?|utility|value|budget|cost|upgrading|upgrades?)\b`;
+const CONTENT_MATCHUP=new RegExp(String.raw`\bfor\s+`+CONTENT_TYPE+String.raw`(?:\s+(?:vs\.?|versus|and|or|/)\s+`+CONTENT_TYPE+')*','gi');
+// Work on an offset-preserving mask. Resolve overlapping catalog entries
+// before interpreting words inside a label as separators or qualifiers.
+function maskSavedLabels(text,savedBuildNames) {
+  let masked=text.replace(LABEL_QUOTES,quoted=>'_'.repeat(quoted.length));
+  if (savedBuildNames?.length) matchSavedBuildNames(text,savedBuildNames,false,(label,start,end)=>{
+    if (/\s/.test(label) && literalLabel(label)===text.slice(start,end))
+      masked=masked.slice(0,start)+'_'.repeat(end-start)+masked.slice(end);
+  });
+  return masked;
+}
+
+function comparisonText(text,savedBuildNames) {
+  const source=literalLabel(text.replace(/[\r\n]/g,'\u0000'));
+  const modifier=String.raw`(?:,\s*|\s+)(?:especially|particularly|specifically|mainly|mostly|focusing on|focused on|looking at|checking|regarding|about|in terms of)\b[^.!?;\u0000]*`;
+  const prose=new RegExp(modifier+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
+  let result='', offset=0;
+  for (const part of maskSavedLabels(source,savedBuildNames).matchAll(prose)) {
+    result+=source.slice(offset,part.index)+' ';
+    offset=part.index+part[0].length;
+  }
+  return (result+source.slice(offset)).replace(/[ \t]+/g,' ').trim();
 }
 
 function withoutCombatMatchup(text) {
@@ -275,7 +298,7 @@ function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
 
 function isCurrentBuildComparison(question,currentBuildNames,savedBuildNames) {
   const {text,excluded}=savedBuildReferences(question);
-  return isAmbiguousCurrentComparison(withoutCombatMatchup(comparisonText(text)),excluded,currentBuildNames,savedBuildNames);
+  return isAmbiguousCurrentComparison(withoutCombatMatchup(comparisonText(text,savedBuildNames)),excluded,currentBuildNames,savedBuildNames);
 }
 
 const coachSkillNames=new Set(Object.keys(require('./skill-level-types.json')).map(coachComparisonName));
@@ -363,7 +386,7 @@ function currentCoachBuildNames(build) {
 function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuildNames}={}) {
   if (refusesAllSavedBuilds(question,savedBuildNames)) return false;
   const {text,excluded}=savedBuildReferences(question);
-  const scoped=withoutCombatMatchup(comparisonText(text));
+  const scoped=withoutCombatMatchup(comparisonText(text,savedBuildNames));
   if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
   // A named exclusion clarifies a comparison; it never initiates a read by itself.
   return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]);
@@ -397,7 +420,7 @@ const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\
 // Resolve list boundaries before consulting the catalog. A missing entry
 // consumes its entire slot and cannot lend its prefix to another mention.
 function pluralSavedTargets(text,savedBuildNames) {
-  const masked=text.replace(LABEL_QUOTES,quoted=>'_'.repeat(quoted.length));
+  const masked=maskSavedLabels(text,savedBuildNames);
   const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
   if (!markers.length) return null;
   const catalog=savedNameCatalog(savedBuildNames), found=new Set();
@@ -426,7 +449,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
   const {text,excluded}=savedBuildReferences(question);
   const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
   const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
-  const asked=comparisonText(text).toLowerCase().replace(/[\r\n]/g,'\u0000').replace(/\s+/g,' ');
+  const asked=comparisonText(text,savedBuildNames);
   const targets=pluralSavedTargets(asked,savedBuildNames);
   if (targets) return targets.filter(name=>!refused.has(name));
   const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
@@ -734,8 +757,8 @@ function skillShape(build, hasThirdSet) {
     const label = nameOf(main) || nameOf(group);
     if (!label) continue;
     const gem = row => {
-      let sets=Array.isArray(row?.weaponSets)?sorted(row.weaponSets.filter(set=>[1,2,3].includes(set))):
-        [1,2,3].includes(row?.weaponSet)?[row.weaponSet]:null;
+      let sets=Array.isArray(row?.weaponSets)?sorted(row.weaponSets.map(Number).filter(set=>[1,2,3].includes(set))):
+        [1,2,3].includes(Number(row?.weaponSet))?[Number(row.weaponSet)]:null;
       if (!hasThirdSet && sets) sets=sets.filter(set=>set!==3);
       return {name:nameOf(row),level:Number.isInteger(row?.level)?row.level:null,
         quality:Number.isFinite(row?.quality)?row.quality:null,enabled:row?.enabled!==false,sets};
@@ -772,7 +795,7 @@ function skillShape(build, hasThirdSet) {
     // Manifold Master, not an unrestricted or moved skill.
     const socket=quote(group.slot);
     const unavailableSocket=!hasThirdSet && coachWeaponSet(socket)===3;
-    const sets=unavailableSocket?[]:Array.isArray(group.weaponSets)?sorted(group.weaponSets.filter(set=>
+    const sets=unavailableSocket?[]:Array.isArray(group.weaponSets)?sorted(group.weaponSets.map(Number).filter(set=>
       [1,2,3].includes(set) && (set!==3 || hasThirdSet))):null;
     const row = {label,main:gem(main || label), supports, otherGems, slot:unavailableSocket?'':socket,sets,enabled:group.enabled!==false};
     const key = norm(label);
