@@ -3547,6 +3547,20 @@ function createLocalHubServer({
     const isRecord=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
     const norm=value=>String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
     const listed=value=>(Array.isArray(value)?value:[]).map(norm).filter(Boolean);
+    const itemRows=used.flatMap((row,index)=>{
+      const request=requests[index];
+      const slot=normalizeSlot(row?.slot), itemName=norm(row?.itemName);
+      return request?.kind==='item' && row?.kind==='item' && row.ok===true && row.notRun!==true &&
+        row.label===String(request.label || request.queryType || 'item').slice(0,80) &&
+        (!row.characterName || norm(row.characterName)===norm(build.characterName)) &&
+        slot && (!request.slot || normalizeSlot(request.slot)===slot) && itemName ? [{row,request,slot,itemName}] : [];
+    });
+    const textOf=item=>typeof item?.itemText==='string' ? item.itemText.trim().replace(/\r\n?/g,'\n') : '';
+    function sameRequestedItem(a,b) {
+      const left=textOf(a), right=textOf(b);
+      if (left && right) return left===right;
+      return Boolean(a?.listingId && a.listingId===b?.listingId);
+    }
     return used.flatMap((row,index)=>{
       const request=requests[index];
       if (String(request?.kind || 'whatif').toLowerCase()!=='whatif' || row?.kind!=='whatif' || row.ok!==true || row.notRun===true ||
@@ -3585,7 +3599,7 @@ function createLocalHubServer({
         });
         return result.every(Boolean)?result:null;
       };
-      const readStats = (value, phase) => {
+      const readStats = (value, phase, reported=row) => {
         const source=isRecord(value?.stats?.stats)?value.stats.stats:isRecord(value?.stats)?value.stats:value;
         const result=Object.fromEntries(['str','dex','int','strength','dexterity','intelligence','Strength','Dexterity','Intelligence',
           'life','energyShield','es','fireRes','coldRes','lightningRes','chaosRes','spirit','spiritUnreserved','combinedDps','fullDps','dps','averageHit',
@@ -3598,7 +3612,7 @@ function createLocalHubServer({
         for (const field of ['chaosImmune','chaosInoculation']) if (typeof source[field]==='boolean') result[field]=source[field];
         // The worker may return the measured sustain numbers in its delta object.
         // costBefore/After there is per use, not mana cost per second.
-        const sustain=row.manaSustainDelta || row.manaDelta;
+        const sustain=reported.manaSustainDelta || reported.manaDelta;
         const regen=sustain?.['regen'+phase], net=sustain?.['net'+phase];
         if (result.manaRegen===undefined && Number.isFinite(regen)) result.manaRegen=regen;
         if (result.netManaRegen===undefined && result.manaNetRegen===undefined && Number.isFinite(net)) result.netManaRegen=net;
@@ -3625,6 +3639,19 @@ function createLocalHubServer({
         return ['passive_add','passive_remove'].includes(change.kind) && nodeName ? {kind:change.kind,nodeName} : null;
       });
       if (!changes.every(Boolean)) return [];
+      // An ordinary item check is not whole-plan proof, but it can show that
+      // the same displayed name and slot referred to two different items.
+      const conflicts=changes.some(change=>change.kind==='gear_swap' && itemRows.some(other=>{
+        if (other.slot!==change.slot || other.itemName!==norm(change.itemName)) return false;
+        const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
+        if (!sameRequestedItem(requested,other.request)) return true;
+        return [['before','Before'],['after','After']].some(([field,phase])=>{
+          if (!isRecord(other.row[field])) return false;
+          const proved=readStats(row[field],phase), checked=readStats(other.row[field],phase,other.row);
+          return Object.keys(checked).some(key=>Object.hasOwn(proved,key) && checked[key]!==proved[key]);
+        });
+      }));
+      if (conflicts) return [];
       const delta = Object.fromEntries(['freeBefore','freeAfter','freeChange'].flatMap(key=>
         Number.isFinite(row.spiritDelta?.[key]) ? [[key,row.spiritDelta[key]]] : []));
       // Retain bounded in-context worker warnings; never carry paths, links, or secrets even if embedded in an item name.

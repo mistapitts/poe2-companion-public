@@ -146,12 +146,20 @@ test('one click on the game closes the panel even if Windows only lets go of it 
 
   // The retry still means the clicked game window, and only in the session that the close starts.
   const target = mockBackdrop({ identities: [null] });
-  let cleared = 0;
-  Object.assign(target.sandbox.winInput, { _lastPointPoe2Hwnd: 100, clearPointPoe2Target: () => { cleared += 1; } });
+  const { WindowsInputBridge } = require('../overlay/win-input');
+  const bridge = Object.assign(Object.create(WindowsInputBridge.prototype), target.sandbox.winInput);
+  const at = Date.now();
+  Object.assign(bridge, { _lastPointPoe2Hwnd: 100, _lastPointPoe2Pid: 200, _lastPointPoe2At: at, _lastPointPoe2Session: 1 });
+  target.sandbox.winInput = bridge;
   const close = target.sandbox.setOverlayInteractive;
-  target.sandbox.setOverlayInteractive = (...args) => { target.sandbox.focusCheckGen += 1; close(...args); };
+  target.sandbox.setOverlayInteractive = (...args) => {
+    bridge.setInteractiveSession(++target.sandbox.focusCheckGen, false);
+    assert.equal(bridge._lastPointPoe2Hwnd, 0, 'the real bridge clears the old session');
+    close(...args);
+  };
   assert.equal((await target.run()).ok, true);
-  assert.deepEqual([cleared, target.sandbox.winInput._lastPointPoe2Session], [0, 2]);
+  assert.deepEqual([bridge._lastPointPoe2Hwnd, bridge._lastPointPoe2Pid, bridge._lastPointPoe2At, bridge._lastPointPoe2Session],
+    [100, 200, at, 2]);
 });
 
 test('a refused handoff never closes the panel once another app, a folder or another game client was in front', async () => {
@@ -1055,6 +1063,28 @@ test('the whole click-out: a panel that Windows will not let go of is hidden fir
     const owner = async () => front === GAME ? 'game' : SHELL_CLASSES.includes(front) ? 'shell' : String(pid());
     const identity = async () => front === GAME ? '100:200' : null;
     const GAME = 'Path of Exile 2';
+    const { WindowsInputBridge } = require('../overlay/win-input');
+    const targetRequests = [];
+    let clickAt;
+    const bridge = Object.assign(Object.create(WindowsInputBridge.prototype), {
+      focusSession: 1, usingNativeHelper: true,
+      getForegroundPoe2Identity: identity, getForegroundOwner: owner, isSnipToolActive: async () => false,
+      _askWindowOrder: async () => ({ underPoint: 'poe2', hwnd: 100, pid: 200 }),
+      async isPoe2DirectlyUnderPoint(...args) {
+        const clicked=await WindowsInputBridge.prototype.isPoe2DirectlyUnderPoint.call(this,...args);
+        clickAt=this._lastPointPoe2At;
+        return clicked;
+      },
+      async _send(command, argument) {
+        if (command==='INTERACTIVE_SESSION') return {ok:true,value:'updated'};
+        assert.equal(command,'FOCUS_POE');
+        const [,generation,,,hwnd]=argument.split('|').map(Number);
+        targetRequests.push([generation,visible,hwnd,this._lastPointPoe2Pid,this._lastPointPoe2At]);
+        calls.push(visible ? 'ask while visible' : 'ask when hidden');
+        if (!visible) front=GAME;
+        return {ok:true,value:visible?'blocked':'focused'};
+      }
+    });
     const box = vm.createContext({
       process: { pid: 4242 }, setTimeout: fn => setImmediate(fn), screen: { getCursorScreenPoint: () => ({ x: 5, y: 5 }) },
       backdropPending: false, focusCheckGen: 1, overlayBlurGen: 0, overlayFocusGen: 0, externalAppSeenGen: 0, lowerOverlayGen: 0, overlayOpenGen: 0, focusReturnGen: null,
@@ -1068,12 +1098,7 @@ test('the whole click-out: a panel that Windows will not let go of is hidden fir
         isDestroyed: () => false, isFocused: () => front === OVERLAY_TITLE, isVisible: () => visible, blur() {}, setFocusable() {}, setAlwaysOnTop() {}, setIgnoreMouseEvents() {},
         hide: () => { visible = false; front = next; calls.push('hide'); }, showInactive: () => { visible = true; calls.push('HUD shown'); },
       },
-      winInput: {
-        isPoe2DirectlyUnderPoint: async () => true, getForegroundPoe2Identity: identity, getPoe2ForegroundIdentity: identity, getForegroundOwner: owner,
-        getActiveWindowTitle: async (answer = {}) => { answer.known = true; answer.pid = pid(); return front; },
-        isSnipToolActive: async () => false, setInteractiveSession() {}, isPoe2ForegroundWindow: async () => front === GAME,
-        focusPoe2: async () => { calls.push(visible ? 'ask while visible' : 'ask when hidden'); if (!visible) front = GAME; return !visible; },
-      },
+      winInput: bridge,
     });
     vm.runInContext(['dismissOverlayBackdrop', 'isExternalSnipToolTitle', 'isTransientWindowsShellTitle', 'isExternalSnipToolFocused', 'setOverlayInteractive',
       ...(publicEdition ? [] : ['returnToGame'])].map(declaration).join('\n'), box);
@@ -1082,6 +1107,8 @@ test('the whole click-out: a panel that Windows will not let go of is hidden fir
     assert.deepEqual(calls.filter(call => call !== 'ask while visible'), returns ? ['hide', 'ask when hidden', 'HUD shown'] : ['hide', 'HUD hidden'], next);
     assert.equal(front, returns ? GAME : next);
     assert.equal(box.lastPoe2Focused, returns);
+    assert.deepEqual(targetRequests,[[1,true,100,200,clickAt],[2,true,100,200,clickAt],
+      ...(returns ? [[2,false,100,200,clickAt]] : [])], next);
   }
 });
 

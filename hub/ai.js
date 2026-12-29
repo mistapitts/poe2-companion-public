@@ -850,7 +850,7 @@ function councilNeedsNuance(question) {
 // "The web version of Path of Building" and "play online" name a program and a way to play, not a place to look something up.
 const WEB_PRODUCT = "(?!\\s*-?\\s*(?:version|app|client|based|build|planner|tool|editor|page|interface|ui|of)\\b)";
 const PLAY_ONLINE_RE = /\b(?:play(?:s|ed|ing)?|trad(?:e|es|ed|ing)|sell(?:s|ing)?|buy(?:s|ing)?|level(?:s|ed|ing)?|farm(?:s|ed|ing)?)\b(?:(?!\b(?:search|look|check|verify|brows|googl|find)\w*\b)[^.!?,;\r\n]){0,40}?\bonline\b/gi;
-const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would|need|will|does|did|could|can)(?: not|n't)|(?:rather|prefer)(?: that)? you (?:not|did not|do not|would not|didn't|don't)|rather not|(?:not|never)\\s+(?:allowed|permitted|authorized|authorised)\\s+to|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
+const WEB_REFUSAL = "\\b(?:do not|don't|dont|(?:should|must|would|need|will|does|did|could|can|may|might)(?: not|n't)|(?:rather|prefer)(?: that)? you (?:not|did not|do not|would not|didn't|don't)|rather not|(?:not|never)\\s+(?:allowed|permitted|authorized|authorised)\\s+to|can't|cannot|not to|never|no need to|without|avoid|skip|refrain from|rather than|instead of|disable|turn off)" +
   // "I don't know, search the web" asks for a search.
   "\\b(?!\\s+(?:know|understand|remember)\\b)[^.!?\\r\\n]{0,80}\\b";
 const LOOK_UP = "look(?:ing)?\\s+(?:up|(?!at\\b|like\\b|for\\b)(?:[^\\s.!?]+\\s+){1,5}up)\\b";
@@ -880,7 +880,7 @@ const webUtterances=value=>coachWebSentences(value).flatMap(part=>part.split(/(?
 // A terse reply takes its subject from the preceding lookup, rather than from its own wording.
 const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d)?\s+(?:(?:would|really|strongly|much)\s+)*(?:prefer|rather|wish|want)\b[^.!?;]{0,80}\b(?:not|never)\b(?:\s+to)?|(?:(?:you|we)\s+)?(?:cannot|(?:do|did|will|should|would|could|can|must)\s+not)(?:\s+(?:to|do\s+(?:it|that|so)))?|(?:absolutely|definitely|certainly)\s+not|skip\s+(?:it|that|this))\s*[.!?;]*\s*$/i;
 // A search left pending on a future approval is not permission now.
-const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b/i;
+const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?permission)\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b|\b(?:if|when|once|after|until|unless)\s+(?:i|we)\s+(?:(?:first|later|actually)\s+){0,3}(?:check|tick|select|enable|turn\s+on|toggle(?:\s+on)?)\s+(?:the\s+)?(?:web\s+)?(?:search\s+)?(?:box|checkbox|toggle|option|setting)\b/i;
 // A clause-level restriction can withdraw an earlier lookup without naming it.
 const WEB_CLAUSE_BOUNDARY=/[;,]\s*(?:but|actually|though|however|instead)\b(?:\s*[:,]\s*|\s+)?|,\s*(?=(?:just|only)\s+(?:use|check|work|answer)\b)|\s+but\s+(?=(?:please\s+)?(?:clear|confirm|check\s+with|wait|hold|do\s+it|just\s+use|only\s+use)\b)|;|[—–]|--/i;
 const BEFORE_COACH_LOOKUP=/(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*)before\s+(?:you\s+)?(?:search(?:ing)?|brows(?:e|ing)|look(?:ing)?\s+up|check(?:ing)?|us(?:e|ing))\b[^.!?;\r\n]{0,100}\b(?:web|internet|online|google)\b/i;
@@ -977,7 +977,7 @@ function defersCoachLookup(text) {
       if (!/\bthe date\s*$/i.test(timing.slice(Math.max(0,match.index-20),match.index))) return true;
     }
   }
-  return /\b(?:not\s+today|wait\s+(?:until|before)|hold\s+off)\b|(?:^|[,;.!?—–]\s*|\bbut\s+)(?:(?:please|actually)\s+)?(?:postpone|delay)(?:\s+(?:it|that|this|(?:the\s+)?(?:web\s+)?(?:search|lookup)))?\s*(?=$|[,;.!?]|\b(?:until|till|for|to)\b)|\b(?:until|till)\s+(?:later|tomorrow|next\s+\w+|i\b|we\b|you\b|(?:the|my|our|this|a)\s+(?:patch|league|season|update|weekend|release|pass|approval|permission)\b)/i.test(text);
+  return /\b(?:not\s+today|wait\s+(?:until|before)|hold\s+off|after\s+this\s+turn|next\s+turn)\b|(?:^|[,;.!?—–]\s*|\bbut\s+)(?:(?:please|actually)\s+)?(?:postpone|delay)(?:\s+(?:it|that|this|(?:the\s+)?(?:web\s+)?(?:search|lookup)))?\s*(?=$|[,;.!?]|\b(?:until|till|for|to)\b)|\b(?:until|till)\s+(?:later|tomorrow|next\s+\w+|i\b|we\b|you\b|(?:the|my|our|this|a)\s+(?:patch|league|season|update|weekend|release|pass|approval|permission)\b)/i.test(text);
 }
 const WEB_ACCEPTANCE_RE = /^\W*(?:yes|sure|okay|ok|please do|go ahead|why not)\s*[.!]*\s*$/i;
 const WEB_NEGATIONS = Object.freeze({"isn't":'is not',"aren't":'are not',"won't":'will not',"can't":'cannot',"don't":'do not',

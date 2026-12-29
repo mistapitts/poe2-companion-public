@@ -763,6 +763,16 @@ test('RC4-04 a favorable same-name ring receipt never masks a worse variant',asy
     assert.deepEqual(codesOf(result),['gear_unverified']);
     assert.match(result.answer,/matching measurements disagree/);
   }
+  for (const itemText of [weakRequest.itemText,ringRequest.itemText]) {
+    const item={...weakRequest,kind:'item',itemText};
+    const itemResult={kind:'item',ok:true,label:item.label,characterName:workerBuild.characterName,
+      slot:'Ring 1',itemName:'Better Band',before:favorable.before,after:weaker.after};
+    const {result}=await askWithSims(t,{...ringPlan,answer:ringPlan.answer+' This is a straight upgrade.',
+      simRequests:[ringRequest,item],simulationResults:[favorable,itemResult]});
+    assert.ok(codesOf(result).includes('gear_unverified'));
+    assert.equal(result.recommendationBlocked,true);
+    assert.doesNotMatch(result.answer,/\bThis is a straight upgrade\b/i);
+  }
 });
 
 test('RC4-05 contextual Build Ask respects a refusal and warns on unaffordable gem advice',async t=>{
@@ -4570,7 +4580,7 @@ test('RC22-06 the same effective trigger skill agrees across live and saved comp
   }
 });
 
-test('RC22 Squad R16: clear removals and labelled gear displace only the real worn slot',()=>{
+test('RC22 parity: clear removals and labelled gear displace only the real worn slot',()=>{
   const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
   const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
     equipped:{...build.equipped,Helmet:{name:'Doom Crown',mods:['+30 to Intelligence']}}};
@@ -4592,7 +4602,7 @@ test('RC22 Squad R16: clear removals and labelled gear displace only the real wo
   }
 });
 
-test('RC22 Squad R16: negated and descriptive clauses cannot narrow a shared gem',async t=>{
+test('RC22 parity: negated and descriptive clauses cannot narrow a shared gem',async t=>{
   const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
     skills:[{...rc13Curse(78,137),weaponSets:[1,2]}],stats:{...build.stats,int:150}};
   const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
@@ -4609,7 +4619,7 @@ test('RC22 Squad R16: negated and descriptive clauses cannot narrow a shared gem
   }
 });
 
-test('RC22 Squad R16: unavailable or disjoint groups cannot select the wrong main skill',()=>{
+test('RC22 parity: unavailable or disjoint groups cannot select the wrong main skill',()=>{
   const make=(group,gem,tree='')=>'<PathOfBuilding2><Build level="80" mainSocketGroup="1"/>'+
     tree+'<Skills><Skill '+group+'><Gem nameSpec="Spark" skillId="SparkPlayer" '+gem+'/></Skill>'+
     '<Skill><Gem nameSpec="Arc" skillId="ArcPlayer"/></Skill></Skills></PathOfBuilding2>';
@@ -4624,7 +4634,7 @@ test('RC22 Squad R16: unavailable or disjoint groups cannot select the wrong mai
   assert.equal(unlocked.measuredWeaponSet,3);
 });
 
-test('RC22 Squad R16: explicit non-support gems cannot reappear as legacy support strings',async t=>{
+test('RC22 parity: explicit non-support gems cannot reappear as legacy support strings',async t=>{
   const current=parsePobXml(rc16TriggerXml('isSupport="false" set1="false" set2="false"'),{overrideCharacterName:'Hero'});
   const old=parsePobXml(rc16TriggerXml(),{overrideCharacterName:savedName});
   assert.ok(current.skills[0].gems.some(gem=>gem.name==='Arc'&&gem.isSupport===false));
@@ -4641,7 +4651,7 @@ test('RC22 Squad R16: explicit non-support gems cannot reappear as legacy suppor
   }
 });
 
-test('RC22 Squad Opus: replacement column aliases are not weapon-set columns, and harmless swaps stay quiet',()=>{
+test('RC22 parity: replacement column aliases are not weapon-set columns, and harmless swaps stay quiet',()=>{
   const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
   const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
     equipped:{...build.equipped,Helmet:{name:'Doom Crown',mods:['+30 to Intelligence']}}};
@@ -4782,11 +4792,12 @@ test('RC24 an active skill or worn item comparison does not look up a same-named
   const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
   const catalog=['Spark','Doom Crown','Arc'];
   const own={...build,mainSkillName:'Spark',
-    skills:[{socketGroupIndex:1,enabled:true,activeSkill:{name:'Spark',enabled:true,level:9}}],
+    skills:['Spark','Arc'].map((name,i)=>({socketGroupIndex:i+1,enabled:true,activeSkill:{name,enabled:true,level:9}})),
     equipped:{...build.equipped,Helmet:{name:'Doom Crown'}}};
-  const opts={currentBuildNames:['Spark','Doom Crown']};
+  const opts={currentBuildNames:['Spark','Arc','Doom Crown']};
   const hub=await makeHub(t,{catalog});
-  const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?','Compare Spark and Arc, not Sunder.'];
+  const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?','Compare Spark and Arc, not Sunder.',
+    'Spark vs Arc: which skill has better boss DPS?','Spark versus Arc for bosses?','What is the difference between Spark and Arc?'];
   const excluded="Compare Arc and Spark, but don't load Spark.";
   const explicit=['Compare my build with Spark.','Compare with my saved Spark build.'];
   for (const question of local) {
@@ -4820,10 +4831,40 @@ test('RC24 an active skill or worn item comparison does not look up a same-named
   await ask(page,excluded);
   assert.deepEqual(sent().at(-1).savedBuildNames,['Arc']);
   await page.receive('overlay:open-drawer',{tab:'ask'});
-  for(const [question,expected] of [[explicit[0],['Spark']],[local[0],undefined],[excluded,['Arc']],[local[2],undefined]]) {
+  for(const [question,expected] of [[explicit[0],['Spark']],[excluded,['Arc']],...local.filter(q=>!q.includes('Doom Crown')).map(q=>[q,undefined])]) {
     await page.type('ask-input',question);
     await page.click('ask-send-btn');
     assert.equal(sent().at(-1).question,question);
     assert.deepEqual(sent().at(-1).savedBuildNames,expected);
+  }
+});
+
+test('RC25 modal refusal and future consent do not start web search on either route',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const declined=['You may not use web search. Is Spark good?','You might not use web search. Explain my build.',
+    'Search the web for Spark after this turn.','Search the web for Spark on the next turn.',
+    'Search the web for Spark if I check the web search box.'];
+  for (const route of ['/api/build/ask','/api/build/chat']) {
+    for (const question of declined) for (const webSearch of [true,false]) {
+      await hub.post(route,{build,question,webSearch});
+      assert.equal(hub.calls.at(-1).tools,undefined,question);
+    }
+    await hub.post(route,{build,question:'Search the web for Spark.',webSearch:false});
+    assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+  }
+});
+
+test('RC25 transcendent legs and Prospero coins displace the outgoing item attributes',()=>{
+  const {normalizeSlot,verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  for (const [slot,alias] of [['Leg 1','Transcendent Leg 1'],['Leg 2','Transcendent Leg 2'],
+    ["Prospero's Coin 1",'Prosperos Coin 1'],["Prospero's Coin 2",'Prospero’s Coin 2']]) {
+    assert.equal(normalizeSlot(alias),normalizeSlot(slot),alias);
+    assert.ok(normalizeSlot(slot),slot);
+    const own={...build,stats:{...build.stats,int:150},skills:[rc13Curse(78,137)],
+      equipped:{...build.equipped,[slot]:{name:'Fixture Original',explicitMods:['+30 to Intelligence']}}};
+    const answer='Replace '+alias+' with Fixture Replacement. Raise Elemental Weakness to level 18.';
+    const {warnings,recommendationBlocked}=verifyCoachRecommendations({build:own,answer});
+    assert.ok(warnings.some(row=>row.code==='gem_attribute_shortfall'&&row.available===120&&row.required===137),answer);
+    assert.equal(recommendationBlocked,true,answer);
   }
 });

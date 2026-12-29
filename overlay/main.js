@@ -1165,9 +1165,19 @@ async function dismissOverlayBackdrop(clickPoint = null) {
         returnFocusToPoe2OnClose = true;
         trayOpenedOutsideGame = false;
         sendToRenderer('overlay:force-close-modal', { mainHandled: true, backdrop: true });
+        // Only carry the still-current verified click, retaining its original age.
+        const hwnd = winInput._lastPointPoe2Hwnd;
+        const pid = winInput._lastPointPoe2Pid;
+        const at = winInput._lastPointPoe2At;
+        const age = Date.now() - at;
+        const target = hwnd > 0 && hwnd === expectedPoe2Hwnd && Number.isSafeInteger(pid) && pid > 0 &&
+          winInput._lastPointPoe2Session === session && age >= 0 && age < 15000 ? { hwnd, pid, at } : null;
         setOverlayInteractive(false, true);
-        // The retry belongs to the new session and still means the clicked game window.
-        if (expectedPoe2Hwnd > 0) {
+        // The existing handoff awaits the foreground owner before using this session.
+        if (target && focusCheckGen === session + 1 && !modalOrEditInteractive) {
+          winInput._lastPointPoe2Hwnd = target.hwnd;
+          winInput._lastPointPoe2Pid = target.pid;
+          winInput._lastPointPoe2At = target.at;
           winInput._lastPointPoe2Session = focusCheckGen;
           keepPointTarget = true;
         }

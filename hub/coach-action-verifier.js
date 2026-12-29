@@ -46,7 +46,7 @@ const MAX_ANSWER_INSPECTION=200_000;
 const LEVEL_NUMBER=String.raw`(\d{1,2})\b(?![.,]\d|\s*(?:%|[/+-]\s*\d|(?:\+\s*)?(?:int(?:elligence)?|str(?:ength)?|dex(?:terity)?|spirit|life|mana|es|ward|dps|ehp|ex|exalts?|div|divines?|chaos|gold|seconds?|secs?|s|ms|minutes?|hours?|times?)\b))`;
 const GEM_LEVEL = new RegExp('\\b(?:to\\s+(?:level\\s+)?|level\\s+)'+LEVEL_NUMBER,'gi');
 const GEM_ARROW = String.raw`\s*(?::\s*)?(?:\(\s*)?(?:(?:level\s+)?(\d{1,2})(?:\s*\/\s*\d{1,2})?\s*)?→\s*(?:level\s+)?(\d{1,2})\b(?:\s*\/\s*\d{1,2}\b)?(?![.,]?\d|\s*%)`;
-const NAMED_SLOT = /\b(?:(?:first|second|third|1st|2nd|3rd)\s+(?:ring|weapon)(?:\s+slot)?|(?:both|all)\s+rings|weapons?\s*(?:[12](?:\s+swap|\s+set\s+(?:III|II|[23]))?|swap\s+[12])|rings?\s*[123]|(?:left|right)(?:\s+hand)?\s+ring|(?:arm|(?:transcendent\s+)?limb)\s*[12]|(?:tree\s+)?jewel\s+\d{1,16}|(?:flasks?|charms?)\s*\d{1,2}|main[- ]?hand|off[- ]?hand|amulet|helm(?:et)?|body armou?r|gloves|boots|belt|shields?|bucklers?|quivers?|focus|spears?|bows?|wands?|staff|staves|quarterstaff|quarterstaves|crossbows?|maces?|sceptres?|scepters?|swords?|axes?|daggers?|claws?|flails?)\b/gi;
+const NAMED_SLOT = /\b(?:(?:first|second|third|1st|2nd|3rd)\s+(?:ring|weapon)(?:\s+slot)?|(?:both|all)\s+rings|weapons?\s*(?:[12](?:\s+swap|\s+set\s+(?:III|II|[23]))?|swap\s+[12])|rings?\s*[123]|(?:left|right)(?:\s+hand)?\s+ring|(?:arm|(?:transcendent\s+)?limb)\s*[12]|(?:transcendent\s+)?leg\s*[12]|prospero['’]?s\s+coin\s*[12]|(?:tree\s+)?jewel\s+\d{1,16}|(?:flasks?|charms?)\s*\d{1,2}|main[- ]?hand|off[- ]?hand|amulet|helm(?:et)?|body armou?r|gloves|boots|belt|shields?|bucklers?|quivers?|focus|spears?|bows?|wands?|staff|staves|quarterstaff|quarterstaves|crossbows?|maces?|sceptres?|scepters?|swords?|axes?|daggers?|claws?|flails?)\b/gi;
 function namedSlots(label,sets) {
   if (/^(?:both|all)\s+rings$/i.test(label)) return ['ring 1','ring 2'];
   const ordinal=/^(first|second|third|1st|2nd|3rd)\s+(ring|weapon)(?:\s+slot)?$/i.exec(label);
@@ -170,6 +170,10 @@ const normalizeSlot = (v,set=1) => {
   if (Object.hasOwn(aliases,slot)) return aliases[slot];
   const arm=/^(?:arm|(?:transcendent )?limb)\s*([12])$/.exec(slot);
   if (arm) return 'arm '+arm[1];
+  const leg=/^(?:transcendent )?leg\s*([12])$/.exec(slot);
+  if (leg) return 'leg '+leg[1];
+  const coin=/^prospero['’]?s coin\s*([12])$/.exec(slot);
+  if (coin) return "prospero's coin "+coin[1];
   const jewel=/^(?:tree )?jewel (\d{1,16})$/.exec(slot);
   if (jewel) return 'tree jewel '+jewel[1].replace(/^0+(?=\d)/,'');
   const hand=/^(?:main[- ]?hand|spears?|bows?|wands?|staff|staves|quarterstaff|quarterstaves|crossbows?|maces?|sceptres?|scepters?|swords?|axes?|daggers?|claws?|flails?)$/.test(slot)?1:
