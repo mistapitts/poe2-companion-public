@@ -88,7 +88,7 @@ test('an authenticated mention loads only the matching read-only saved snapshot 
 
 const rc23CurrentSkillQuestions=['How do I scale Spark?','How do I scale Spark on my build?',
   'Should I keep Spark on Weapon Set 2?','Should I use Spark instead of Arc?','Should I change from Spark to Arc?','How does Spark do against bosses?'];
-const rc23SavedSkillQuestions=['Compare my build with Spark.','Compare with my saved Spark build.',
+const rc23SavedSkillQuestions=['Compare my build with my saved build Spark.','Compare with my saved Spark build.',
   'Can you review my previous Spark build?'];
 
 test('RC23 a current skill question never opens the saved catalog or attaches an unrelated Spark save',async t=>{
@@ -718,21 +718,54 @@ const positiveRingProof=()=>{
   return {...workerResponse,kind:'whatif',label:ringRequest.label,before,
     after:{...before,life:before.life+60},warnings:[],lostSkills:[],lostTriggers:[]};
 };
+test('Desktop What-If requests preserve the selected weapon set through the worker command',async t=>{
+  const {Pob2HeadlessEngine}=require('../overlay/pob-engine');
+  const engine=new Pob2HeadlessEngine(), commands=[];
+  engine.sendCommand=async command=>{commands.push(command);return {ok:true,dpsDeltaPct:12,ehpDeltaPct:0};};
+  const simRequests=[1,2].map(weaponSet=>({...ringRequest,weaponSet,label:'Ring on set '+weaponSet}));
+  const responses=[{...reply('Checking the ring.'),simRequests},reply('Check both sets.')];
+  const page=await openHero(t,{subTab:'coach',settings,answers:{
+    'POST /api/build/chat':()=>responses.shift(),
+    'pob:engine-simulate-whatif':payload=>engine.simulateWhatIf(payload.rawXml,payload),
+  }});
+  await ask(page,'Check the ring on each weapon set.');
+  assert.deepEqual(commands.map(row=>[row.cmd,row.slot,row.weaponSet]),[
+    ['SIMULATE_WHATIF','Ring 1',1],['SIMULATE_WHATIF','Ring 1',2],
+  ]);
+  for (const weaponSet of [3,4,undefined]) await engine.simulateWhatIf('<PathOfBuilding2/>',{...ringRequest,weaponSet});
+  assert.deepEqual(commands.slice(2).map(row=>row.weaponSet),[3,undefined,undefined]);
+});
+
+test('Legacy saved triggers preserve every copy without a mirrored socket list',async t=>{
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const group={activeSkill:{name:'Cast on Critical',level:16},socketGroupIndex:1,
+    triggeredSkills:[{name:'Comet',level:18},{name:'Comet',level:14}]};
+  const old={...build,characterName:savedName,skills:[group]};
+  const page=await openHero(t,{subTab:'coach',builds:[savedBuild('Hero'),savedBuild(savedName,{build:old})]});
+  const saved=page.app.pobBridge.readCoachSavedBuild(savedName);
+  assert.deepEqual(saved.skills.skills[0].triggeredSkills.map(g=>g.level),[18,14]);
+  const current={...old,skills:[{...group,triggeredSkills:group.triggeredSkills.slice(1)}]};
+  const diff=diffBuildsForCoach(current,saved,savedName);
+  assert.match(diff.skills.changed.join(' '),/Comet.*14.*Comet.*18.*→.*Comet.*14/);
+});
+
 test('A shared ring upgrade must hold on every measured weapon set in either order',async t=>{
-  const run=async(order,answer)=>{
-    const simRequests=order.map(weaponSet=>({...ringRequest,weaponSet,label:'Band on set '+weaponSet}));
+  const run=async(order,answer,combined=false)=>{
+    const passive={kind:'passive_add',nodeName:'Ingenuity'};
+    const simRequests=order.map(weaponSet=>({...ringRequest,...(combined?{addNodeNames:['Ingenuity']}:{}),weaponSet,label:'Band on set '+weaponSet}));
     const simulationResults=simRequests.map(({weaponSet,label})=>{
       const base=positiveRingProof();
       const before={...base.before,weaponSet,fireRes:75,fireMaxHit:5000};
+      if (combined) { base.measurementType='combined'; base.changes=[...base.changes,passive]; }
       const after={...before,life:before.life+60,...(weaponSet===2?{fireRes:40,fireMaxHit:3000}:{})};
       return {...base,label,measuredWeaponSet:weaponSet,before,after};
     });
     const {result}=await askWithSims(t,{...ringPlan,own:{...workerBuild,activeWeaponSet:1},answer,simRequests,simulationResults,
-      changes:order[0]===1?[]:ringPlan.changes});
+      changes:order[0]===1?[]:combined?[...ringPlan.changes,passive]:ringPlan.changes});
     return result;
   };
-  for (const order of [[1,2],[2,1]]) {
-    const result=await run(order,'Equip Better Band in Ring 1. This is a straight upgrade.');
+  for (const order of [[1,2],[2,1]]) for (const combined of [false,true]) {
+    const result=await run(order,'Equip Better Band in Ring 1. '+(combined?'Allocate Ingenuity. ':'')+'This is a straight upgrade.',combined);
     assert.deepEqual(codesOf(result),['net_swap_worse'],JSON.stringify(result.verificationWarnings));
     assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
     assert.equal(result.recommendationBlocked,true);
@@ -4766,7 +4799,7 @@ const rc24SavedReferences=[
   ['Do not compare to my saved Spark build.',[]],
   ["I don't want you to load my saved Spark build. Explain my current build.",[]],
   ['Should I change from Spark to Arc?',[]],
-  ['Compare my build with Arc, not Spark.',['Arc']],
+  ['Compare my build with Arc, not Spark.',[]],
   ['Compare with Arc without Spark.',[]],
   ['Compare with Arc, ignore Spark.',[]],
   ['Compare with Arc, skip Spark.',[]],
@@ -4870,7 +4903,7 @@ test('RC24 an active skill or worn item comparison does not look up a same-named
   const local=['Compare Spark and Arc.','Could you compare Doom Crown and Goldrim?','Compare Spark and Arc, not Sunder.',
     'Spark vs Arc: which skill has better boss DPS?','Spark versus Arc for bosses?','What is the difference between Spark and Arc?'];
   const excluded="Compare Arc and Spark, but don't load my saved Spark build.";
-  const explicit=['Compare my build with Spark.','Compare with my saved Spark build.'];
+  const explicit=['Compare my build with my saved build Spark.','Compare with my saved Spark build.'];
   for (const question of local) {
     assert.deepEqual(findMentionedSavedBuilds(question,catalog,opts),[],question);
     await hub.ask({build:own,question,savedBuildNames:catalog});
@@ -5103,7 +5136,7 @@ test('RC27 implicit anoints have the same deterministic trigger row as tree pass
 
 test('RC28 saved names in refusals and current skill subjects never reach comparison reads',async t=>{
   const {hasSavedBuildReferenceIntent,refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame','Life','Mana','Bossing','Frost','Ember','Storm · Witch'];
+  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame','Life','Mana','Bossing','Frost','Ember','Storm · Witch','Comet'];
   const skills=catalog.slice(0,3).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
   const own={...build,skills};
   const hub=await makeHub(t,{catalog});
@@ -5128,6 +5161,11 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
     ['Compare my current build with my saved builds Frost Mage and Ember.',['Ember']],
     ['Compare my current build with my saved builds Storm and Ember Witch.',['Storm']],
     ['Compare my current build with my saved builds Storm Witch and Ember.',['Storm · Witch','Ember']],
+    ['Compare my current build to my saved build Storm. Do not share it or any other builds.',[]],
+    ['Compare my current build to my saved build Storm. Do not send to AI.',[]],
+    ['Compare my saved build Storm with my current character. I withdraw my consent to share saved builds.',[]],
+    ['Compare the DPS of Comet and Arc for my build.',[]],
+    ['Compare my current build with Storm. How much Life do I lose?',['Storm']],
     ['Compare my current build with my saved build Storm. Do not send this to the AI.',[]],
     ['Compare my current build with my saved build Storm. Do not send the comparison to the AI.',[]],
     ['Compare the skills Spark and Arc.',[]],
@@ -5520,6 +5558,46 @@ test('Explicit save targets never fall back to other clauses or independent subj
   assert.deepEqual(find('Compare my current build with my saved builds Storm and Flame.'),['Storm','Flame']);
 });
 
+test('Saved reads require an explicit marker for skill names and stay in the comparison clause',()=>{
+  const {findMentionedSavedBuilds,refusesAllSavedBuilds}=require('../hub/coach-saved-diff');
+  const catalog=['Comet','Arc','Spark','Storm','Life'];
+  const find=question=>findMentionedSavedBuilds(question,catalog,{currentBuildNames:['Spark']});
+  for (const [question,expected] of [
+    ['Compare the DPS of Comet and Arc for my build.',[]],
+    ['Compare clear speed between Comet and Storm for my build.',[]],
+    ['Compare my build with Spark.',[]],
+    ['Compare Comet and Arc for my build.',[]],
+    ['Compare my current build with Storm; how much Life do I lose?',['Storm']],
+    ['Compare my current build with Storm, how much Life do I lose?',['Storm']],
+    ['Compare my current build with Storm and how much Life do I lose?',['Storm']],
+    ['Compare the DPS of my saved builds Comet and Arc.',['Comet','Arc']],
+    ['Compare my current build with my saved build Storm. Do not send my other saved builds to AI.',['Storm']],
+  ]) assert.deepEqual(find(question),expected,question);
+  const start='Compare my current build to my saved build Storm. ';
+  for (const refusal of ['Do not share both or any other saved builds.','Do not send to AI.',
+    'We revoke our permission to share saved builds.','Do not share with the provider.']) {
+    assert.ok(refusesAllSavedBuilds(start+refusal),refusal);
+    assert.deepEqual(find(start+refusal),[],refusal);
+  }
+});
+
+test('A merged amulet warning retains the final instruction after listing lost anoints',()=>{
+  const {verifyCoachRecommendations,formatVerificationWarnings}=require('../hub/coach-action-verifier');
+  const amulet={name:'Old Amulet',explicitMods:['Allocates Mental Perseverance','Allocates Ingenuity','Allocates Focused Thrust']};
+  const result=verifyCoachRecommendations({build:{...build,equipped:{Amulet:amulet}},answer:'Equip Astramentis in Amulet.',
+    changes:[{kind:'gear_swap',slot:'Amulet',itemName:'Astramentis'}]});
+  assert.equal(result.warnings.length,1);
+  assert.match(formatVerificationWarnings(result),/Mental Perseverance.*Verify that slot before swapping\.$/);
+});
+
+test('Verification keeps the final slot instruction and truncates longer warnings at word boundaries',()=>{
+  const {formatVerificationWarnings}=require('../hub/coach-action-verifier');
+  const show=message=>formatVerificationWarnings({warnings:[{code:'gear_unverified',message}]});
+  const complete='Check the whole item. '.repeat(13)+'Verify that slot before swapping.';
+  assert.ok(show(complete).endsWith(complete));
+  assert.ok(show('Check '.repeat(79)+'resistances carefully.').endsWith('Check…'));
+});
+
 test('Only named saves and their coordinated lists can authorize reads',()=>{
   const {refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
   const names=['Storm','Flame','Ice','Arc','Bossing','Life','Mana'];
@@ -5628,6 +5706,11 @@ test('RC31 whole-item proof keeps catalog skill names and compares defensive los
 test('RC31 requests for future permission do not enable a search',async t=>{
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
   for (const question of [
+    'Search the web for Spark. I have not given consent.',
+    'Search the web for Spark. I am not giving permission.',
+    "Search the web for Spark. Don't do this.",
+    'Search the web for Spark. Do not do that.',
+    'Search the web for Spark. We’re not granting approval.',
     'Search the web for Spark after you ask me.',
     'Search the web for Spark after you check with me.',
     'Search the web for Spark after you explicitly confirm with me.',

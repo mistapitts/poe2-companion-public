@@ -1702,8 +1702,8 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
   const fromGear=structural.filter(row=>row.kind==='gear_swap');
-  const shared=structural.length===1 && fromGear.length===1 && !coachWeaponSet(fromGear[0].slot);
-  const swapId=shared ? signature(fromGear[0]) : null;
+  const shared=fromGear.length>0 && fromGear.every(row=>!coachWeaponSet(row.slot));
+  const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
   const scoped=shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
@@ -1898,8 +1898,15 @@ const warningRank=row=>{ const at=WARNING_ORDER.indexOf(row?.code); return at<0?
 const byImportance=warnings=>[...array(warnings)].sort((a,b)=>warningRank(a)-warningRank(b));
 const SHOWN_WARNINGS=8;
 
+function warningLine(message) {
+  const line=one(message,Infinity).replace(/[\\[\]*_]/g,'');
+  if (line.length<=480) return line;
+  const prefix=line.slice(0,479).replace(/\S+$/,'').trimEnd();
+  return prefix ? prefix+'…' : 'Review this change in Path of Building.';
+}
+
 function formatVerificationWarnings(result) {
-  const rows=byImportance(result?.warnings).map(row=>({code:row?.code,line:one(row?.message,300).replace(/[\\[\]*_]/g,'')})).filter(row=>row.line);
+  const rows=byImportance(result?.warnings).map(row=>({code:row?.code,line:warningLine(row?.message)})).filter(row=>row.line);
   const shown=Math.max(SHOWN_WARNINGS,rows.filter(row=>PROVEN.includes(row.code)).length);
   const lines=rows.slice(0,shown).map(row=>row.line);
   if (rows.length>shown) lines.push('(+'+(rows.length-shown)+' more checks)');

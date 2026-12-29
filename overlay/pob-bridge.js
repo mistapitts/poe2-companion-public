@@ -336,6 +336,8 @@ function projectCoachSavedSnapshot(saved,label) {
     const root=gem(group.activeSkill);
     const displayName=coachLine(group.displayLabel || group.label,100);
     const supports=coachRows(group.supports), activeGems=coachRows(group.otherActiveGems), gems=coachRows(group.gems);
+    const triggers=coachRows(group.triggeredSkills);
+    const triggerRows=triggers.slice(0,20).map(gem).filter(Boolean);
     const activeGemNames=new Set([...gems,...activeGems,group.activeSkill].filter(row=>row?.isSupport===false)
       .map(row=>coachLine(row.name,100).toLowerCase()));
     const supported=supports.filter(row=>row?.isSupport!==false &&
@@ -344,7 +346,7 @@ function projectCoachSavedSnapshot(saved,label) {
     const otherRows=activeGems.slice(0,20).map(gem).filter(Boolean);
     const gemRows=gems.slice(0,24).map(gem).filter(Boolean);
     if (!root&&!displayName || group.activeSkill&&!root || supportRows.length!==supported.length ||
-        otherRows.length!==activeGems.length || gemRows.length!==gems.length) {
+        otherRows.length!==activeGems.length || triggerRows.length!==triggers.length || gemRows.length!==gems.length) {
       skillsComplete=false;
       return [];
     }
@@ -354,7 +356,8 @@ function projectCoachSavedSnapshot(saved,label) {
        ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
       ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).filter(value=>[1,2,3].includes(value))}:{}),
-      supports:supportRows,otherActiveGems:otherRows,gems:gemRows }];
+      supports:supportRows,otherActiveGems:otherRows,gems:gemRows,
+      ...(Array.isArray(group.triggeredSkills)?{triggeredSkills:triggerRows}:{}) }];
   });
   // A missing list remains distinct from a group disabled on every set.
   const tree=coachRecord(saved.passives)?saved.passives:{};

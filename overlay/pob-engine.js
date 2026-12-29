@@ -753,6 +753,7 @@ if ($rc -ne 0) {
     const gemChanges = (req.gemChanges || []).map(normalizeGemChange);
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
+      ...([1,2,3].includes(req.weaponSet) ? {weaponSet:req.weaponSet} : {}),
       xml,
       addNodeNames: (req.addNodeNames || []).filter((name) => name.trim()),
       removeNodeNames: (req.removeNodeNames || []).filter((name) => name.trim()),
