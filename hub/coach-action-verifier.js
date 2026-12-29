@@ -130,6 +130,7 @@ function observedGems(build, lookups) {
     if (!object(value)) return;
     for (const field of ['skills','skillGroups','headlessSkills']) {
       for (const source of array(value[field]).slice(0,100)) {
+        if (source?.pendingNoteOnly===true) continue;
         const group=withSharedGemCopies(source);
         const i=group?.socketGroupIndex ?? group?.index;
         // The group and its primary gem may be separate projections of the
@@ -281,15 +282,16 @@ const signature = action => {
     default:return [action.kind,key(action.nodeName)||action.nodeId].join(':');
   }
 };
-// Receipts put the set on the measurement envelope. Keep it in the
-// recommendation key, then match only the changes for that measurement.
-const actionSets=row=>[...new Set([].concat(row.weaponSet ?? row.weaponSets ?? [])
+// Set-specific changes must match the set on the measurement envelope.
+const actionSets=row=>[...new Set([].concat(row.weaponSets ?? row.weaponSet ?? [])
   .filter(set=>[1,2,3,'1','2','3'].includes(set)).map(Number))].sort();
 const requestedSets=rows=>new Set(rows.flatMap(actionSets));
-const actionKey=row=>row.kind==='gem_level' ? signature(row) : JSON.stringify([signature(row),actionSets(row)]);
+// A set tag requests a measurement. It cannot move a shared item off another set.
+const sharedSlot=row=>row.kind==='gear_swap' && /^(?:ring(?: [123])?|amulet|helmet|body armour|gloves|boots|belt)$/.test(row.slot);
+const actionKey=row=>row.kind==='gem_level' || sharedSlot(row) ? signature(row) : JSON.stringify([signature(row),actionSets(row)]);
 const appliesToSet=(row,set)=>{
   const sets=actionSets(row);
-  return !sets.length || sets.includes(set);
+  return sharedSlot(row) || !sets.length || sets.includes(set);
 };
 const planForSet=(rows,set)=>rows.filter(row=>appliesToSet(row,set));
 
@@ -1412,6 +1414,21 @@ function gemRequirementPassives(build,set,removed=new Set(),added=[]) {
   return {adaptive,reduced:reductions.size===1?[...reductions][0]:0};
 }
 
+// A fixed unique modifier can change a gem requirement even when the
+// proposed item has no receipt. Its net effect still requires measurement.
+let requirementUniques;
+function addRequirementCandidates(candidates,worn,answer) {
+  if (!/\b(?:equip|wear|swap|replace|switch|put on)\b/i.test(answer)) return;
+  requirementUniques ??= require('../overlay/coach/catalog-1_0.json').uniques
+    .filter(row=>/skill gems.*attribute requirements/i.test(row[4]))
+    .map(([itemName,,slot])=>structured({kind:'gear_swap',slot,itemName})).filter(Boolean);
+  const text=String(answer).toLowerCase();
+  for (const action of requirementUniques) {
+    if (!text.includes(action.itemName.toLowerCase()) || key(named(worn[action.slot]))===key(action.itemName)) continue;
+    if (!candidates.has(signature(action))) candidates.set(signature(action),{...action});
+  }
+}
+
 // Item-local requirements ("Has no Attribute Requirements") do not apply to gems.
 // Count each physical roll once, even when a receipt also carries its raw item text.
 function equippedGemRules(worn,set,removed,changes,measurement) {
@@ -1699,30 +1716,19 @@ function verifyCoachRecommendations(options={}) {
   const changes=options.changes ?? answer?.changes;
   const questions=array(answer?.clarifyingQuestions).flatMap(row=>typeof row==='string' ? [row] : [row?.question,...array(row?.quickReplies)]);
   const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives),...questions].flat());
-  const checks=[];
   const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
-  const edits=array(changes).filter(row=>['gear_swap','passive_remove','passive_add'].includes(row?.kind));
-  let swapScope;
+  const edits=array(changes).filter(row=>['gear_swap','passive_remove','passive_add'].includes(row?.kind || row?.type));
+  // Resolve the written replacements once. Keep each field's socket and set
+  // instructions independent, but evaluate them against the same equipment,
+  // passives and exact per-set measurements, including any displaced items.
+  const main=verifyPlan({...options,answer:written,changes:edits});
+  const checks=[main];
+  const context={...options,baseProse:main.prose,swapScope:main.swapScope};
+  if (hasChanges) checks.unshift(verifyPlan({...context,answer:written,changes,assignmentsOnly:true}));
   for (const text of visible) {
-    if (typeof text!=='string' || !text.trim()) continue;
-    const prose=verifyPlan({...options,answer:text,changes:[]});
-    if (text===written) swapScope=prose.swapScope;
-    if (prose.gemTargets.length && edits.length) {
-      // Check every visible target against the same proposed equipment and tree.
-      // An allocation can also enable a gem. For gem-only prose, evaluate the
-      // original instructions with the edits so set and socket restrictions survive.
-      if (prose.checkedCount===prose.gemTargets.length && edits.some(row=>row.kind==='passive_add')) {
-        checks.push(verifyPlan({...options,answer:text,changes:edits,swapScope}));
-        continue;
-      }
-      checks.push(verifyPlan({...options,answer:text,assignmentsOnly:true,swapScope,changes:[...edits,...prose.gemTargets]}));
-    }
-    checks.push(prose);
+    if (typeof text!=='string' || !text.trim() || text===written) continue;
+    checks.push(verifyPlan({...context,answer:text,changes:edits}));
   }
-  // Read the written assignment instructions for structured gem changes.
-  // The prose actions themselves were checked independently above.
-  if (hasChanges) checks.unshift(verifyPlan({...options,answer:written,assignmentsOnly:true,changes,swapScope}));
-  if (!checks.length) checks.push(verifyPlan({...options,answer:'',changes:[]}));
   const warnings=new Map();
   for (const check of checks) for (const w of check.warnings) {
     // Keep a single warning per slot with all reasons the item is unverified.
@@ -1733,11 +1739,11 @@ function verifyCoachRecommendations(options={}) {
     else if (!previous.message.includes(w.message)) warnings.set(id,{...w,message:previous.message+' '+w.message});
   }
   const blocked=checks.some(check=>check.blockRecommendations);
-  const {gemTargets,swapScope:scope,...result}=checks[0];
+  const {prose,swapScope,...result}=checks[0];
   return {...result,ok:!blocked,blockRecommendations:blocked,warnings:[...warnings.values()]};
 }
 
-function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
+function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
   const data=object(build)?build:{};
   const owner=buildName(data);
   const savedSet=coachActiveWeaponSet(data);
@@ -1788,8 +1794,15 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
       if (action && action.kind!=='gem_level') candidates.set(signature(action),action);
     }
   }
+  if (!assignmentsOnly) addRequirementCandidates(candidates,worn,answer);
   const structure=known.filter(Boolean);
   const prose=suggestedInText(answer,gems,worn,[...candidates.values()],data,activeSet,assignmentsOnly);
+  if (baseProse) {
+    prose.actions.unshift(...baseProse.actions.filter(row=>row.kind!=='gem_level'));
+    for (const slot of baseProse.displacedSlots) prose.displacedSlots.add(slot);
+    for (const set of baseProse.structuralSets) prose.structuralSets.add(set);
+    prose.unverifiedPassives ||= baseProse.unverifiedPassives || baseProse.needsReview.includes('passive');
+  }
   const {gemSetEdits}=prose;
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
   for (const kind of [...new Set(prose.needsReview)]) warn('unstructured_advice',
@@ -1802,11 +1815,17 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   }
   const mapped=new Map();
   for (const row of [...structure,...prose.actions]) {
-    const id=actionKey(row), prior=mapped.get(id);
-    const restrictions=[prior?.restrictedSets,row.restrictedSets].filter(Boolean);
-    const conflicting=prior?.restrictionConflict || restrictions.length===2 && restrictions[0].join(',')!==restrictions[1].join(',');
+    const id=actionKey(row), previous=mapped.get(id);
+    // The written name can repeat a tagged edit. Keep its full item text and
+    // all requested measurements without applying the item twice.
+    if (previous && sharedSlot(row)) {
+      previous.weaponSets=[...requestedSets([previous,row])];
+      continue;
+    }
+    const restrictions=[previous?.restrictedSets,row.restrictedSets].filter(Boolean);
+    const conflicting=previous?.restrictionConflict || restrictions.length===2 && restrictions[0].join(',')!==restrictions[1].join(',');
     mapped.set(id,conflicting?{...row,restrictedSets:undefined,restrictionConflict:true}:
-      restrictions.length?{...row,restrictedSets:restrictions[0]}:row);
+      restrictions.length?{...row,restrictedSets:restrictions[0]}:{...row});
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
@@ -1876,13 +1895,29 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
-  const requested=requestedSets(structural);
+  const requestedFor=rows=>{
+    const requested=requestedSets(rows);
+    if (!rows.some(sharedSlot)) return requested;
+    const acrossSets=/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(answer);
+    // A partial export can omit weaponSetCount. Use the actual sets in the
+    // character and Lab evidence as well as any explicit all-sets claim.
+    const knownSet=set=>data.weaponSetCount>=set || activeSet===set || requested.has(set) || data.statsByWeaponSet?.[set] ||
+      bySet.has(set) || labAttributes?.statsByWeaponSet?.[set] ||
+      Object.keys(worn).some(slot=>coachWeaponSet(slot)===set);
+    if (acrossSets || knownSet(1) && knownSet(2) || knownSet(3)) {
+      requested.add(1);
+      requested.add(2);
+      if (knownSet(3)) requested.add(3);
+    }
+    return requested;
+  };
+  const requested=requestedFor(structural);
   const scoped=requested.size===1 ? [...requested][0] :
     !requested.size && shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   // A passive restricted to one set cannot narrow a shared replacement.
   const sharedGear=fromGear.some(row=>!coachWeaponSet(row.slot) && !actionSets(row).length);
-  const allSets=requested.size ? sharedGear : shared && !scoped;
+  const allSets=fromGear.some(sharedSlot) || (requested.size ? sharedGear : shared && !scoped);
   const multiSet=requested.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
@@ -2066,14 +2101,12 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
         }
       }
       // An unidentified replacement can cost attributes just as a known one can.
-      if (planForSet(structural,set).length&&!proof || prose.unresolvedSlots.size || prose.unverifiedPassives || prose.needsReview.some(kind=>kind!=='gem')) warn('gem_plan_unverified',
+      if (planForSet(structural,set).length&&!proof || baseProse?.unresolvedSlots.size || baseProse?.needsReview.includes('gear') || prose.unresolvedSlots.size || prose.unverifiedPassives || prose.needsReview.some(kind=>kind!=='gem')) warn('gem_plan_unverified',
         'Recheck '+action.name+where+' after the planned gear or passive changes. The remaining attribute total is not verified.',{targetLevel:action.level});
     }
   }
   const distinct=[...new Map(warnings.map(w=>[w.code+':'+w.message,w])).values()];
-  const gemTargets=actions.filter(row=>row.kind==='gem_level')
-    .map(row=>({kind:row.kind,gemName:row.name,targetLevel:row.level}));
-  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, gemTargets,swapScope,
+  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, prose,swapScope,
     characterBaseline:{level:characterLevel,...(evaluatedGemSets.size===1?baselineForSet([...evaluatedGemSets][0]):current)},
     postChangeAttributes:post.values,
     attributesMeasured:!!measurement, warnings:distinct};

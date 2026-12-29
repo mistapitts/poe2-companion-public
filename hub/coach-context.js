@@ -589,13 +589,17 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
   const owner=characterKey(build);
   const melee = [], frenzySpenders = [];
-  // A Trigger tag can describe a secondary effect of a self-used skill.
+  // Warcry tags can describe attacks empowered or triggered by the cry.
+  // A self-used strike can itself trigger socketed effects.
+  const tagsOf=gem=>new Set([...knownSkillTags(typeof gem==='string'?gem:gem?.name),...array(gem?.tags)].map(nameKey));
+  const directMelee=tags=>tags.has('attack') && tags.has('melee') && !tags.has('warcry');
+  const triggerOnly=tags=>tags.has('meta') && !directMelee(tags);
   const excludedGroup=group=>group?.pendingNoteOnly===true || group?.isMetaGroup===true ||
     group?.triggered===true || group?.triggeredBy ||
     [group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)].some(gem=>
       gem?.enabled!==false && !gem?.isSupport && onWeaponSet(gem,weaponSet) &&
       (/^cast on\b/i.test(typeof gem==='string'?gem:gem?.name) ||
-        array(gem?.tags).some(tag=>nameKey(tag)==='meta')));
+        triggerOnly(tagsOf(gem))));
   const triggeredGem=(group,gem)=>{
     const name=nameKey(typeof gem==='string'?gem:gem?.name);
     return gem?.triggeredBy || !gamePack.wordingRules.isSelfUsed(gem) ||
@@ -628,13 +632,13 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   };
   const scanSourceFitsSet=name=>{
     const wanted=nameKey(name);
-    if (!wanted) return false;
+    if (!wanted || tagsOf(name).has('warcry')) return false;
     const known=array(build.skills).flatMap(group=>[group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)]
       .filter(gem=>nameKey(typeof gem==='string'?gem:gem?.name)===wanted).map(gem=>({group,gem})));
     // A partial import may not name the worker's source, but a source that the
     // build explicitly places on another set cannot satisfy the evaluated set.
     return !known.length || known.some(({group,gem})=>group?.enabled!==false && group?.active!==false &&
-      !excludedGroup(group) && !triggeredGem(group,gem) && group.weaponSetActive!==false && onWeaponSet(group,weaponSet) && groupGemsInSet(group,weaponSet).isUsable(gem));
+      !excludedGroup(group) && !triggeredGem(group,gem) && !tagsOf(gem).has('warcry') && group.weaponSetActive!==false && onWeaponSet(group,weaponSet) && groupGemsInSet(group,weaponSet).isUsable(gem));
   };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
     characterKey(scan.character)===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
@@ -655,7 +659,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
       if (gem.isSupport || !isUsable(gem) || triggeredGem(group,gem) ||
           !onWeaponSet(gem,weaponSet) ||
           (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
-      const tags = new Set([...knownSkillTags(gem.name), ...array(gem.tags)].map(nameKey));
+      const tags = tagsOf(gem);
       if (tags.has('minion') || tags.has('totem')) continue;
       const name = clean(gem.name);
       if (!name) continue;
@@ -664,7 +668,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
         const label=clean(support?.name);
         if (label && spendsFrenzy(support)) frenzySpenders.push(name+' + '+label);
       }
-      if (!tags.has('melee') || !tags.has('attack')) continue;
+      if (!directMelee(tags)) continue;
       melee.push({name,supports:distinct(supports.map(item=>clean(typeof item==='string'?item:item?.name)))
         .filter(label=>/^rage(?:\b|$)/i.test(label))});
     }

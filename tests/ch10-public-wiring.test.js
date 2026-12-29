@@ -8,7 +8,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {createLocalHubServer}=require('../hub/server');
 const {councilNeedsNuance}=require('../hub/ai');
-const {openHero,savedBuild,pobXml}=require('./helpers/renderer-page');
+const {openHero,openPage,savedBuild,pobXml,logText,login,enter,levelUp}=require('./helpers/renderer-page');
 
 const privateFixture='DO_NOT_SEND_TEST_TEXT';
 const savedName='Fixture_Lightning_Spear';
@@ -827,7 +827,7 @@ test('A shared ring upgrade must hold on every measured weapon set in either ord
     assert.doesNotMatch(result.answer,/This is a straight upgrade/);
   }
   const scoped=await run([2,1],'Equip Better Band in Ring 1 on Weapon Set 1 only.');
-  assert.deepEqual(scoped.verificationWarnings,[]);
+  assert.deepEqual(codesOf(scoped),['net_swap_worse']);
 });
 
 test('RC4-02 life gained cannot hide broken Spirit or disabled dependencies, in the answer or its receipt',async t=>{
@@ -6369,5 +6369,80 @@ test('The Hub accepts an identical shared replacement and checks the set without
     assert.deepEqual(codesOf(result),mixed?['net_swap_worse']:[]);
     assert.equal(result.recommendationBlocked,mixed);
     if (mixed) assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
+  }
+});
+
+test('Slim Ask before opening Build Advisor keeps the catalog pair for Council and clarification replies',async t=>{
+  const names=['ArdenVale','NoraVale'], question='Compare the DPS of ArdenVale vs. NoraVale';
+  const page=await openPage(t,{config:{slimMode:true},settings,builds:names.map(name=>savedBuild(name)),
+    clientLog:logText(login(),enter('Clearfell Encampment'),levelUp('Hero',80)),answers:{
+    'POST /api/build/chat':{...reply('Here are the two saves.'),actualExecutionMode:'solo_auto_council_off',
+      nuanceDetected:true,councilRan:false,clarifyingQuestions:[{question:'What content?',quickReplies:['Bossing']}]},
+  }});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  await page.type('ask-input',question);
+  await page.click('ask-send-btn');
+  const sent=()=>page.sent('POST /api/build/chat');
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+  assert.deepEqual(sent()[0]?.savedBuildNames,names);
+  const thread=()=>page.el('ask-chat-thread');
+  await page.type('ask-input','Keep my draft.');
+  await trusted(page,thread().querySelector('.coach-run-council-btn'));
+  assert.equal(sent()[1]?.question,question);
+  assert.equal(sent()[1].useCouncil,true);
+  await trusted(page,thread().querySelector('.ask-coach-qr-btn'));
+  assert.match(sent()[2]?.question,/ArdenVale vs\. NoraVale[\s\S]*Bossing/);
+  assert.equal(page.el('ask-input').value,'Keep my draft.');
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+  for (const request of sent()) {
+    assert.deepEqual(request.savedBuildNames,names);
+    assert.ok(!request.build);
+    assert.equal(request.webSearch,false);
+  }
+});
+
+test('An explicit pair loads the saved version of the same-named active character without web search',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const hub=await makeHub(t,{catalog,extraSettings:{geminiSearchGrounding:true},savedSnapshot:characterName=>({
+    ...build,characterName,stats:{combinedDps:characterName===catalog[0]?21000:9000}})});
+  await hub.ask({question:'Compare the DPS of my saved builds ArdenVale vs NoraVale',
+    build:{...build,characterName:catalog[0],stats:{},equipped:{}}});
+  assert.deepEqual(hub.lookedUp,catalog);
+  assert.match(promptOf(hub.calls.at(-1)),/ArdenVale: DPS 21000[\s\S]*NoraVale: DPS 9000/);
+  assert.equal(hub.calls.at(-1).tools,undefined);
+});
+
+test('A measured ring raising Intelligence keeps the Spark summary, even with a pending Quick Skill',async t=>{
+  const level='Raise Spark to level 18.';
+  const own=structuredClone(workerBuild);
+  own.skills[0].activeSkill.requirementsByLevel=[{level:18,reqInt:90,reqDex:0,reqStr:0,reqLevel:78}];
+  own.skills.push({enabled:true,pendingNoteOnly:true,activeSkill:{name:'Rake',level:20}});
+  const hub=await makeHub(t,{response:n=>n===1?{answer:'',simRequests:[ringRequest]}:{
+    answer:ringPlan.answer+' '+level,recommendationSummary:level,changes:ringPlan.changes,simRequests:[]}});
+  const question='What should I upgrade?';
+  const first=await hub.ask({build:own,question});
+  const proof=positiveRingProof();
+  proof.after.int=95;
+  const result=await hub.ask({build:own,question,simRound:1,isSimFollowup:true,simFollowupToken:first.simFollowupToken,
+    simulationResults:[proof]});
+  assert.equal(result.recommendationBlocked,false,JSON.stringify(result.verificationWarnings));
+  assert.equal(result.recommendationSummary,level);
+});
+
+test('A named stats query overrides selected Spark and rejects mislabeled damage',async t=>{
+  for (const measuredSkill of ['Arc','Spark']) {
+    const query={kind:'query',queryType:'stats',label:'Arc DPS',query:'Arc'};
+    const responses=[{...reply('Calculating.'),simRequests:[query]},reply('Measured Arc.')];
+    const calls=[];
+    const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{
+      skills:[{index:1,enabled:true,activeSkill:{name:'Spark'}},{index:2,enabled:true,activeSkill:{name:'Arc'}}]}})],
+      answers:{'POST /api/build/chat':()=>responses.shift(),'pob:engine-query':payload=>{
+        calls.push(payload);
+        return {ok:true,queryType:'stats',measuredSkill,stats:{combinedDps:measuredSkill==='Arc'?25000:11000}};
+      }}});
+    await ask(page,'How much damage does Arc deal?');
+    assert.equal(calls[0]?.exactSkill,'Arc');
+    assert.equal(page.sent('POST /api/build/chat').length,measuredSkill==='Arc'?2:1);
+    assert.doesNotMatch(page.text('build-coach-thread'),/11,?000/);
   }
 });

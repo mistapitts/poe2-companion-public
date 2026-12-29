@@ -1912,7 +1912,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     || String(characterNameHint || '').trim()
     || unnamedCharacterLabel({ ...buildAttrs, ascendClassName, pobCharacterHash });
 
-  return {
+  const parsed = {
     parserVersion: POB_PARSER_VERSION,
     coachMutationEvidence: 1,
     coachCatalystEvidence: 1,
@@ -1983,6 +1983,16 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     emptyJewelSockets,
     rawXml: xmlText,
   };
+  // Without a player snapshot, calculation defaults are not saved measurements.
+  if (!Object.keys(stats).length) {
+    const hasMinionStats = Object.keys(minionStats).length > 0;
+    const minionFields = new Set(['combinedDps', 'totalDps', 'averageHit', 'averageDamage', 'speed', 'critChance', 'critMulti', 'hitChance']);
+    for (const key of Object.keys(parsed.stats)) {
+      if (hasMinionStats && minionFields.has(key)) continue;
+      if (typeof parsed.stats[key] === 'number') parsed.stats[key] = null;
+    }
+  }
+  return parsed;
 }
 
 function normalizeTradeStatKey(text) {
@@ -3222,6 +3232,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
 // Reconcile the flat display list with the detailed gem projection for
 // the reviewed set. A name without flags cannot override its detailed row.
 function coachSkillEvidence(group,set) {
+  if (group?.pendingNoteOnly===true) return null;
   const list=value=>Array.isArray(value)?value:[];
   const name=value=>typeof value==='string'?value.trim():String(value?.name || '').trim();
   const key=value=>name(value).normalize('NFKC').toLowerCase();
@@ -3356,14 +3367,19 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
     mainSkillLine,
     ...(isCi ? ['KEYSTONE ACTIVE — CHAOS INOCULATION (CONFIRMED): Max Life is locked to 1 and Chaos Resistance is 100% (immune to Chaos damage). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour!'] : []),
-    `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: ${damageText}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
-    `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
-    `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
-    `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
+    ...(!labStats && s.life === null ? [
+      'PoB2 XML Snapshot Stats: no saved stats reported for the player',
+      ...(s.combinedDps > 0 ? ['Minion DPS=' + s.combinedDps.toLocaleString()] : []),
+    ] : [
+      `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: ${damageText}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
+      `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
+      `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
+      `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
+    ]),
     `Attributes: Str ${s.str ?? 'unknown'} / Dex ${s.dex ?? 'unknown'} / Int ${s.int ?? 'unknown'} | Passive Points Spent (with ascendancy): ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
   ];
 
-  if (build.skills?.length) {
+  if (eligibleSkillRows.length) {
     lines.push('\nEquipped Skills & Support Gems:');
     const isSelectedMain=sk=>selectedGroupSet.size>0
       ? selectedGroupSet.has(Number(sk.index ?? sk.socketGroupIndex))

@@ -128,6 +128,13 @@ local palm = {gemData={name="Shattering Palm",tags={Melee=true,Attack=true,Trigg
 assert(meleeSource(palm,1).sourceName=="Shattering Palm")
 local meta = {gemData={name="Cast on Critical Hit",tags={Meta=true},grantedEffect={}}}
 assert(meleeSource(palm,1,meta).sourceName==nil)
+for _,name in ipairs({"Intimidate","Ancestral Cry"}) do
+  local cry = {gemData={name=name,tags={Attack=true,Melee=true,Warcry=true,Trigger=true},grantedEffect={}}}
+  assert(meleeSource(cry,1).sourceName==nil)
+end
+local hand = {gemData={name="Hand of Chayula",tags={attack=true,melee=true,meta=true},grantedEffect={}}}
+assert(meleeSource(hand,1).sourceName=="Hand of Chayula")
+assert(meleeSource(hand,1,meta).sourceName==nil)
 palm.triggeredBy=meta
 assert(meleeSource(palm,1).sourceName==nil)
 local arrows = scanner.gemMetadata({name="Ice-Tipped Arrows",tags={Trigger=true},

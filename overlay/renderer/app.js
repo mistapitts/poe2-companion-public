@@ -4095,7 +4095,7 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
             return `
               <div class="coach-clarify-box">
                 <div class="small gold-text"><strong>Quick Question:</strong> ${escapeHtml(cq.question || '')}</div>
-                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-reply="${escapeHtml(qr)}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
+                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-msg-idx="${idx}" data-reply="${escapeHtml(qr)}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
               </div>
             `;
           }).join('')
@@ -4126,7 +4126,8 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
         submitAsk({
           overrideQuestion: reply,
           forceCoachMode: true,
-          answeringFor: { forChar: btn.dataset.char || '', forImportedAt: btn.dataset.importedAt || '' },
+          answeringFor: store.active[Number(btn.dataset.msgIdx)] ||
+            { forChar: btn.dataset.char || '', forImportedAt: btn.dataset.importedAt || '' },
         });
       }
     });
@@ -4615,16 +4616,20 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     const reqZone = state.currentZone || '';
     const characterName = pendingLogin() ? '' : getShownCharacterName();
     logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
+    const pairQuestion=answeringFor?.savedPairQuestion || question;
+    const draftId=state.askDraftId;
+    if (!attachments.audioBase64) await window.POE2_BUILD_COACH_BRIDGE?.ensureSavedBuildNames?.(pairQuestion);
+    if (!usingOverride && (draftId!==state.askDraftId || question!==$('ask-input').value.trim())) return;
     // A direct comparison of two saves also has everything it needs.
     const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
-    const savedPair = !hasBuild && window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(question);
+    const savedPair = !hasBuild && window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(pairQuestion);
     if (!hasBuild && !savedPair && forceCoachMode) {
       setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
       return;
     }
     const askMath = state.clientConfig?.askAiUsePob === true && state.clientConfig?.slimMode !== true;
     const shouldUseCoach = (hasBuild || savedPair) && !attachments.audioBase64
-      && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question, askMath));
+      && (savedPair || forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question, askMath));
     if (coachCouncilOverride===true && (!usingOverride || !shouldUseCoach || !answeringFor)) return;
     const taken = usingOverride ? null : takeAskComposer();
     const optimisticAskId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -4722,6 +4727,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           nuanceDetected:res.nuanceDetected===true,
           councilRan:res.councilRan===true,
           coachQuestion:res.coachQuestion,
+          ...(res.savedPairQuestion ? {savedPairQuestion:res.savedPairQuestion} : {}),
           recommendedMainSkills: res.recommendedMainSkills || null,
           forChar: res.forChar || '',
           forImportedAt: res.forImportedAt || '',

@@ -20,7 +20,9 @@ add('Totem', 'ancestral warrior totem|shockwave totem|spell totem|artillery ball
 add('Curse', 'despair|elemental weakness|enfeeble|temporal chains|vulnerability');
 add('Mark', "sniper's mark|voltaic mark|freezing mark|bloodhound's mark");
 add('Aura', 'blasphemy|overwhelming presence|attrition|dread banner|war banner');
-add('Warcry', 'ancestral cry|fortifying cry|infernal cry|seismic cry|enduring cry');
+add('Attack', 'hand of chayula');
+add('Meta', 'hand of chayula');
+add('Warcry', 'intimidate|ancestral cry|fortifying cry|infernal cry|seismic cry|enduring cry');
 add('Fire', 'fireball|firebolt|firestorm|flame wall|flameblast|incinerate|volcanic fissure|explosive shot|incendiary shot|detonating arrow|infernal cry');
 add('Cold', 'ice strike|ice shot|ice nova|frostbolt|frost bomb|frost wall|glacial cascade|wave of frost|comet|eye of winter|permafrost bolts|freezing mark');
 add('Lightning', 'spark|arc|ball lightning|orb of storms|lightning bolt|lightning conduit|lightning arrow|lightning rod|lightning spear|storm wave|tempest flurry|galvanic rounds|shockburst shards|voltaic mark');

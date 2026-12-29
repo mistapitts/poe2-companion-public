@@ -860,7 +860,7 @@ test('Combined replacements use one incoming gem modifier from the proof, item t
   }
 });
 
-test('Set-specific helmet rules and gem targets stay separate in both plan orders',()=>{
+test('Different helmets cannot occupy the same shared slot on separate sets in either order',()=>{
   const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
   const gemName='Elemental Weakness';
   const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{str:80,dex:100,int:150},
@@ -872,8 +872,8 @@ test('Set-specific helmet rules and gem targets stay separate in both plan order
       changes:order.flatMap(weaponSet=>[{...swap(weaponSet),weaponSet},{kind:'gem_level',gemName,targetLevel:18,weaponSet}]),
       whatIfResults:order.map(n=>measuredPlan(150,[swap(n)],{},n))});
     assert.equal(result.checkedCount,4);
-    assert.deepEqual(result.warnings.map(w=>[w.code,w.required]),[['gem_attribute_shortfall',171]]);
-    assert.match(result.warnings[0].message,/Weapon Set 2/);
+    assert.equal(result.blockRecommendations,true);
+    assert.ok(result.warnings.some(w=>w.code==='unstructured_advice' && /same slot/.test(w.message)));
   }
 });
 
@@ -993,4 +993,111 @@ test('Reading revision 18 keeps saved measurements and clears only missing attri
   assert.equal(saved.stats.dex,175);
   assert.equal(saved.stats.life,2600);
   assert.equal(fs.readFileSync(file,'utf8'),before);
+});
+
+test('A single set tag cannot hide a regression or a missing measurement for shared equipment',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  for (const slot of ['Ring 1','Ring 2','Amulet','Helmet','Body Armour','Gloves','Boots','Belt']) {
+    const swap={kind:'gear_swap',slot,itemName:'New Piece',fromName:'Old Piece'};
+    const first=measuredPlan(150,[swap]), loss=measuredPlan(150,[swap],{fireRes:35},2);
+    const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:first.before,equipped:{[slot]:{name:swap.fromName}}};
+    const check=(whatIfResults,answer='This is a straight upgrade on both weapon sets.')=>
+      verify({build,answer,changes:[{...swap,weaponSet:1}],whatIfResults});
+    for (const receipts of [[first,loss],[loss,first]]) {
+      const result=check(receipts,'Review this plan.');
+      assert.equal(result.blockRecommendations,true,slot);
+      assert.ok(result.warnings.some(w=>w.code==='net_swap_worse' && /Fire Resistance.*Weapon Set 2/.test(w.message)),slot);
+    }
+    assert.ok(check([first]).warnings.some(w=>w.code==='gear_unverified'),slot);
+    const known={...build,statsByWeaponSet:{1:first.before,2:loss.before}};
+    assert.ok(verify({build:known,answer:'Equip New Piece.',changes:[{...swap,weaponSet:1}],whatIfResults:[first]})
+      .warnings.some(w=>w.code==='gear_unverified'),slot);
+    assert.deepEqual(check([first,measuredPlan(150,[swap],{},2)]).warnings,[],slot);
+  }
+});
+
+test('Written replacements supply the requirement rules for every displayed gem recommendation',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const level='Then raise Elemental Weakness to level 18?';
+  for (const [itemName,int,required] of [['Solus Ipse',150,171],['The Vertex',80,0],['Rare Helmet',110,137]]) {
+    const old=itemName==='Rare Helmet'?{name:'The Vertex',mods:['Skill Gems have no Attribute Requirements']}:{name:'Old Helm'};
+    const swap={kind:'gear_swap',slot:'Helmet',itemName,fromName:old.name};
+    const proof=measuredPlan(int,[swap]);
+    const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:proof.before,equipped:{Helmet:old},
+      skills:[{socketGroupIndex:1,activeSkill:{name:'Elemental Weakness',level:9,
+        requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]}}]};
+    const answer=itemName==='Rare Helmet'?'Replace The Vertex with a rare helmet.':'Equip '+itemName+'.';
+    const unmeasured=verify({build,answer:{answer,clarifyingQuestions:[{question:level}]}});
+    assert.deepEqual(unmeasured.warnings.filter(w=>w.code==='gem_attribute_shortfall').map(w=>w.required),
+      required?[required]:[],answer);
+    for (const extra of [{recommendationSummary:level},{clarifyingQuestions:[{question:level}]},
+      {clarifyingQuestions:[{question:'Next?',quickReplies:[level]}]}]) {
+      const result=verify({build,answer:{answer,...extra},whatIfResults:[proof]});
+      assert.equal(result.blockRecommendations,Boolean(required),JSON.stringify(result.warnings));
+      assert.deepEqual(result.warnings.map(w=>[w.code,w.required,w.available]),
+        required?[['gem_attribute_shortfall',required,int]]:[],answer);
+    }
+  }
+});
+
+test('A repeated level target uses measured post-swap Intelligence, ignoring pending Quick Skill notes',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const {summarizeBuildForAi}=require('../hub/pob-parser');
+  const swap={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band',fromName:'Old Band'};
+  const proof=measuredPlan(55,[swap],{int:95});
+  proof.skills.before[0].name='Spark';
+  const build={characterName:'Hero',level:82,mainSkillName:'Spark',activeWeaponSet:1,stats:proof.before,
+    equipped:{'Ring 1':{name:'Old Band'}},skills:[{enabled:true,socketGroupIndex:1,activeSkill:{name:'Spark',level:9,
+      requirementsByLevel:[{level:18,reqLevel:78,reqInt:90,reqDex:0,reqStr:0}]}},
+      {enabled:true,pendingNoteOnly:true,activeSkill:{name:'Rake',level:20,enabled:true}}]};
+  const text=summarizeBuildForAi(build,{});
+  assert.match(text,/Equipped Skills & Support Gems:[\s\S]*Spark/);
+  assert.doesNotMatch(text,/Rake/);
+  const level='Raise Spark to level 18.';
+  for (const changes of [[],[swap]]) {
+    const result=verify({build,changes,answer:'Equip Better Band in Ring 1. '+level,summaries:[level],
+      alternatives:[level],whatIfResults:[proof]});
+    assert.deepEqual(result.warnings,[]);
+    assert.equal(result.postChangeAttributes.int,95);
+    assert.equal(result.blockRecommendations,false);
+  }
+});
+
+test('Catalog comparisons terminate operands and accept a singular saved build followed by a second save',()=>{
+  const pair=['ArdenVale','NoraVale'];
+  for (const marker of ['my saved builds','my saved build']) for (const join of ['vs','vs.','versus','and'])
+    for (const tail of [': which is stronger?','; which is stronger?',' side by side',' head to head',' directly',' overall',' together']) {
+      const q='Compare '+marker+' '+pair.join(' '+join+' ')+tail;
+      for (const reader of [matcher,ui]) assert.deepEqual(reader.findMentionedSavedBuilds(q,[...pair,'stronger']),pair,q);
+      assert.equal(matcher.comparesTwoSaves(q,pair,'ArdenVale'),true,q);
+    }
+});
+
+test('An XML build without PlayerStat has no measured defenses and preserves real zeros on another save',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const build=stats=>parsePobXml('<PathOfBuilding2><Build level="82" className="Monk">'+stats+'</Build></PathOfBuilding2>');
+  const empty=build('');
+  const prompt=require('../hub/pob-parser').summarizeBuildForAi(empty,{});
+  assert.match(prompt,/no saved stats reported/);
+  assert.doesNotMatch(prompt,/=(?:null|undefined)|-60%/);
+  for (const key of ['life','totalEhp','fireRes','coldRes','lightningRes','chaosRes','combinedDps']) assert.equal(empty.stats[key],null,key);
+  const other=build('<PlayerStat stat="FireResist" value="0"/><PlayerStat stat="Life" value="2510"/>');
+  const {text}=matcher.diffBuildsForCoach(other,empty,'ArdenVale','NoraVale');
+  assert.match(text,/ArdenVale: no saved stats reported/);
+  assert.match(text,/NoraVale: .*Life 2510.*Fire res 0%/);
+});
+
+test('Warcries and triggered spells give no melee hit, but a self-used Meta strike does',()=>{
+  const {buildConditionSatisfactionSummary:check}=require('../hub/coach-context');
+  const status=(name,tags,extras={})=>check({activeWeaponSet:1,passiveNodes:[12822],
+    skills:[{activeSkill:{name,tags,...extras}}]})[0].status;
+  for (const name of ['Intimidate','Ancestral Cry']) {
+    assert.equal(status(name,['Attack','Melee','Warcry','Trigger']),'no_source_found');
+    assert.equal(status(name,[]),'no_source_found');
+  }
+  assert.equal(status('Cast on Critical',['Meta','Trigger']),'no_source_found');
+  const tags=['Meta','Attack','Melee','Strike'];
+  assert.equal(status('Hand of Chayula',tags),'met_by_build_source');
+  assert.equal(status('Hand of Chayula',[]),'met_by_build_source');
+  assert.equal(status('Hand of Chayula',tags,{triggeredBy:'Cast on Critical'}),'no_source_found');
 });

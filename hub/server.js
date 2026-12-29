@@ -3481,16 +3481,17 @@ function createLocalHubServer({
     // An active "Storm Witch | Maps" must not borrow the "Storm Witch" save.
     const active=String(build?.characterName || '').trim();
     const activeKey=active.normalize('NFKC').toLowerCase();
-    const known=names.map(row=>typeof row==='string'?row:row?.characterName)
-      .filter(name=>typeof name==='string' && name.normalize('NFKC').toLowerCase()!==activeKey);
-    const matches=findMentionedSavedBuilds(question,active?[...known,active]:known,matchOptions)
-      .filter(name=>name.normalize('NFKC').toLowerCase()!==activeKey);
+    const known=names.map(row=>typeof row==='string'?row:row?.characterName).filter(name=>typeof name==='string');
+    const isActive=name=>name.normalize('NFKC').toLowerCase()===activeKey;
+    const matchingNames=active && !known.some(isActive) ? [...known,active] : known;
+    const matched=findMentionedSavedBuilds(question,matchingNames,matchOptions);
+    const direct=comparesTwoSaves(question,matched,active) && matched.every(name=>known.includes(name));
+    const matches=direct ? matched : matched.filter(name=>!isActive(name));
     const omitted=matches.slice(2);
     const notice=omitted.length ? 'Only two saved builds can be compared at once. Selected '+matches.slice(0,2).join(', ')+'. Omitted '+omitted.join(', ')+'.\n' : '';
     // Hints are names only; the full catalog always determines ambiguity.
     const hinted=new Set((Array.isArray(savedBuildNames)?savedBuildNames:[]).slice(0,4).filter(name=>typeof name==='string'));
     const ordered=matches.slice(0,2).sort((a,b)=>Number(hinted.has(b))-Number(hinted.has(a)));
-    const direct=comparesTwoSaves(question,matches,active);
     if (!build && !direct) return '';
     const summaries=[], snapshots=new Map();
     for (const name of ordered) {
@@ -4244,7 +4245,7 @@ function createLocalHubServer({
      (swap: "gemName" is the NEW gem and "replaceGemName" the gem it replaces; toggle without a "gemName" switches the whole skill group)
    - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
-   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 } (for "nodes", add "allocatedOnly": true to read all allocated passives; for "stats", use a separate request with numeric "weaponSet": 1, 2, or 3 for each assigned set whose attributes could affect an upgrade)
+   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 } (for "nodes", add "allocatedOnly": true to read all allocated passives; for "stats", optionally set "skill" to an equipped skill or display name and use a separate request with numeric "weaponSet": 1, 2, or 3 for each assigned set whose attributes could affect an upgrade)
    - { "kind": "history", "label": "...", "query": "keyword from earlier chat" }
    - { "kind": "synergy", "label": "Check conditional synergies", "skillGroupIndex": 1 } (optional selected skill; local, read-only, and not evidence of combat uptime)
 3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].

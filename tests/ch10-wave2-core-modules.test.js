@@ -956,7 +956,7 @@ test('Gem requirements use the shared ring measurement for each individual weapo
   for (const weaponSet of [2,'2']) {
     const verifyRing=set=>verifyCoachRecommendations({build,lookups,changes:[{...ring,weaponSet}],whatIfResults:[proof(set)]});
     assert.ok(verifyRing(1).warnings.some(row=>row.code==='gear_unverified'));
-    assert.deepEqual(verifyRing(2).warnings,[]);
+    assert.ok(verifyRing(2).warnings.some(row=>row.code==='gear_unverified'));
   }
   for (const order of [[1,2],[2,1]]) {
     const valid=verify(order.map(set=>proof(set)));

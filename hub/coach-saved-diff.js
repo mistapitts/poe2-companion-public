@@ -239,7 +239,8 @@ function maskSavedLabels(text,savedBuildNames) {
 function comparisonText(text,savedBuildNames) {
   const source=literalLabel(text.replace(/[\r\n]/g,'\u0000'));
   const modifier=String.raw`(?:,\s*|\s+)(?:especially|particularly|specifically|mainly|mostly|focusing on|focused on|looking at|checking|regarding|about|in terms of)\b[^.!?;\u0000]*`;
-  const prose=new RegExp(modifier+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
+  const trailing=String.raw`\s+(?:side\s+by\s+side|head\s+to\s+head|directly|overall|together)(?=\s*(?:[.!?:;\u0000]|$))`;
+  const prose=new RegExp(modifier+'|'+trailing+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
   let result='', offset=0;
   for (const part of maskSavedLabels(source,savedBuildNames).matchAll(prose)) {
     result+=source.slice(offset,part.index)+' ';
@@ -338,7 +339,7 @@ const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|
 function metricPair(text) {
   const metric=METRIC_COMPARISON.exec(text);
   if (!metric) return null;
-  const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+  const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?:;\r\n\u0000]/i,1)[0];
   const pair=tail.trim().split(/\s+(?:and|vs\.?|versus)\s+/i);
   return pair.length===2 ? pair : null;
 }
@@ -351,7 +352,7 @@ function wholeSavedLabels(slot,names) {
 // Before catalog access, admit a possible name. Once known, require a whole
 // target so a word inside a skill or stat description cannot authorize a read.
 function gameComparisonHasTarget(text,savedBuildNames) {
-  const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+  const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?:;\r\n\u0000]/i,1)[0];
   const operand=/\b(?:with|against|vs\.?|versus|to|(?:of|between)\s+(?:(?:my|our|the|this)\s+)?current\s+(?:build|character)\s+and)\s+(.+)/i.exec(clause)?.[1]?.trim();
 
   const whole=slot=>{
@@ -467,11 +468,23 @@ const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\
 function pluralSavedTargets(text,savedBuildNames) {
   const masked=maskSavedLabels(text,savedBuildNames);
   const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
-  if (!markers.length) return null;
+  if (!markers.length) {
+    // A singular label starts a pair only when BOTH operands are complete
+    // catalog names. Otherwise retain ordinary single-target matching.
+    const single=/\bsaved\s+(?:build|character|save)\s+/i.exec(masked);
+    if (!single) return null;
+    const start=single.index+single[0].length;
+    const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
+    const join=/\s+(?:vs\.?|versus|and)\s+/i.exec(tail);
+    if (!join) return null;
+    const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
+    const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);
+    return first.length===1 && second.length===1 ? [...new Set([...first,...second])] : null;
+  }
   const catalog=savedNameCatalog(savedBuildNames), found=new Set();
   for (const marker of markers) {
     let start=marker.index+marker[0].length;
-    const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s*&\s*|\s+(?:and|or|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
+    const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s*&\s*|\s+(?:and|or|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?:;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
     boundary.lastIndex=start;
     for (const end of masked.matchAll(boundary)) {
       let slot=text.slice(start,end.index).trim();
@@ -1004,8 +1017,8 @@ function passiveShape(build) {
     complete:(count!==undefined ? count===ids.size : ids.size>0) && !receipt.truncated && !receipt.localSizeLimit && !build?.localSizeLimit?.omittedNodeIds?.length};
 }
 
-// Use only names already resolved by the consent-aware matcher. A current
-// character named as an operand keeps the ordinary saved-to-current comparison.
+// A saved list explicitly selects snapshots, even if one has the active name.
+// An unqualified reference to the current character still uses its live sheet.
 function comparesTwoSaves(question,names,active) {
   if (names.length!==2) return false;
   const {text}=savedBuildReferences(question);
@@ -1013,7 +1026,8 @@ function comparesTwoSaves(question,names,active) {
   return DIRECT_COMPARISON.test(clause) &&
     !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
     !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
-    !(active && matchSavedBuildNames(clause,[active]).length);
+    (!active || !matchSavedBuildNames(clause,[active]).length ||
+      pluralSavedTargets(comparisonText(text,names),names)?.length===2);
 }
 
 function savedStatsLine(name,build) {

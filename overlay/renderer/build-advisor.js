@@ -387,7 +387,8 @@
     function comparisonText(text,savedBuildNames) {
       const source=literalLabel(text.replace(/[\r\n]/g,'\u0000'));
       const modifier=String.raw`(?:,\s*|\s+)(?:especially|particularly|specifically|mainly|mostly|focusing on|focused on|looking at|checking|regarding|about|in terms of)\b[^.!?;\u0000]*`;
-      const prose=new RegExp(modifier+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
+      const trailing=String.raw`\s+(?:side\s+by\s+side|head\s+to\s+head|directly|overall|together)(?=\s*(?:[.!?:;\u0000]|$))`;
+      const prose=new RegExp(modifier+'|'+trailing+'|'+CONTENT_MATCHUP.source+'|'+String.raw`\b(?:please|thanks|thank\s+you|thx|pls)\b`,'giu');
       let result='', offset=0;
       for (const part of maskSavedLabels(source,savedBuildNames).matchAll(prose)) {
         result+=source.slice(offset,part.index)+' ';
@@ -545,7 +546,7 @@
     function metricPair(text) {
       const metric=METRIC_COMPARISON.exec(text);
       if (!metric) return null;
-      const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+      const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?:;\r\n\u0000]/i,1)[0];
       const pair=tail.trim().split(/\s+(?:and|vs\.?|versus)\s+/i);
       return pair.length===2 ? pair : null;
     }
@@ -558,7 +559,7 @@
     // Before catalog access, admit a possible name. Once known, require a whole
     // target so a word inside a skill or stat description cannot authorize a read.
     function gameComparisonHasTarget(text,savedBuildNames) {
-      const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+      const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?:;\r\n\u0000]/i,1)[0];
       const operand=/\b(?:with|against|vs\.?|versus|to|(?:of|between)\s+(?:(?:my|our|the|this)\s+)?current\s+(?:build|character)\s+and)\s+(.+)/i.exec(clause)?.[1]?.trim();
 
       const whole=slot=>{
@@ -694,11 +695,23 @@
     function pluralSavedTargets(text,savedBuildNames) {
       const masked=maskSavedLabels(text,savedBuildNames);
       const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
-      if (!markers.length) return null;
+      if (!markers.length) {
+        // A singular label starts a pair only when BOTH operands are complete
+        // catalog names. Otherwise retain ordinary single-target matching.
+        const single=/\bsaved\s+(?:build|character|save)\s+/i.exec(masked);
+        if (!single) return null;
+        const start=single.index+single[0].length;
+        const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
+        const join=/\s+(?:vs\.?|versus|and)\s+/i.exec(tail);
+        if (!join) return null;
+        const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
+        const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);
+        return first.length===1 && second.length===1 ? [...new Set([...first,...second])] : null;
+      }
       const catalog=savedNameCatalog(savedBuildNames), found=new Set();
       for (const marker of markers) {
         let start=marker.index+marker[0].length;
-        const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s*&\s*|\s+(?:and|or|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
+        const boundary=/(?<join>,\s*(?:(?:and|or|&)\s+)?|\s*&\s*|\s+(?:and|or|vs\.?|versus|against|with|to)\s+)|\s+(?:for|in|on|from|at|by|as)\b|[!?:;\u0000]|\.(?![\p{L}\p{N}])|$/giu;
         boundary.lastIndex=start;
         for (const end of masked.matchAll(boundary)) {
           let slot=text.slice(start,end.index).trim();
@@ -840,6 +853,34 @@
         }
       }
       return [...found];
+    }
+
+    function comparesTwoSaves(question,names,active) {
+      if (names.length!==2) return false;
+      const {text}=savedBuildReferences(question);
+      const clause=maskSavedLabels(text,names);
+      return DIRECT_COMPARISON.test(clause) &&
+        !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
+        !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
+        (!active || !matchSavedBuildNames(clause,[active]).length ||
+          pluralSavedTargets(comparisonText(text,names),names)?.length===2);
+    }
+
+    // Slim Mode defers the full status and engine refresh until Build Advisor opens.
+    // Ask only needs the local catalog, and only for a possible saved comparison.
+    async function ensureSavedBuildNames(question) {
+      if (Array.isArray(bState.status?.savedBuilds) || !hasSavedBuildReferenceIntent(question)) return;
+      const seq=statusReqSeq;
+      try {
+        const status=await api.pobGetStatus?.(getActiveCharHint());
+        if (seq===statusReqSeq && Array.isArray(status?.savedBuilds)) bState.status=status;
+      } catch { /* The catalog is unavailable. Never guess a saved name. */ }
+    }
+
+    function savedPairNames(question) {
+      const names=findMentionedSavedBuilds(question,bState.status?.savedBuilds || [],
+        {currentBuildNames:currentCoachBuildNames(bState.build)});
+      return comparesTwoSaves(question,names,bState.build?.characterName) ? names : [];
     }
 
     function savedCoachNameHints(question, build) {
@@ -5207,7 +5248,8 @@
       if (event.isTrusted!==true || isCoachBusy() || button.disabled) return;
       const question=coachRerunQuestion(message);
       if (!question) return;
-      const mismatch=findAnswerMismatch(message);
+      const savedPair=!bState.build && message.savedPairQuestion===question && savedPairNames(question).length===2;
+      const mismatch=!savedPair && findAnswerMismatch(message);
       if (mismatch || state.hubSettings?.aiMode!=='api') {
         showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
       }
@@ -6918,24 +6960,29 @@
               } else if (kind === 'query' && api.pobEngineQuery) {
                 const qType = simSchema.normalizeQueryType(sr.queryType);
                 const isCompositeSkillLabel = (val) => typeof val === 'string' && /→|->|,/.test(val);
-                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() && !isCompositeSkillLabel(sr.exactSkill)
-                  ? sr.exactSkill.trim()
-                  : '';
                 const countMatchingEnabledGroups = (targetName) => {
                   const tLow = targetName.toLowerCase();
                   const skillsList = Array.isArray(turnBuild?.skills) ? turnBuild.skills : [];
                   let count = 0;
                   for (const grp of skillsList) {
-                    if (!grp || grp.enabled === false) continue;
+                    if (!grp || grp.enabled === false || grp.pendingNoteOnly) continue;
                     const names = [
-                      !grp.activeSkill?.isSupport && grp.activeSkill?.enabled !== false ? grp.activeSkill?.name : '',
-                      ...(Array.isArray(grp.triggeredSkills) ? grp.triggeredSkills : []),
-                      ...(Array.isArray(grp.gems) ? grp.gems.filter((g) => g && g.isSupport === false && g.enabled !== false).map((g) => g.name) : []),
+                      ...(grp.activeSkill?.enabled === false ? [] : [grp.displayName, grp.displayLabel, grp.name]),
+                      ...[grp.activeSkill, ...(grp.gems || []), ...(grp.otherActiveGems || []), ...(grp.triggeredSkills || [])]
+                        .filter(g => g && !g.isSupport && g.enabled !== false)
+                        .flatMap(g => [g, g.name, g.displayName, g.grantedEffect?.name]),
                     ];
                     if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === tLow)) count += 1;
                   }
                   return count;
                 };
+                // A named stats request must bypass the UI selection, including
+                // when several groups share the name. Let PoB measure the exact skill.
+                const statsName = qType === 'stats' && typeof sr.query === 'string' ? sr.query.trim() : '';
+                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() && !isCompositeSkillLabel(sr.exactSkill)
+                  ? sr.exactSkill.trim()
+                  : qType === 'stats' && typeof sr.skill === 'string' && sr.skill.trim() ? sr.skill.trim()
+                  : statsName && countMatchingEnabledGroups(statsName) > 0 ? statsName : '';
                 const hasExplicitNumericGroup = (Number.isInteger(Number(sr.skillGroupIndex)) && Number(sr.skillGroupIndex) >= 1) ||
                   (Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
                     if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
@@ -6981,6 +7028,12 @@
                   liveCharLevel: measuredLiveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
+                if (qType==='stats' && exactSkill && qRes?.ok) {
+                  const target = exactSkill.toLowerCase().replace(/\s*\(group\s+\d+\)$/, '');
+                  const measured = String(qRes.measuredSkill || '').trim().toLowerCase().replace(/\s*\(group\s+\d+\)$/, '');
+                  if (!measured || measured !== target && qRes.matchedTrigger?.toLowerCase() !== target)
+                    throw new Error('Local PoB2 did not measure the requested skill.');
+                }
                 simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query',
                   // Only identify the turn's character. The worker's measured set must never be relabelled as the saved set.
                   ...(qType==='stats' && qRes?.ok===true ? {characterName:qRes.characterName || turnChar} : {}) };
@@ -8514,7 +8567,7 @@
       },
     };
     window.POE2_BUILD_COACH_BRIDGE = {
-      refusesOffPcData,
+      refusesOffPcData, ensureSavedBuildNames, savedPairNames,
       mentionsSavedBuild: question => {
         const names=bState.status?.savedBuilds;
         return Array.isArray(names) && names.length>0 &&
@@ -8531,7 +8584,7 @@
         };
       },
       hasBuild: () => Boolean(bState.build),
-      hasSavedPair: question => savedCoachNameHints(question,null).length===2,
+      hasSavedPair: question => savedPairNames(question).length===2,
       getBuildInfo: () => {
         const b = bState.build;
         if (!b) return null;
@@ -8603,16 +8656,19 @@
       askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null, useCouncilOverride = false }) => {
         // Without a character, Ask owns the reply. Do not attach or update
         // another character's history, memory, Lab results or simulations.
-        if (!bState.build && !answeringFor && !refusesOffPcData(message)) {
-          const savedBuildNames = savedCoachNameHints(message,null);
-          if (savedBuildNames.length===2) {
-            const generation = savedBuildLoadSeq;
-            const res = await fetchForLoadedBuild('/api/build/chat', { method:'POST',
-              body:JSON.stringify({question:message,savedBuildNames,pobEngineAvailable:false,
-                attachments:extraChips,screenshots,useCouncil:useCouncilOverride===true}) });
-            if (generation!==savedBuildLoadSeq || bState.build) return {ok:false,stale:true,error:STALE_COACH_TURN};
-            return {...res,reply:res.answer || res.error};
-          }
+        if (!bState.build && (!answeringFor || answeringFor.savedPairQuestion)) {
+          const original=answeringFor?.savedPairQuestion;
+          const question=original && !useCouncilOverride ? original+'\nClarification: '+message : message;
+          const savedBuildNames=savedPairNames(question);
+          if (savedBuildNames.length!==2 || refusesOffPcData(question) ||
+              original && JSON.stringify(savedBuildNames)!==JSON.stringify(savedPairNames(original)))
+            return {ok:false,stale:true,error:STALE_COACH_TURN};
+          const generation = savedBuildLoadSeq;
+          const res = await fetchForLoadedBuild('/api/build/chat', { method:'POST',
+            body:JSON.stringify({question,savedBuildNames,pobEngineAvailable:false,webSearch:false,
+              attachments:extraChips,screenshots,useCouncil:useCouncilOverride===true}) });
+          if (generation!==savedBuildLoadSeq || bState.build) return {ok:false,stale:true,error:STALE_COACH_TURN};
+          return {...res,reply:res.answer || res.error,coachQuestion:question,savedPairQuestion:question};
         }
         const res = await executeCoachTurn({
           answeringFor,

@@ -364,6 +364,10 @@ local function equippedAppliers(build, activeSet, expired)
     conditionEnemyIgnited={"ignite","ignites"}, conditionEnemyBleeding={"bleeding","bleeding"},
     conditionEnemyPoisoned={"poison","poisons"},
   }
+  -- Warcries can carry the tags of the attacks they empower.
+  local function directMelee(tags)
+    return (tags.melee or tags.Melee) and (tags.attack or tags.Attack) and not (tags.warcry or tags.Warcry)
+  end
   local function lineSources(line, kind, name)
     local text = tostring(line or ""):lower()
     if text:find("chance",1,true) or text:find("cannot",1,true) or text:find(" if ",1,true)
@@ -385,7 +389,7 @@ local function equippedAppliers(build, activeSet, expired)
       for _, link in ipairs(group.gemList or {}) do
         local data = link.gemData
         if data and gemActiveOnWeaponSet(link) and
-            ((data.tags and (data.tags.meta or data.tags.Meta)) or tostring(data.name):lower():match("^cast on%s")) then
+            ((data.tags and (data.tags.meta or data.tags.Meta) and not directMelee(data.tags)) or tostring(data.name):lower():match("^cast on%s")) then
           triggered = true
           break
         end
@@ -399,7 +403,7 @@ local function equippedAppliers(build, activeSet, expired)
           local tags = gd.tags or {}
           if not tags.minion and not tags.Minion and not tags.totem and not tags.Totem then
             usable = true
-            if (tags.melee or tags.Melee) and (tags.attack or tags.Attack) then
+            if directMelee(tags) then
               attack = true
               add("conditionHitMeleeRecently","skill",gd.name)
             end
