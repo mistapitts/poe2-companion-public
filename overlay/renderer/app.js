@@ -4073,6 +4073,8 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
     } else if (m.role === 'user') {
       blocks.push(`<div class="coach-msg user" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
     } else {
+      const preview=m.clarifyingQuestions?.length && window.POE2_BUILD_COACH_BRIDGE?.verificationEvidence?.(m)?.verificationPreview;
+      const showPreview=preview && !m.text?.includes(preview) && !m.text?.includes('**Check before making these changes**');
       const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims,
         m.verificationWarnings?.length ? m.verificationWarnings : m.coachBugBundle?.checks) || '';
       const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
@@ -4099,7 +4101,7 @@ function renderAskChatThread({ force = false, wasNearBottom: callerWasNearBottom
           }).join('')
         : '';
       const coachActions=m.coachReply===true ? window.POE2_BUILD_COACH_BRIDGE?.renderReplyActions?.(m,idx) || '' : '';
-      blocks.push(`<div class="coach-msg assistant" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}${coachActions}</div>`);
+      blocks.push(`<div class="coach-msg assistant" data-msg-key="${escapeHtml(msgKey)}"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${showPreview ? '<div class="small gold-text">'+escapeHtml(preview)+'</div>' : ''}${clarifyHtml}${coachActions}</div>`);
     }
   }
   if (unsavedAskChat) {
@@ -4705,7 +4707,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           text: displayCoachReply,
           clarifyingQuestions: res.clarifyingQuestions || [],
           verifiedSims: res.verifiedSims || [],
-          ...(verificationWarnings.length ? {verificationWarnings} : {}),
+          ...(verificationWarnings.length ? {verificationWarnings,verificationPreview:verification?.verificationPreview} : {}),
           ...(verification?.coachBugBundle ? {coachBugBundle:verification.coachBugBundle} : {}),
           coachReply:!filedId,
           pendingLocalAgent:Boolean(filedId),

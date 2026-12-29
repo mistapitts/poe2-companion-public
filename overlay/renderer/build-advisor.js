@@ -182,42 +182,57 @@
       const masked=question.normalize('NFKC').trim().replace(/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,' ')
         .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,'\u0000')
         .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
-      // Refused clauses do not authorize a scan. Their names are also vetoed
-      // if an earlier part of the same turn named them affirmatively.
-      const text=masked.replace(REFUSED_SAVE_CLAUSE,
-        (_whole,boundary,refusal)=>{excluded.push(refusal);return boundary+'\u0000';})
-        .replace(REFUSED_SAVE_OBJECT,
-          (whole,refusal)=>{
-            // In "not dealing as much damage as Storm", the negative modifies
-            // performance. The comparison itself is still affirmative.
-            if (/\bnot\s/i.test(whole.slice(0,whole.length-refusal.length)) && PARALLEL_COMPARISON.test(refusal)) return whole;
-            excluded.push(refusal);
-            return '\u0000';
-          });
-      return {text,excluded};
+      // Separate decisions before testing them. A negation may follow the name,
+      // and names in a refusal veto earlier mentions in the same turn.
+      const redact=clause=>{
+        excluded.push(clause.trim());
+        return '\u0000';
+      };
+      // Preserve delimiters inside a label such as "[Storm]" unless they enclose a decision.
+      const scoped=masked.replace(/\([^()\r\n]*\)|\[[^[\]\r\n]*\]|\{[^{}\r\n]*\}/g,
+        part=>refusedSaveClause(part) ? redact(part.slice(1,-1)) : part);
+      const pieces=scoped.split(/((?<!\bvs)\.|[!?;\r\n—–]|--|\b(?:but|and|then)\b\s+|,\s*(?=(?:not\b|(?:do|does|did|must|should|may|can)\s+not\b|don't|never|ignore|skip|omit|exclude|leave|keep|compare|review|explain|show|use|check)\b)|[ \t](?=(?:without|except|rather\s+than|instead\s+of|ignoring|skipping|omitting|excluding)\b))/i);
+      // In a compound subject the predicate can come after the last name.
+      // Do not split "keep Flame and Ice private" before the privacy decision.
+      for (let i=pieces.length-1;i>=2;i-=2) {
+        if (!/\band\b/i.test(pieces[i-1])) continue;
+        const joined=pieces[i-2]+pieces[i-1]+pieces[i];
+        if (!refusedSaveClause(pieces[i]) && !(/\b(?:keep|leave)\b/i.test(pieces[i-2]) && SAVE_PRIVACY.test(joined))) continue;
+        if (/\b(?:compare|explain|show|review|use|load|open|check|versus|vs)\b/i.test(pieces[i-2]) ||
+            /^\s*(?:please\s+)?(?:keep|leave|do|don['’]t|never|skip|omit|ignore|exclude|avoid)\b/i.test(pieces[i])) continue;
+        pieces[i-2]=joined;
+        pieces[i-1]=pieces[i]='';
+      }
+      let list=false;
+      for (let i=0;i<pieces.length;i+=2) {
+        const clause=pieces[i];
+        // A conjunction can also continue a refused list ("don't send A and B").
+        const continuation=list && /\band\b/i.test(pieces[i-1]) &&
+          !/\b(?:compare|explain|show|review|use|check|load|open|tell|why|how|what)\b/i.test(clause);
+        list=continuation || refusedSaveClause(clause);
+        if (list && clause.trim()) pieces[i]=redact(clause);
+      }
+      return {text:pieces.join(''),excluded};
     }
 
-    // Match the decision at the head of a clause. An indirect decision takes the
-    // entire object, regardless of the name, voice or tense of the following verb.
-    const SAVE_ACTION=/(?:look\s+(?:at|up)|pull\s+up|bring\s+up|read\s+from|refer\s+to|access|send|share|upload|transmit|pass|give|forward|load|open|read|use|compare|attach|include|check|review|inspect|fetch|pull|show|mention|touch|expose|grab|quote|copy|reference|search|scan|query)\b/.source;
-    const SAVE_INDIRECT=/(?:want|need|like|let|have|allow|permit|authori[sz]e|wish|ask)\b/.source;
-    const SAVE_NEGATION=/(?:(?:do|does|did|would|will|should|must|can|may|might|could)\s+not|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can|couldn)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}/.source;
-    const SAVE_REFUSAL=SAVE_NEGATION+'(?:'+SAVE_INDIRECT+'|'+SAVE_ACTION+')';
-    const SAVE_CLAUSE_START=/(^|[.!?;,:()[\]{}"'‘’“”—–\r\n-]\s*|\s+\b(?:and|but|then)\s+)/.source;
-    const SAVE_CLAUSE_END=/(?=[.!?](?:\s|$|[)\]}"'’”])|[)\]}\r\n]|["'’”](?=\s*(?:[.!?;,)]+|$))|$|(?:[,;]\s*|\s+\b(?:but|then|instead|and)\s+)(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/.source;
-    // Keep paired brackets inside a label. A closing delimiter outside it ends the refusal.
-    const SAVE_CLAUSE_BODY=/(?:\[[^\]\r\n]*\]|[^\r\n])*?/.source;
-    const REFUSED_SAVE_CLAUSE=new RegExp(SAVE_CLAUSE_START+
-      String.raw`((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we|you)(?:['’]d)?\s+)?(?:`+
-      SAVE_REFUSAL+ String.raw`|(?:ignore|skip|omit|exclude|leave\s+out)\b)`+SAVE_CLAUSE_BODY+')'+SAVE_CLAUSE_END,'gi');
-    const REFUSED_SAVE_OBJECT=new RegExp(/(?:^|[\s,;([{:"'‘“—–-]+)(?:not(?!\s+only\b)|without|except(?:\s+for)?|ignoring|ignores?|skipping|skip|omitting|omit|excluding|exclude|rather\s+than|instead\s+of)\s+/.source+
-      '('+SAVE_CLAUSE_BODY+')'+SAVE_CLAUSE_END,'gi');
-    const REFUSED_ALL_SAVES=new RegExp(String.raw`\b(?:no|without(?:\s+(?:using|loading|checking))?|skip|ignore|omit|exclude|leave\s+out|`+
-      SAVE_NEGATION+'(?:'+SAVE_ACTION+'|'+SAVE_INDIRECT+'(?:\\s+(?:you\\s+)?(?:to\\s+)?'+SAVE_ACTION+')?))'+
-      /\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/.source,'i');
+    const SAVE_PRIVACY=/\b(?:private|confidential|off[-\s]?limits|forbid|prohibit|refuse|decline|avoid|refrain|block|prevent|exclud(?:e|ing)|omit(?:ting)?|skip(?:ping)?|ignor(?:es?|ing)|without|except|rather\s+than|instead\s+of)\b|\bkeep\b.{0,50}\b(?:local|offline|out|away|secret|hidden|to\s+yourself)\b|\b(?:stays?|remains?)\s+(?:local|offline)\b|\bleave\b.{0,40}\b(?:out|alone|off)\b/i;
+    const SAVE_NEGATIVE=/\b(?:not(?!\s+only\b)|cannot|(?:can|won|mustn|shouldn|don|doesn|didn|wouldn|couldn|shan|isn|aren|wasn|weren)['’]t|never|no\s+(?:(?:other|more)\s+)?saved)\b/i;
+    function refusedSaveClause(clause) {
+      if (SAVE_PRIVACY.test(clause)) return true;
+      // Exempt only a negation attached to performance, leaving any independent
+      // instruction about a save in the same clause in force.
+      const decision=clause
+        .replace(/\b(?:not|cannot|(?:can|isn|aren|doesn|don|didn|won|couldn|wouldn)['’]t)\s+(?=(?:(?:my|our|this|the)\s+(?:current\s+)?(?:build|character|setup)\s+)?(?:match\b|(?:do|deal|have|offer|get|make|reach|hit|survive|scale|perform|cause|provide|output)\w*\b[^.!?;]{0,90}\b(?:as|compared|enough|like|than)\b))/gi,' ')
+        .replace(/\b(?:isn|aren|wasn|weren)['’]t\s+(?=[^.!?;]{0,80}\bas\s+(?:much|many|little|few)\b[^.!?;]{0,80}\bas\b)/gi,' ');
+      return SAVE_NEGATIVE.test(decision);
+    }
 
+    const OTHER_SAVES=/\bother\s+saved\s+(?:builds?|characters?)\b/i;
+    const ALL_SAVES=/\bsaved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/i;
+    const NAMED_SAVE=/\b(?:saved|backup|snapshot|archived?|previous|older|old|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?(?!builds?\b|characters?\b|saves?\b|to\b|with\b|against\b|and\b|or\b|vs\b|versus\b)["'‘“\[]?[\p{L}\p{N}]|\b(?:build|character|save)\s+(?:called|named)\s+["'‘“\[]?[\p{L}\p{N}]/iu;
     function refusesAllSavedBuilds(question) {
-      return typeof question==='string' && REFUSED_ALL_SAVES.test(question.normalize('NFKC'));
+      const {text,excluded}=savedBuildReferences(question);
+      return excluded.some(part=>ALL_SAVES.test(part) && !(OTHER_SAVES.test(part) && NAMED_SAVE.test(text)));
     }
 
     function coachComparisonName(value) {
@@ -228,8 +243,7 @@
       return text.replace(/\b(?:vs\.?|versus)\s+(?:the\s+)?(?:boss(?:es|ing)?|mapping|maps?|clear(?:ing)?|single[-\s]+target|pinnacle(?:\s+bosses?)?|ubers?|rares?|mobs?|packs?|campaign|endgame|es|energy\s+shield|life|armou?r|evasion|monsters?|enemies|trash|targets?|content|waves?|breaches?)\b/gi,' ');
     }
 
-    const SAVE_EXCLUSION=new RegExp('\\b'+SAVE_REFUSAL,'i');
-    const isSaveExclusion=part=>SAVE_EXCLUSION.test(part) || /\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part);
+    const isSaveExclusion=part=>/\b(?:saved|saves?|builds?|characters?|look\s+(?:at|up)|pull|bring\s+up|refer\s+to|access|send|share|upload|transmit|pass|give|forward|load|open|read|use|compare|attach|include|check|review|inspect|fetch|show|mention|touch|expose|grab|quote|copy|reference|search|scan|query)\b/i.test(part);
 
     const SAVE_QUALIFIER=/\b(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another|(?:builds?|characters?|saves?)\s+(?:called|named))\b/i;
     const PARALLEL_COMPARISON=/\bas\s+(?:much|many|little|few)\b[^.!?;\r\n]*?\bas\b/i;
@@ -244,7 +258,7 @@
         const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
         const left=compare ? value.slice(compare.index+compare[0].length) : value;
         const start=clause.index+value.length-left.length;
-        const separator=compare ? /\b(?:to|with|against|vs|versus|from)\b\.?/gi : /\b(?:vs|versus|against)\b\.?/gi;
+        const separator=compare ? /\b(?:to|with|against|vs|versus|from)\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
         const connectors=[...left.matchAll(separator)];
         const qualified=connectors.find(hit=>{
           const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a)\s+)?/i,'');
@@ -265,6 +279,13 @@
       return parts;
     }
 
+    // Explicit current-character phrases can be either operand. Keep the offsets
+    // of the comparison connectors and the saved names on the other side intact.
+    function maskCurrentPhrases(text) {
+      return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|match|as\s+(?:much|many|little|few)|and\s+(?:(?:my|our|the)\s+)?(?:saved|other|previous|older|backup|snapshot))\b|[.!?;,\r\n\u0000]|$)/gi,
+        phrase=>'\u0000'.padEnd(phrase.length));
+    }
+
     function savedComparisonTargets(text) {
       let result='', offset=0;
       for (const {subjectStart,subjectEnd} of savedComparisonParts(text)) {
@@ -272,7 +293,7 @@
         result+=text.slice(offset,subjectStart)+'\u0000';
         offset=subjectEnd;
       }
-      return result+text.slice(offset);
+      return maskCurrentPhrases(result+text.slice(offset));
     }
 
     function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
@@ -293,8 +314,18 @@
     }
 
     function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuildNames) {
-      if (!Array.isArray(currentBuildNames) || !currentBuildNames.length || explicitSavedComparison(text,excluded,savedBuildNames)) return false;
+      if (!Array.isArray(currentBuildNames) || !currentBuildNames.length) return false;
       if (!/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i.test(text)) return false;
+      // A possessive on the first skill does not turn the second skill into a save.
+      // Preserve explicit build operands and named opt-outs that disambiguate saves.
+      if (!SAVE_QUALIFIER.test(text) && !/\b(?:builds?|characters?|called|named)\b/i.test(text) &&
+          !excluded.some(part=>isSaveExclusion(part) && matchSavedBuildNames(part,savedBuildNames,true).length)) {
+        const current=new Set(currentBuildNames.map(coachComparisonName));
+        const candidates=matchSavedBuildNames(text,savedBuildNames?.length ? savedBuildNames : currentBuildNames);
+        if (candidates.length && candidates.every(name=>current.has(coachComparisonName(name))) &&
+            (savedBuildNames?.length || candidates.length>1)) return true;
+      }
+      if (explicitSavedComparison(text,excluded,savedBuildNames)) return false;
       const question=' '+coachComparisonName(text)+' ';
       return currentBuildNames.some(value=>{
         const name=coachComparisonName(value);
@@ -359,20 +390,24 @@
 
     function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
       if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
-      const {text}=savedBuildReferences(question);
-      const refused=new Set(excludedSavedBuilds(question,savedBuildNames));
+      const {text,excluded}=savedBuildReferences(question);
+      const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
+      const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
       const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
       const asked=text.toLowerCase().replace(/[\r\n]/g,'\u0000').replace(/\s+/g,' ');
       const parts=savedComparisonParts(asked);
+      const masked=maskCurrentPhrases(asked);
       // Rank each occurrence after resolving overlapping labels. A later explicit
       // mention can promote a name, but a refusal vetoes every occurrence.
       const tiers=[new Set(),new Set(),new Set()];
       matchSavedBuildNames(asked,savedBuildNames,false,(name,index)=>{
-        if (refused.has(name)) return;
+        if (refused.has(name) || masked[index]!==asked[index]) return;
         const part=parts.find(row=>row.start<=index && index<row.end);
         const local=current.has(coachComparisonName(name));
         if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
-        const qualified=part && (index>=part.targetStart || SAVE_QUALIFIER.test(asked.slice(part.start,index)));
+        const marked=part && SAVE_QUALIFIER.test(asked.slice(part.start,index));
+        if (namedOnly && !marked) return;
+        const qualified=marked || part && index>=part.targetStart;
         tiers[qualified ? 0 : local ? 2 : 1].add(name);
       });
       return [...new Set(tiers.flatMap(tier=>[...tier]))];
@@ -4910,7 +4945,7 @@
                 <div class="coach-clarify-box">
                   <div class="small gold-text"><strong>Quick Question:</strong> ${esc(cq.question)}</div>
                   <div class="coach-quick-replies">
-                    ${(cq.quickReplies || []).map((qr) => `
+                    ${(cq.quickReplies?.length ? cq.quickReplies : cq.options || []).map((qr) => `
                       <button class="btn btn-secondary btn-sm coach-qr-btn" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}" data-imported-at="${esc(m.forImportedAt || '')}">${esc(qr)}</button>
                     `).join('')}
                   </div>

@@ -34,8 +34,8 @@ test('Public source distributions contain no disallowed weight-file names',()=>{
 
 test('Public production source has no internal paths, private endpoints, addresses, or vendor scraper literals',()=>{
   const patterns=[
-    [/squad[-_ ]empirical[-_ ]weights|prohibited library|krakenbul/i,'private data reference'],
-    [/poe2-companion-hub\.onrender\.com|poe2-companion-releases|poe2[-_]squad/i,'private service reference'],
+    [/empirical[-_ ]weights|prohibited library|krakenbul/i,'private data reference'],
+    [/poe2-companion-hub\.onrender\.com|poe2-companion-releases|poe2[-_](?:internal|private|team|squ(?:ad|adron)s?)/i,'private service reference'],
     [/[A-Z][:\\/]+Users[\\/]+[^"'\s\\/]+[\\/]+(?:Documents|AppData)[\\/]+/i,'private Windows profile path'],
     [/\b[A-Za-z\d._%+-]+@[A-Za-z\d.-]+\.[A-Za-z]{2,}\b/,'email address'],
     [/(?:fetch(?:Impl)?|https?\.get|https?\.request|axios\.get)\s*\(\s*['"\x60]https?:\/\/[^'"\x60\s]*(?:craftofexile\.com|poe2db\.tw)/i,

@@ -346,12 +346,12 @@ test('Local Agent Inbox (No API Key Mode): creates per-question folder with medi
   }
 });
 
-test('Public repository hygiene check: zero private squad URLs, headers, or personal local paths', () => {
+test('Public repository hygiene check: zero private URLs, headers, or personal local paths', () => {
   // Structural pattern checks only — zero private strings or crackable digests stored in Public!
   const forbiddenPatterns = [
     { label: 'render-hosting-url', re: /\.onrender\.com/i },
-    { label: 'squad-passphrase-header', re: /x-squad-passphrase/i },
-    { label: 'squad-passphrase-env', re: /\bSQUAD_PASSPHRASE\b/ },
+    { label: 'private-passphrase-header', re: /x-[a-z0-9-]+-passphrase/i },
+    { label: 'private-passphrase-env', re: /\b[A-Z0-9_]+_PASSPHRASE\b/ },
     { label: 'windows-personal-profile-path', re: /[A-Z]:\\Users\\[A-Za-z0-9._-]+\\Documents\\poe2-companion/i },
   ];
 

@@ -221,7 +221,7 @@
       !header && /^basic/i.test(scheme) && /^(?:(?:[A-Z]?[a-z]+|[A-Z]+)(?:[./-]+|$))+$/.test(value) ? all : `${header || ''}${scheme}${tag.secret}`));
     s = s.replace(/(POESESSID["']?\s*[:=]\s*["']?)[^\s;,"']+/gi, (_m, p) => `${p}${tag.secret}`);
     s = s.replace(
-      /((?:ownerToken|squadPassphrase|passphrase|password|passwd|pwd|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?id|secret|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\[redacted[^\]\r\n]*\]|[^\r\n,}\]\s]+)/gi,
+      /((?:ownerToken|(?:[a-z0-9_-]{1,40})?passphrase|password|passwd|pwd|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?id|secret|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\[redacted[^\]\r\n]*\]|[^\r\n,}\]\s]+)/gi,
       (_m, p) => `${p}${tag.secret}`
     );
 

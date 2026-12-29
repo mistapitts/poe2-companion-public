@@ -60,7 +60,7 @@ test('Public Build Coach archives chat history locally and has zero silent phone
   assert.match(srv, /normalizeRecommendedMainSkills/);
   assert.match(srv, /parseStructuredCoachJson/);
   assert.match(srv, /edition: 'public'/);
-  assert.ok(!srv.includes('build-coach-audit'), 'Public server must NEVER phone home or file remote Squad ideas');
+  assert.ok(!srv.includes('build-coach-audit'), 'Public server must NEVER phone home or file remote ideas');
 
   const ba = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'build-advisor.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(ba, /window\.POE2_OPEN_FEEDBACK_REVIEW\(fb\)/, 'Coach feedback only opens the review window, where the player decides');

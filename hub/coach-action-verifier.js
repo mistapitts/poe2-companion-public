@@ -664,7 +664,7 @@ function findCatalogGems(text) {
 const UNKNOWN_LEVEL_PREFIX=/^(?:[-+\u2022>]\s*)?(?:the\s+)?(.{1,100}?)\s*$/iu;
 const GEM_LABEL=/^["'“‘]?\p{Lu}[\p{L}\p{N}’'-]*(?:\s+(?:of|the|and|for|in|[\p{Lu}\p{N}][\p{L}\p{N}’'-]*)){0,8}["'”’]?$/u;
 const UNKNOWN_GEM_LEVEL_TARGET=new RegExp(String.raw`^(.{1,100}?)\s+(?:at|(?:up\s+)?to)\s+(?:gem\s+)?(?:level\s+)?`+LEVEL_NUMBER,'iu');
-const GEM_SET_EDIT=/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?(?:(restrict|limit)\s+(.{1,100}?)\s+(?:only\s+)?to\s+(.{1,60})|(disable)\s+(.{1,100}?)\s+(?:on|for)\s+(.{1,60}))$/i;
+const GEM_SET_EDIT=/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?(?:(restrict|limit|move|reassign|switch|assign)\s+(.{1,100}?)\s+(?:only\s+)?to\s+(.{1,60})|(disable)\s+(.{1,100}?)\s+(?:on|for)\s+(.{1,60}))$/i;
 const ADVISORY_PASSIVE_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:(?:i|we|you)\s+(?:would|should)\s+)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|tak(?:e|ing)|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s+(?:as|for)\s+(?:(?:your|the|a|our)\s+)?(?:(?:new|next|first|upcoming|recommended)\s+)?(?:passives?(?:\s+points?)?|notables?|nodes?|keystones?|allocations?)\s*[.!?]?$/i;
 // Bare "take <passive>" keeps the ordinary unstructured-advice classification.
 const BARE_ADVISORY_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s*[.!?]?$/i;
@@ -1721,7 +1721,7 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   const activeProof=proofSet===activeSet?measurement:null;
   const post=attributesAfter(current,activeSet,activeProof);
   const setsFor=action=>{
-    const sets=new Set(), shared=new Set();
+    const sets=new Set();
     for (const {gem,group,index,trigger} of gems) {
       // A disabled duplicate may supply catalog requirements, never an equipped loadout.
       if (gem?.enabled===false || group?.enabled===false ||
@@ -1732,10 +1732,7 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
         [gem,group,...array(trigger)].some(row=>Array.isArray(row?.weaponSets) || [1,2,3].includes(row?.weaponSet));
       if (tagged) {
         const assigned=[1,2,3].filter(set=>skillCoveredOnSet({gem,group,trigger,active:true},set));
-        for (const set of assigned) {
-          sets.add(set);
-          if (assigned.length>1) shared.add(set);
-        }
+        for (const set of assigned) sets.add(set);
       }
     }
     // An allocated unlock beats a lower set count from a partial calculation.
@@ -1744,7 +1741,7 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
     // Naming one set for a level change doesn't remove the same gem from its
     // other sets. Only an explicit assignment change may narrow the plan.
     const requested=action.requestedSets || [];
-    const planned=requested.length ? new Set([...requested,...shared]) : sets;
+    const planned=new Set([...requested,...sets]);
     const edits=gemSetEdits.filter(row=>row.name===key(action.name));
     const allowed=new Map([action.restrictedSets,...edits.filter(row=>!row.disable).map(row=>row.sets)]
       .filter(Boolean).map(list=>[list.join(','),list]));

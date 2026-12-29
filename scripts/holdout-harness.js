@@ -34,7 +34,7 @@ async function runAblations(cases,{load,ablate,evaluate,sources=[],cards=[]}) {
   }
   return result;
 }
-function blindPackage(pairs,{flip=index=>index%2===1,redact=value=>String(value).replace(/\b(?:squad|public)\b|\bv?\d+\.\d+(?:\.\d+)?\b/gi,'[masked]')}={}) {
+function blindPackage(pairs,{flip=index=>index%2===1,redact=value=>String(value).replace(/\b(?:private|edition|public)\b|\bv?\d+\.\d+(?:\.\d+)?\b/gi,'[masked]')}={}) {
   const ballot=[], answerKey=[];
   for(const [i,pair] of pairs.entries()){
     const swap=flip(i);

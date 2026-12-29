@@ -15108,7 +15108,7 @@
     {
       "id": "CARD-COST-0225",
       "layer1": {
-        "pattern": "Minimize protected aura squads when buff strength is count-independent",
+        "pattern": "Minimize protected aura formations when buff strength is count-independent",
         "kind": "cost",
         "role": "trade-off",
         "questionRows": [
@@ -15116,7 +15116,7 @@
           "feeds_another",
           "pays_bill"
         ],
-        "lesson": "When a squad's adjacency bonus is independent of headcount, use minimal supporting formations to preserve power for the front line. This efficiency depends on keeping fragile support units protected.",
+        "lesson": "When a formation's adjacency bonus is independent of headcount, use as few supporting units as possible to preserve power for the front line. This efficiency depends on keeping fragile support units protected.",
         "matchSignals": {
           "statFamilies": [],
           "states": [
@@ -15135,7 +15135,7 @@
             "independent",
             "minimize",
             "protected",
-            "squads",
+            "formations",
             "strength",
             "when"
           ]
@@ -15148,13 +15148,13 @@
         "verifiedStatus": "thin_evidence",
         "worksWith": [
           "adjacency buffs",
-          "rear support squads",
+          "rear support formations",
           "frontline durability",
           "army power limits"
         ],
-        "example": "PoE 2 1.0 ilnino-gaming places single-unit Seraph squads behind a strong front line to add Endurance stacks within an 1,800-power army budget.",
-        "uptimeClaim": "The buff remains useful while support squads survive in valid positions and the front line prevents breaches.",
-        "check": "Compare buff strength across squad sizes and test whether ranged attacks, diving enemies or area damage can eliminate the supporting formation.",
+        "example": "PoE 2 1.0 ilnino-gaming places single-unit Seraph formations behind a strong front line to add Endurance stacks within an 1,800-power army budget.",
+        "uptimeClaim": "The buff remains useful while support formations survive in valid positions and the front line prevents breaches.",
+        "check": "Compare buff strength across formation sizes and test whether ranged attacks, diving enemies or area damage can eliminate the supporting formation.",
         "disagreements": [],
         "citations": [
           {
@@ -50478,7 +50478,7 @@
           "ally life multipliers",
           "duplicate support units"
         ],
-        "example": "In PoE 2 1.0, ilnino-gaming demonstrates adjacent Seraph squads granting each other Endurance and displaying stacked durability bonuses.",
+        "example": "In PoE 2 1.0, ilnino-gaming demonstrates adjacent Seraph formations granting each other Endurance and displaying stacked durability bonuses.",
         "uptimeClaim": "Active while qualifying units remain adjacent and the buff is supported by the formation rules.",
         "check": "Inspect formation indicators for reciprocal buffs and confirm the stacking limit before deployment.",
         "disagreements": [],
@@ -162586,11 +162586,11 @@
           "needs_state",
           "hidden_cost"
         ],
-        "lesson": "Match delegated missions to squad strength, travel distance and encounter difficulty. Weak squads can produce more useful progress on nearby manageable targets than on distant ambitious assignments.",
+        "lesson": "Match delegated missions to formation strength, travel distance and encounter difficulty. Weak formations can produce more useful progress on nearby manageable targets than on distant ambitious assignments.",
         "matchSignals": {
           "statFamilies": [],
           "states": [
-            "low delegated squad power",
+            "low delegated formation power",
             "distant target",
             "high difficulty"
           ],
@@ -162618,8 +162618,8 @@
           "map tier"
         ],
         "example": "PoE 2 1.0 DarthMicrotransaction TV reports impractical estimates for distant difficult Conquerors missions and better results on nearby low-tier maps.",
-        "uptimeClaim": "The constraint applies whenever delegated missions exceed the squad's practical range or power.",
-        "check": "Compare completion estimates while changing distance, difficulty and squad power separately, and distinguish display errors from actual mission duration.",
+        "uptimeClaim": "The constraint applies whenever delegated missions exceed the formation's practical range or power.",
+        "check": "Compare completion estimates while changing distance, difficulty and formation power separately, and distinguish display errors from actual mission duration.",
         "disagreements": [],
         "citations": [
           {
@@ -208529,7 +208529,7 @@
         ],
         "example": "In PoE 2 1.0, Lowepe explains that commanders lose units during map runs and need fresh troops to restore combat strength.",
         "uptimeClaim": "Attrition accumulates during automated runs and requires manual reinforcement in the reported system.",
-        "check": "Track unit losses and available replacements over repeated missions, then replenish squads before their strength falls below the next objective's requirements.",
+        "check": "Track unit losses and available replacements over repeated missions, then replenish formations before their strength falls below the next objective's requirements.",
         "disagreements": [],
         "citations": [
           {

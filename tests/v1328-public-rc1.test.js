@@ -21,7 +21,7 @@ test('public patch manifest covers the bundled HF5 mechanics and campaign files 
   for (const [name, sha] of Object.entries(manifest.sha256)) {
     const text = fs.readFileSync(path.join(dir, name), 'utf8').replace(/\r\n/g, '\n');
     assert.equal(createHash('sha256').update(text).digest('hex'), sha, name);
-    assert.doesNotMatch(text, /\bSquad\b|passphrase|cep_gpt2|onrender\.com|[A-Z]:[\\/]Users[\\/]/i);
+    assert.doesNotMatch(text, /\bsqu(?:ad|adron)s?\b|passphrase|cep_gpt2|onrender\.com|[A-Z]:[\\/]Users[\\/]/i);
   }
   const kb = new KnowledgeBase(dir, path.join(os.tmpdir(), 'public-rc1-no-personal-notes.md'));
   assert.ok(kb.search('Temporal Chains').some(x => /Temporal Chains/.test(x.heading)));

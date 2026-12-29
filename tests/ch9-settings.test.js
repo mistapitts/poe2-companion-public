@@ -63,11 +63,11 @@ test('effort menus immediately hide Max when selecting Sol and restore the optio
 
 test('Public keeps local AI setup and does not introduce shared host controls or a new Ask model bar', () => {
   assert.match(html, /id="ai-setup-panel"|id="ai-mode-agent"/);
-  assert.doesNotMatch(html, /id="(?:ask-model-selector-wrap|settings-squad-controls|host-admin-server-status)"/);
+  assert.doesNotMatch(html, /id="(?:ask-model-selector-wrap|settings-[\w-]+-controls|host-admin-server-status)"/);
 });
 
-test('the shared focus amendment adds no Squad policy, auth panels or per-server override controls to Public', () => {
-  assert.doesNotMatch(html, /id="(?:settings-server-admin-section|settings-admin-overrides-section|squad-model-policy-matrix|unlock-admin-btn)"/);
+test('the shared focus amendment adds no server policy, auth panels or per-server override controls to Public', () => {
+  assert.doesNotMatch(html, /id="(?:settings-server-admin-section|settings-admin-overrides-section|[\w-]+-model-policy-matrix|unlock-admin-btn)"/);
   assert.doesNotMatch(app, /\b(?:userCoachPreferences|adminPersonalOverride|askAiAllowedModels|coachAllowedModels)\b/);
   assert.match(html, /<div id="settings-form"[^>]*settings-scope-grid/);
 });

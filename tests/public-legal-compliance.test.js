@@ -395,6 +395,6 @@ test('renderer clickwrap precedes normal startup and optional checks are control
 
 test('public-facing product wording has no private edition or remote-service references or blanket safety promises', () => {
   const content = ['README.md', 'docs/TERMS_OF_USE.md', 'docs/PRIVACY_NOTICE.md', 'overlay/renderer/index.html', 'overlay/renderer/app.js', 'overlay/renderer/guide.js', 'overlay/renderer/styles.css'].map(read).join('\n');
-  assert.doesNotMatch(content, /\bsquad\b|\.onrender\.com|100% GGG.safe|100% Read.Only|Full PoE\.Ninja Hub|1:1 mirror/i);
+  assert.doesNotMatch(content, /\bsqu(?:ad|adron)s?\b|\.onrender\.com|100% GGG.safe|100% Read.Only|Full PoE\.Ninja Hub|1:1 mirror/i);
   assert.match(content, /Economy Overview \(Data via poe\.ninja\)/);
 });

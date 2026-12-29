@@ -986,7 +986,8 @@ function defersCoachLookup(text) {
   const year=new Date().getUTCFullYear();
   const futureYear=[...text.matchAll(/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(20\d{2})\b/gi)]
     .some(match=>Number(match[1])>year);
-  if (/\b(?:in|on)\s+(?:my|our|the)\s+next\s+(?:message|turn|reply|prompt)\b/i.test(text) ||
+  if (/\b(?:on|in|for|during)\s+(?:my|our|the)\s+next\s+(?:message|question|turn|prompt|reply|chat|ask|follow[\s-]?up|one)\b|\bnext\s+(?:time|turn|message|question|prompt)\b/i.test(text) ||
+      /\b(?:only\s+)?(?:after|once|when|if|until|unless|before)\s+(?:(?:i|we)\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:click|press|tap|select|hit|say|reply|respond|confirm|approve|agree|allow|enable|check(?!\s+(?:my|our|the)\s+(?:gear|equipment|build|skills?|items?|stats?)\b)|tick|toggle|turn|switch|give|grant|opt)|(?:asking|checking\s+with|confirming\s+with)\s+(?:me|us)|getting\s+(?:my|our))\b/i.test(text) ||
       LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
       LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(billingText) || SEARCH_APPROVAL_GATE.test(text) ||
       SEARCH_BILLING_GATE.test(billingText) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||

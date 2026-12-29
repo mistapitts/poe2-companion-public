@@ -5035,8 +5035,8 @@ test('RC27 implicit anoints have the same deterministic trigger row as tree pass
 
 test('RC28 saved names in refusals and current skill subjects never reach comparison reads',async t=>{
   const {hasSavedBuildReferenceIntent,refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
-  const catalog=['Spark','Orb of Storms','Storm','Flame'];
-  const skills=catalog.slice(0,2).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
+  const catalog=['Spark','Orb of Storms','Arc','Storm','Flame'];
+  const skills=catalog.slice(0,3).map((name,i)=>({socketGroupIndex:i+1,activeSkill:{name}}));
   const own={...build,skills};
   const hub=await makeHub(t,{catalog});
   const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{skills}}),...catalog.map(name=>savedBuild(name))],
@@ -5053,10 +5053,27 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
     ["Don't access my saved build Flame.",[]],
     ["Don't access my saved build Flame. Explain my current gear.",[]],
     ["Don't send my saved build Flame to the AI.",[]],
+    ['Compare my current build with Storm. My saved Flame build must not be sent to the AI.',['Storm']],
+    ['My saved build Flame must not be shared with the AI.',[]],
+    ['Keep my saved build Flame private.',[]],
+    ['Compare my current build with my saved build Storm. Do not include my other saved builds.',['Storm']],
+    ['Compare my current build with my saved build Storm. Ignore my other saved builds. I tried Flame too.',['Storm']],
+    ['Compare my current build with Storm. Keep Flame and Arc private.',['Storm']],
+    ['Exclude any other saved builds.',[]],
+    ["Compare with my saved build Storm -- my saved build Flame can't be shared.",['Storm']],
+    ["Compare with my saved build Storm (my saved build Flame is off-limits).",['Storm']],
+    ['Compare my saved build Storm with my current Spark setup.',['Storm']],
+    ['Compare my current Spark setup with my saved build Storm.',['Storm']],
+    ['Compare Spark with Arc for boss DPS. Which skill should I use?',[]],
+    ['Compare my Spark with Arc for boss DPS. Which skill should I use?',[]],
+    ["My current build doesn't have enough DPS compared to Storm.",['Storm']],
+    ["Why can't my build match Storm?",['Storm']],
+    ["Compare with my saved build Storm, but keep Flame confidential.",['Storm']],
     ["Can I use Spark? (Don't send my saved build Flame to the AI.)",[]],
     ["Don't look up my saved Flame build. Just explain my current gear.",[]],
     ["I don't want my saved Flame build sent to the AI. Just explain my current gear.",[]],
     ["Compare Flame and Storm. [Never let Flame be sent]",['Storm']],
+    ["Compare Flame and Storm. [Do not send Flame]",['Storm']],
     ["Compare Flame and Storm — I'd rather not have Flame included.",['Storm']],
     ["Compare Flame and Storm. Note: \"Do not have my saved Flame build loaded.\"",['Storm']],
     ["Why isn't my build dealing as much damage as Storm?",['Storm']],
@@ -5205,6 +5222,11 @@ test('Search control labels and off states never enable a lookup on either build
     'Search the web for this question',
     '"Search the web for this question" is disabled.',
     'Search the web for Spark. The web search toggle remains switched off.',
+    'Search online for Arc on my next question.',
+    'Search the web for Spark after I click Yes.',
+    'Search the web for Spark after asking me.',
+    'During our next follow-up, search online for Arc.',
+    'Search the web for Spark once we explicitly approve.',
     'Search the web for Spark. The checkbox: 0',
   ]) {
     assert.equal(coachWebConsent(question,true),false,question);
@@ -5318,4 +5340,68 @@ test('Saved refusal boundaries, indirect objects and target ranking agree across
     };
     assert.equal(body(hub,''),body(ui,'    '),name);
   }
+});
+
+test('RC30 prose cannot move an XML gem off its exclusive second set',async t=>{
+  const xml='<PathOfBuilding2><Build level="82" className="Witch"/><Skills><Skill enabled="true" set1="false" set2="true" set3="false">'+
+    '<Gem nameSpec="Elemental Weakness" level="9" enabled="true"/></Skill></Skills></PathOfBuilding2>';
+  const parsed=parsePobXml(xml,{overrideCharacterName:build.characterName});
+  const group=parsed.skills[0];
+  assert.deepEqual(group.weaponSets,[2]);
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,stats:{...build.stats,int:150},
+    skills:[{...group,activeSkill:{...group.activeSkill,requirementsByLevel:rc13Curse(78,137).activeSkill.requirementsByLevel}}]};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
+  const simulationResults=simRequests.map(request=>({...request,ok:true,characterName:own.characterName,
+    weaponSetApplied:true,measuredWeaponSet:request.weaponSet,weaponSetCount:2,stats:{...own.stats,int:request.weaponSet===1?150:95}}));
+  const answer='Raise Elemental Weakness to level 18 on Weapon Set 1.';
+  const run=answer=>askWithSims(t,{own,simRequests,simulationResults,answer,changes:[]});
+  const {result}=await run(answer);
+  assert.ok(result.recommendationBlocked);
+  assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95 &&
+    w.required===137 && /Weapon Set 2/.test(w.message)),JSON.stringify(result.verificationWarnings));
+  assert.deepEqual((await run('Reassign Elemental Weakness to Weapon Set 1. '+answer)).result.verificationWarnings,[]);
+});
+
+test('RC30 measured avoidance and control losses block a higher life ring',async t=>{
+  for (const [section,field] of [['control','freezeAvoidChance'],['control','shockAvoidChance'],
+    ['avoidance','effectiveSpellBlockChance'],['avoidance','spellEvadeChance']]) {
+    const proof=positiveRingProof();
+    proof.before.defense={[section]:{[field]:100}};
+    proof.after.defense={[section]:{[field]:0}};
+    const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 1. This is a straight upgrade.',simulationResults:[proof]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='net_swap_worse'),field);
+    assert.equal(result.recommendationBlocked,true);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+});
+
+test('RC30 a quick reply upgrade is verified and visible on both chat surfaces',async t=>{
+  const label='Upgrade Elemental Weakness to level 18';
+  const question='What should I upgrade on this build?';
+  for (const choices of [{quickReplies:[label]},{options:[{label}]},null]) {
+    const hub=await makeHub(t,{response:{answer:'Keep your current gear.',...(choices ?
+      {clarifyingQuestions:[{question:'What next?',...choices}]} : {quickReplies:['A','B','C','D',label]})}});
+    const result=await hub.ask({question});
+    assert.equal(result.recommendationBlocked,true);
+    assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,90]]);
+    if (!choices) continue;
+    // The Ask surface also receives replies with only the structured check.
+    const response=choices.options ? {...result,answer:'Keep your current gear.'} : result;
+    const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero')],answers:{'POST /api/build/chat':response}});
+    await ask(page,question);
+    assert.match(page.text('build-coach-thread'),/90 Intelligence.*75.*What next.*Upgrade Elemental Weakness/s);
+    await page.receive('overlay:open-drawer',{tab:'ask'});
+    await page.type('ask-input',question);
+    await page.click('ask-send-btn');
+    assert.match(page.text('ask-chat-thread'),/90 Intelligence.*75.*What next.*Upgrade Elemental Weakness/s);
+  }
+});
+
+test('RC30 numeric XML passive differences identify bundled notables on both sides',()=>{
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const xml=nodes=>parsePobXml('<PathOfBuilding2><Build level="82" className="Witch"/><Tree activeSpec="1"><Spec nodes="'+nodes+'"/></Tree></PathOfBuilding2>');
+  const current=xml('44005'), saved=xml('13844,10201');
+  const diff=diffBuildsForCoach(current,saved,'Prior');
+  assert.match(diff.text,/Notables found only in the current details: Casting Cascade/);
+  assert.match(diff.text,/Notables found only in the saved details: Growing Peril.*Short Temper/);
 });

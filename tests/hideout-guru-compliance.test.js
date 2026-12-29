@@ -110,7 +110,7 @@ test('IPC admits only enumerated methods from a trusted frame and explicit manua
   assert.deepEqual([...handlers.keys()],IPC_NAMES.map(n=>'trade-adviser:'+n));
   const save=handlers.get('trade-adviser:savePrefs');
   assert.equal((await save({}, {manualAction:true})).ok,false);
-  assert.equal((await save({symbol:'fixture'}, {sourceMode:'squad'})).ok,false);
+  assert.equal((await save({symbol:'fixture'}, {sourceMode:'private'})).ok,false);
   assert.equal((await save({symbol:'fixture'}, {manualAction:true,prefs:{x:1}})).ok,false);
   assert.equal((await save({symbol:'fixture'}, {manualAction:true,risk:'careful'})).ok,true);
   assert.equal(calls.length,1);

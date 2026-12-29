@@ -4259,6 +4259,8 @@ Return STRICT JSON ONLY (no markdown fences):
       const writtenAnswer = parsed
         ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
         : rawFallbackText;
+      const replyLabels = choices => (Array.isArray(choices) ? choices : [])
+        .map(r => oneLine(r && typeof r === 'object' ? r.label || r.text || r.value : r, 80)).filter(Boolean);
       const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
         ? parsed.clarifyingQuestions
             .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
@@ -4267,7 +4269,7 @@ Return STRICT JSON ONLY (no markdown fences):
               const rawChoices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
                 ? cq.quickReplies
                 : (Array.isArray(cq.options) ? cq.options : []);
-              const cleanChoices = rawChoices.map((r) => oneLine(r && typeof r === 'object' ? r.label || r.text || r.value : r, 80)).filter(Boolean).slice(0, 4);
+              const cleanChoices = replyLabels(rawChoices).slice(0,4);
               return {
                 question: String(cq.question).trim().slice(0, 220),
                 profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
@@ -4276,7 +4278,8 @@ Return STRICT JSON ONLY (no markdown fences):
               };
             })
         : [];
-      const advice=[writtenAnswer,...safeClarifying.map(c=>c.question)].filter(Boolean).join('\n');
+      const advice=[writtenAnswer,...safeClarifying.flatMap(c=>[c.question,...c.quickReplies]),...replyLabels(parsed?.quickReplies)]
+        .filter(Boolean).join('\n');
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
       const proof = checkCoachTradeOff({ answer: advice ? [advice,...summaries].join('\n') : '', question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },

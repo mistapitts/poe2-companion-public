@@ -87,8 +87,12 @@ test('the downloader blocks redirects outside the approved GitHub asset origins'
 });
 test('the downloader follows an approved GitHub asset redirect, streams bytes to disk, and enforces maxBytes', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-tray-dl-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const target = path.join(dir, 'PoE2-Companion-Setup.exe');
+  const target = path.join(dir, 'download.bin');
+  const oversizeTarget = path.join(dir, 'oversize.bin');
+  t.after(() => {
+    for (const file of [target, oversizeTarget]) fs.rmSync(file, { force: true });
+    fs.rmdirSync(dir);
+  });
   const payload = Buffer.from('MZ-synthetic-installer-bytes-1.3.28');
   let step = 0;
   await streamInstallerDownload(new URL(url('1.3.28')), target, {
@@ -103,7 +107,6 @@ test('the downloader follows an approved GitHub asset redirect, streams bytes to
   });
   assert.equal(step, 2);
   assert.deepEqual(fs.readFileSync(target), payload);
-  const oversizeTarget = path.join(dir, 'oversize.exe');
   await assert.rejects(streamInstallerDownload(new URL(url('1.3.28')), oversizeTarget, {
     maxBytes: 8,
     fetchImpl: async () => new Response(payload, { status: 200 }),
