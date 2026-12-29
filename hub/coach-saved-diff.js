@@ -42,7 +42,8 @@ function hasSavedBuildReferenceIntent(question) {
   const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
   // Weaker relational words also occur in skill, monster and patch questions.
   const buildComparison=/\b(?:builds?|characters?|saves?|snapshots?)\s+(?:(?:is|was|has|had|does|would|did|changed)\s+){0,2}(?:different\s+from|chang(?:e[sd]?|ing)\b|since|against|(?:better|worse)\s+than|instead\s+of)\b|\b(?:against|different\s+from|(?:better|worse)\s+than|instead\s+of|changes?\s+since)\s+(?:(?:my|your|the|this|that)\s+)?(?:current\s+)?(?:builds?|characters?|saves?|snapshots?)\b/i.test(q);
-  return explicitSave.test(q) || directComparison.test(q) || buildComparison;
+  const pastChangeComparison=/\b(?:what|how|anything|everything)\s+(?:has\s+)?changed\s+(?:from|since|between)\b|\b(?:did|has|have)\s+(?:(?:my|the|our)\s+)?(?:main\s+skill|skills?|gear|items?|passives?|tree|stats?|dps|resistances?|build|character|setup)\s+change\s+(?:from|since|between)\b/i;
+  return explicitSave.test(q) || directComparison.test(q) || buildComparison || pastChangeComparison.test(q);
 }
 
 function findMentionedSavedBuilds(question, savedBuildNames) {

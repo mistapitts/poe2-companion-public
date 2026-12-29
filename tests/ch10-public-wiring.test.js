@@ -87,7 +87,7 @@ test('an authenticated mention loads only the matching read-only saved snapshot 
 });
 
 const rc23CurrentSkillQuestions=['How do I scale Spark?','How do I scale Spark on my build?',
-  'Should I keep Spark on Weapon Set 2?','Should I use Spark instead of Arc?','How does Spark do against bosses?'];
+  'Should I keep Spark on Weapon Set 2?','Should I use Spark instead of Arc?','Should I change from Spark to Arc?','How does Spark do against bosses?'];
 const rc23SavedSkillQuestions=['Compare my build with Spark.','Compare with my saved Spark build.',
   'Can you review my previous Spark build?'];
 
