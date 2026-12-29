@@ -44,6 +44,7 @@
   /** The request with every list as a list, and its skill group under one name. Models write a single entry without a list. */
   function withLists(req) {
     const out = { ...req };
+    if (typeof out.weaponSet === 'string' && [1,2,3].includes(Number(out.weaponSet))) out.weaponSet = Number(out.weaponSet);
     const groupIndex = normalizeGroupIndex(req.skillGroupIndex) ?? normalizeGroupIndex(req.socketGroupIndex);
     const groupName = firstText(req.skillGroupName, req.skillGroup);
     if (groupIndex !== null) out.skillGroupIndex = groupIndex;

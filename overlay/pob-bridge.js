@@ -1,4 +1,3 @@
-const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromHabitPatch } = require('../hub/coach-habit-command');
 const { normalizeSavedBuildKey, normalizeCoachSavedIdentity, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot } = require('../hub/coach-saved-diff');
 
@@ -14,7 +13,7 @@ const {
   hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
   savedMainActiveSkillName, coachDefaultSkill, coachActiveWeaponSet,
 } = require('../hub/pob-parser');
-const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
+const { applyCoachHabitCorrection, normalizeCharacterMemory, mergeHabitNotes, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 const { createClipboardIo } = require('./clipboard-io');
 const { retryWhileHeld } = require('./settings-file');
@@ -2285,7 +2284,7 @@ class Pob2Bridge {
     // A model, latent preview or memory snapshot cannot author habit edits.
      // Re-read only the player's explicit local command or form and use the current saved character.
      const requestedHabit = operationFromHabitPatch(patch.habitNoteOps);
-     const habitResult = requestedHabit ? applyHabitNote(cur, requestedHabit, {
+     const habitResult = requestedHabit ? applyCoachHabitCorrection(cur, requestedHabit, {
       playerConfirmed: true, characterId: cur.memoryId || cur.characterName,
     }) : cur;
     if (requestedHabit && habitResult === cur) {

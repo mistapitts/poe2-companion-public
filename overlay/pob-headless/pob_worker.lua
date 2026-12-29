@@ -5299,7 +5299,7 @@ local function queryPobData(req)
     end
     return { ok = true, queryType = "uniques", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
   else
-    local savedWeaponSet = nil
+    local savedWeaponSet, switched = nil, false
     local reqWeaponSet = tonumber(req.weaponSet)
     local activeWeaponSet = (build.itemsTab and build.itemsTab.activeItemSet and tonumber(build.itemsTab.activeItemSet.weaponSet))
       or (build.calcsTab and build.calcsTab.mainEnv and tonumber(build.calcsTab.mainEnv.weaponSet))
@@ -5312,7 +5312,7 @@ local function queryPobData(req)
         weaponSetApplied = true
         effectiveWeaponSet = reqWeaponSet
         if build.itemsTab.activeItemSet.weaponSet ~= reqWeaponSet then
-          savedWeaponSet = build.itemsTab.activeItemSet.weaponSet
+          savedWeaponSet, switched = build.itemsTab.activeItemSet.weaponSet, true
           build.itemsTab.activeItemSet.weaponSet = reqWeaponSet
           activeWeaponSet = reqWeaponSet
           if not pcall(rebuildCalcs) then
@@ -5370,7 +5370,7 @@ local function queryPobData(req)
       end
       return outStats, outMeasured, outTrigger
     end)
-    if savedWeaponSet ~= nil then
+    if switched then
       build.itemsTab.activeItemSet.weaponSet = savedWeaponSet
       if not pcall(rebuildCalcs) then
         return { ok = false, error = "Path of Building 2 could not restore the original weapon set." }
@@ -5399,6 +5399,8 @@ local function queryPobData(req)
       matchedTrigger = matchedTrigger,
       equipped = equipped,
       activeWeaponSet = activeWeaponSet,
+      requestedWeaponSet = reqWeaponSet,
+      scenarioNote = weaponSetApplied == false and ("Weapon Set " .. reqWeaponSet .. " is unavailable on this build.") or nil,
       measuredWeaponSet = tonumber(stats.weaponSet),
       weaponSetCount = weaponSetCount,
       weaponSetApplied = weaponSetApplied,
@@ -6119,16 +6121,12 @@ while true do
             return { ok = false, error = "PoB2 Lab scan failed: " .. tostring(labErr) }
           end
           return labPayload
-        elseif cmd == "SIMULATE_ITEM" then
+        elseif cmd == "SIMULATE_ITEM" or cmd == "SIMULATE_BUNDLE" or cmd == "SIMULATE_WHATIF" then
           applyScenario(goalScenario(req), req)
-          return simulateSingleItem(req)
-        elseif cmd == "SIMULATE_BUNDLE" then
-          applyScenario(goalScenario(req), req)
-          return simulateBundle(req)
-        elseif cmd == "SIMULATE_WHATIF" then
-          applyScenario(goalScenario(req), req)
+          local simulate = cmd == "SIMULATE_ITEM" and simulateSingleItem
+            or cmd == "SIMULATE_BUNDLE" and simulateBundle or simulateWhatIf
           local reqWeaponSet = tonumber(req.weaponSet)
-          if req.weaponSet == nil then return simulateWhatIf(req) end
+          if req.weaponSet == nil then return simulate(req) end
           if reqWeaponSet ~= 1 and reqWeaponSet ~= 2 and reqWeaponSet ~= 3 then
             return { ok = false, weaponSetApplied = false, error = "Invalid weapon set." }
           end
@@ -6146,9 +6144,9 @@ while true do
               itemSet.weaponSet = reqWeaponSet
               rebuildCalcs()
             end
-            local result = simulateWhatIf(req)
+            local result = simulate(req)
             result.requestedWeaponSet = reqWeaponSet
-            result.measuredWeaponSet = tonumber(result.after and result.after.weaponSet) or tonumber(result.weaponSet)
+            result.measuredWeaponSet = tonumber(result.measuredWeaponSet) or tonumber(result.after and result.after.weaponSet) or tonumber(result.weaponSet)
               or tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)
             local beforeSet = tonumber(result.before and result.before.weaponSet)
             result.weaponSetApplied = available == true and result.measuredWeaponSet == reqWeaponSet
@@ -6158,10 +6156,12 @@ while true do
             elseif not result.weaponSetApplied then
               result.scenarioNote = "Weapon set mismatch: requested Set " .. reqWeaponSet .. ", measured Set "
                 .. tostring(result.measuredWeaponSet or "unknown") .. " (baseline Set " .. tostring(beforeSet or "unknown") .. ")."
+            else
+              result.scenarioNote = "Measured on Weapon Set " .. reqWeaponSet .. "."
             end
             return result
           end)
-          if switched then
+          if itemSet and (switched or itemSet.weaponSet ~= savedWeaponSet) then
             itemSet.weaponSet = savedWeaponSet
             local restored, err = pcall(rebuildCalcs)
             if not restored then error(err, 0) end

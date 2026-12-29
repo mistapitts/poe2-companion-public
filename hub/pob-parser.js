@@ -663,11 +663,13 @@ function mainWeaponSet(build) {
   ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items, number }) => items.length && unlocked(number));
   const preferred = preferredWeaponSkillGroup(build);
   const mainGroup = preferred || (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
-  const candidates = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
-  candidates.sort((a, b) => Number(b.number === build?.activeWeaponSet) - Number(a.number === build?.activeWeaponSet));
+  const assigned = mainGroup?.weaponSets?.map(weaponSetNumber).filter(Boolean);
+  const active = weaponSetNumber(build?.activeWeaponSet);
+  const candidates = sets.filter(({ number }) => !assigned?.length || assigned.includes(number));
+  candidates.sort((a, b) => Number(b.number === active) - Number(a.number === active));
   const needed = weaponNeededBySkill(preferred?.activeSkill?.name || build?.mainSkillName);
   const chosen = candidates.find(({ items }) => needed && items.some((item) => weaponClassOf(item)?.[0] === needed)) || candidates[0];
-  return chosen || { number: mainGroup?.weaponSets?.find(unlocked) || (unlocked(build?.activeWeaponSet) && build?.activeWeaponSet) || 1, items: [] };
+  return chosen || { number: assigned?.find(unlocked) || (unlocked(active) && active) || 1, items: [] };
 }
 
 function detectEquippedWeaponProfile(build) {
@@ -1453,6 +1455,11 @@ const IDOL_BONDED = require('./pob-idol-bonded.json');
 const { readSavedOffense } = require('./pob-saved-offense');
 const bondKey = line => String(line).toLowerCase().replace(/\d+(?:\.\d+)?/g, '#').replace(/\s+/g, ' ').trim();
 
+function weaponSetNumber(value) {
+  const set=typeof value==='string' ? Number(value) : value;
+  return [1,2,3].includes(set) ? set : undefined;
+}
+
 function coachWeaponSet(slot) {
   if (/^weapon\s*[12]\s+set 3$/i.test(slot)) return 3;
   if (/^weapon\s*(?:[12]\s+swap|swap\s+[12])$/i.test(slot)) return 2;
@@ -1461,7 +1468,7 @@ function coachWeaponSet(slot) {
 }
 
 function coachActiveWeaponSet(data, fallback=1) {
-  const set = [data?.measuredWeaponSet,data?.activeWeaponSet].find(value=>[1,2,3].includes(value));
+  const set = [data?.measuredWeaponSet,data?.activeWeaponSet].map(weaponSetNumber).find(Boolean);
   return set ?? (data?.useSecondWeaponSet === true ? 2 : data?.useSecondWeaponSet === false ? 1 : fallback);
 }
 function hasBondedRunes(build) {
@@ -1539,16 +1546,16 @@ function savedMainActiveSkillName(group, index=group?.mainActiveSkill, reported=
   const name=value=>typeof value==='string'?value.trim().slice(0,100):'';
   const selectedName=name(reported);
   const boundSet=coachWeaponSet(group?.slot);
-  const groupAllows=set=>(!boundSet || boundSet===set) &&
-    (Array.isArray(group?.weaponSets)?group.weaponSets.includes(set):![1,2,3].includes(group?.weaponSet) || group.weaponSet===set);
-  const groupSets=(reviewedSet===null?[1,2,3]:[reviewedSet]).filter(groupAllows);
+  const permits=(row,set)=>Array.isArray(row?.weaponSets) ? row.weaponSets.some(value=>weaponSetNumber(value)===set) :
+    (weaponSetNumber(row?.weaponSet) ?? set)===set;
+  const groupSets=(reviewedSet===null?[1,2,3]:[weaponSetNumber(reviewedSet)])
+    .filter(set=>set && (!boundSet || boundSet===set) && permits(group,set));
   if (!group || group.enabled===false || !groupSets.length || !indexKnown && !selectedName) return '';
   const list=Array.isArray(group.gems)?group.gems:[];
   const others=Array.isArray(group.otherActiveGems)?group.otherActiveGems:[];
   const rows=[...list,...others,group.activeSkill].filter(gem=>gem && gem.isSupport!==true && name(gem.name));
-  const enabled=gem=>gem?.enabled!==false && groupSets.some(set=>
-    Array.isArray(gem?.weaponSets)?gem.weaponSets.includes(set):![1,2,3].includes(gem?.weaponSet) || gem.weaponSet===set);
-  const identifiable=gem=>gem && rows.filter(row=>name(row.name).toLowerCase()===name(gem.name).toLowerCase()).every(enabled);
+  const enabled=gem=>gem?.enabled!==false && groupSets.some(set=>permits(gem,set));
+  const identifiable=gem=>gem && rows.some(row=>name(row.name).toLowerCase()===name(gem.name).toLowerCase() && enabled(row));
   const recorded=rows.find(gem=>name(gem.name).toLowerCase()===selectedName.toLowerCase());
   if (selectedName && identifiable(recorded)) return name(recorded.name);
   if (selectedName && !rows.length) return selectedName;
@@ -2835,7 +2842,7 @@ function coachLabAttributes(build, lab, {weaponSet=coachActiveWeaponSet(build), 
   });
   const hasTags=sources.some(row=>row.set!==null);
   const savedSet=coachActiveWeaponSet(build);
-  const assigned=([1,2,3].includes(weaponSet)?weaponSet:savedSet);
+  const assigned=weaponSetNumber(weaponSet) ?? savedSet;
   const forSet=set=>{
     const rows=sources.filter(row=>row.set===set || row.set===null && !hasTags && set===savedSet);
     return Object.fromEntries(['str','dex','int'].flatMap((key,index)=>{
@@ -3218,10 +3225,17 @@ function coachSkillEvidence(group,set) {
   if (!group || !eligible(group)) return null;
   const gemRows=list(group.gems), links=list(group.supports);
   const other=list(group.otherActiveGems);
+  // A display alias has no switches. Prefer a real, enabled socket on
+  // this set over a disabled sibling or an unqualified display name.
   const detailed=new Map();
   for (const gem of [group.activeSkill,...gemRows,...links,...other].filter(gem=>gem && typeof gem==='object')) {
-    const id=key(gem);
-    if (id) detailed.set(id,{ gem:{...detailed.get(id)?.gem,...gem}, active:eligible(gem) && detailed.get(id)?.active!==false });
+    const id=key(gem), prior=detailed.get(id);
+    if (!id) continue;
+    const active=eligible(gem);
+    const explicit=!active || Array.isArray(gem.weaponSets) || Boolean(gem.weaponSet || gem.slot) ||
+      gem.enabled===true && gemRows.includes(gem);
+    if (prior && (prior.explicit && !explicit || prior.explicit===explicit && prior.active && !active)) continue;
+    detailed.set(id,{gem,active,explicit});
   }
   const active=value=>Boolean(key(value) && eligible(value) && detailed.get(key(value))?.active!==false);
   const labelled=value=>detailed.get(key(value))?.gem ?? (typeof value==='string'?{name:value}:value);
@@ -3241,7 +3255,8 @@ const coachSkillLabelKey=value=>typeof value==='string'?value.trim().normalize('
 function coachDefaultSkill(build,wanted=coachActiveWeaponSet(build)) {
   const groups=Array.isArray(build?.skills)?build.skills:[];
   const unlocked=hasThirdWeaponSet(build)?[1,2,3]:[1,2];
-  const sets=unlocked.includes(wanted)?[wanted,...unlocked.filter(set=>set!==wanted)]:unlocked;
+  const preferred=weaponSetNumber(wanted);
+  const sets=unlocked.includes(preferred)?[preferred,...unlocked.filter(set=>set!==preferred)]:unlocked;
   const declared=groups.find(group=>Number(group?.index ?? group?.socketGroupIndex)===Number(build?.mainSocketGroup));
   const project=(group,set)=>{
     const evidence=!group?.pendingNoteOnly && coachSkillEvidence(group,set);
@@ -4566,6 +4581,21 @@ function measuredGemRequirements(gem, fallbackLevel) {
 function formatSimulationResultsForCoach(simulationResults = [], {includeMeasuredRequirements=true, requirementsOnly=false, reviewedWeaponSet}={}) {
   if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
   return simulationResults.map((s, idx) => {
+    if (!s) return '';
+    const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
+    const requested = weaponSetNumber(s.requestedWeaponSet);
+    const tags = [s.measuredWeaponSet,s.weaponSet,s.after?.weaponSet,s.stats?.weaponSet].filter(set=>set!=null).map(weaponSetNumber);
+    const measured = tags[0];
+    const setText = [1,2,3].includes(measured) ? ' (measured on Weapon Set '+measured+')' : '';
+    if (['item','bundle','whatif'].includes(s.kind) || s.kind==='query' && s.queryType==='stats') {
+      const mismatch = s.weaponSetApplied===false || s.ok && (
+        s.requestedWeaponSet!=null && (!requested || measured!==requested) ||
+        tags.some(set=>set!==measured) || s.before?.weaponSet!=null && weaponSetNumber(s.before.weaponSet)!==measured);
+      if (mismatch) {
+        if (requirementsOnly) return '';
+        return '- ['+(idx+1)+'] '+(s.kind==='whatif'?label:'Calculation')+': Failed (weapon set mismatch).';
+      }
+    }
     if (requirementsOnly) {
       const type=normalizeQueryType(s?.queryType);
       if (s?.ok!==true || s.kind!=='query') return '';
@@ -4597,7 +4627,7 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
         ],'=');
         if (immune) combat.push('Immune to chaos damage');
         if (st.chaosInoculation===true || s.chaosInoculation===true) combat.push('Chaos Inoculation active');
-        const set=[1,2,3].includes(s.measuredWeaponSet)?' — Weapon Set '+s.measuredWeaponSet:'';
+        const set=[1,2,3].includes(measured)?' — Weapon Set '+measured:'';
         return attrs || combat.length ? '- PoB2 Full Stats Snapshot (measured)'+set+': '+[attrs,combat.join(' / ')].filter(Boolean).join(' | '):'';
       }
       const gems=type==='gems' ? (Array.isArray(s.results)?s.results:[]).slice(0,15) :
@@ -4610,15 +4640,6 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
         return note ? ['- '+name+': '+note] : [];
       });
       return [...new Set(rows)].slice(0,24).join('\n');
-    }
-    const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
-    if (s.kind==='whatif' && s.ok) {
-      const requested=s.requestedWeaponSet;
-      const tags=[s.measuredWeaponSet,s.weaponSet,s.after?.weaponSet,s.before?.weaponSet].filter(set=>set!=null);
-      const measured=tags[0];
-      if (s.weaponSetApplied===false || requested!=null && measured!==requested || tags.some(set=>set!==measured)) {
-        return '- ['+(idx+1)+'] '+label+': Failed (weapon set mismatch).';
-      }
     }
     if (s?.kind==='synergy') return `- [${idx + 1}] Local synergy check: ${s.ok && s.stateRestored===true ? 'See verified evidence below if supplied.' : 'Did not finish; no results can be inferred.'}`;
     if (!s.ok) return `- [${idx + 1}] ${label}: Failed (${s.error || 'unknown error'})`;
@@ -4672,11 +4693,9 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
           ? ' | Immune to chaos damage' : Number.isFinite(st.chaosMaxHit) ? ' | Chaos max hit='+st.chaosMaxHit : '';
         const attrs = includeMeasuredRequirements ? [['str','Str'],['dex','Dex'],['int','Int']].flatMap(([field,label])=>
           Number.isFinite(st[field]) ? [label+' '+st[field]] : []).join(' / ') : '';
-        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${chaos}${attrs ? ' | '+attrs : ''}`;
+        return `- [${idx + 1}] PoB2 Full Stats Snapshot${setText}: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}${chaos}${attrs ? ' | '+attrs : ''}`;
       }
     }
-    const set=s.kind==='whatif' ? s.measuredWeaponSet ?? s.weaponSet ?? s.after?.weaponSet : null;
-    const setText=[1,2,3].includes(set) ? ' (measured on Weapon Set '+set+')' : '';
     const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.join('; ')}]` : '';
     const codeTxt = s.hasShareCode || s.pobShareCode ? ' (PoB2 share code ready!)' : '';
     return `- [${idx + 1}] ${label}${setText}${notesTxt}: ${simChangeText(s)}${codeTxt}`;

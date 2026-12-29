@@ -5821,7 +5821,9 @@ test('Web consent survives plain questions in either order and waits for permiss
   for (const route of ['/api/build/ask','/api/build/chat']) {
     for (const question of ["Search the web for Spark when I'm ready.",'Search the web for Spark only on my command.',
       'Search the web for Spark. Only upon our signal.',
-    ...['I take that back','take it back','taking that back','scratch that','forget that','forget I asked','disregard that']
+    ...['I have withdrawn my consent to web search',"I've revoked my consent",'I am withdrawing my permission',
+      "I don't consent to web search",'I do not want web search','We are rescinding our authorization',
+      'I take that back','take it back','taking that back','scratch that','forget that','forget I asked','disregard that']
       .map(tail=>'Search the web for Comet changes. Actually, '+tail+'.'),'Search the web for Spark. Scrap it.',
       'Search the web for Spark. Can you search the web?']) for (const webSearch of [false,true]) {
       await hub.post(route,{build,question,webSearch});
@@ -5898,4 +5900,62 @@ test('Legacy desktop results cannot label Set 1 numbers as a requested Set 2 cal
     assert.match(prompt,/Ring on set 2: Failed \(weapon set mismatch\)/);
     assert.doesNotMatch(prompt,/987%/);
   }
+});
+
+test('Broad sharing refusals veto catalog reads before either build route calls the provider',async t=>{
+  const hub=await makeHub(t,{catalog:['Storm']});
+  const ask='Compare my current build with saved build Storm. ';
+  for (const route of ['/api/build/ask','/api/build/chat']) {
+    for (const clause of ['Do not send any of my builds.',"I don't want to share my builds.",
+      "I don't consent to sharing build data.",'I have withdrawn my consent to share saved builds.',
+      "I've revoked my consent to share saved builds.",'I prefer not to share my builds.',
+      "Please don't upload any of my character data."]) {
+      const question=ask+clause;
+      const response=await hub.post(route,{build,question,savedBuildNames:['Storm'],webSearch:false});
+      assert.equal(response.status,200,question);
+      const call=hub.calls.at(-1);
+      assert.equal(call.tools,undefined,question);
+      assert.doesNotMatch(JSON.stringify(call),/\[Saved Build Comparison\]/);
+    }
+  }
+  assert.deepEqual(hub.lookedUp,[]);
+  assert.deepEqual(hub.catalogReads,[]);
+});
+
+test('Stats, items, bundles and what-ifs reject unavailable and wrong-set results before showing a verified check',async t=>{
+  const {slot,itemText}=ringRequest;
+  const simRequests=[
+    {kind:'query',queryType:'stats',label:'Stats on Set 3',weaponSet:'3'},
+    {kind:'item',label:'Item on set 2',slot,itemText,weaponSet:'2'},
+    {kind:'bundle',items:[{slot,itemText}],label:'Bundle on set 2',weaponSet:2},
+    {...ringRequest,label:'Ring on set 2',weaponSet:'2'},
+  ];
+  const responses=[{...reply('Verifying sets.'),simRequests},reply('Check availability.')];
+  const calls=[];
+  const measure=row=>payload=>{calls.push(payload.weaponSet);return {ok:true,dpsDeltaPct:987,...row};};
+  const page=await openHero(t,{subTab:'coach',settings,answers:{
+    'POST /api/build/chat':()=>responses.shift(),
+    'pob:engine-query':measure({queryType:'stats',weaponSetApplied:false,stats:{weaponSet:1,life:98765}}),
+    'pob:engine-simulate-item':measure({after:{weaponSet:1}}),
+    'pob:engine-simulate-bundle':measure({measuredWeaponSet:1}),
+    'pob:engine-simulate-whatif':measure({weaponSet:1}),
+  }});
+  await ask(page,'Check my ring and stats on both weapon sets.');
+  assert.deepEqual(calls,[3,2,2,2]);
+  assert.equal(page.sent('POST /api/build/chat').length,1,'An entirely failed pass must not trigger a paid follow-up');
+  assert.doesNotMatch(page.text('build-coach-thread'),/987/);
+  assert.doesNotMatch(page.text('build-coach-thread'),/✓ (?:Verified in local PoB2|Stats on Set 3|Item on set 2|Bundle on set 2|Ring on set 2)/);
+});
+
+test('A different disabled skill cannot release a blocked gem recommendation into the summary',async t=>{
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
+    skills:[{...rc13Curse(78,137),weaponSets:[1,2]}],stats:{...build.stats,int:150}};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet:String(weaponSet)}));
+  const simulationResults=simRequests.map((row,i)=>({...row,ok:true,characterName:own.characterName,weaponSetApplied:true,
+    weaponSet:i+1,measuredWeaponSet:i+1,weaponSetCount:2,stats:{...own.stats,int:i?120:150}}));
+  const answer='Raise Elemental Weakness to level 18. Disable your aura on Weapon Set 2.';
+  const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer});
+  assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120&&/Weapon Set 2/.test(w.message)));
+  assert.equal(result.recommendationBlocked,true);
+  assert.ok(!result.recommendationSummary);
 });

@@ -4105,7 +4105,7 @@ function createLocalHubServer({
       // Match older desktop receipts to the set the Hub actually requested.
       const requestedSets=new Map(executedCoachRows(simulationResults,verifiedRequests,verifiedSkips,build)
         .map((row,index)=>[row,verifiedRequests[index]?.weaponSet]));
-      const promptRows=arrayCoachSimRows(simulationResults).map(row=>row?.kind==='whatif' && requestedSets.has(row)
+      const promptRows=arrayCoachSimRows(simulationResults).map(row=>requestedSets.has(row)
         ? {...row,requestedWeaponSet:requestedSets.get(row) ?? row.requestedWeaponSet} : row);
       const simText = formatSimulationResultsForCoach(promptRows,{includeMeasuredRequirements:false,reviewedWeaponSet:activeCoachSet});
       const fullPrompt = [
@@ -4437,7 +4437,9 @@ Return STRICT JSON ONLY (no markdown fences):
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
         recommendationBlocked: proof.blocked===true || verification.blockRecommendations,
-        recommendationSummary: writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
+        // A general recommendation cannot describe which loadout failed. Keep the full warning in verificationPreview.
+        recommendationSummary: verification.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.weaponSet) ? ''
+          : writtenAnswer && verification.warnings.length ? formatVerificationPreview(verification.warnings)
           : proof.blocked ? 'Check Build Coach before making these changes.'
           : coachRecommendationLine(answer,parsed?.recommendationSummary),
         appFeedback: normalizedFeedback,

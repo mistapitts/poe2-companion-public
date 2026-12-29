@@ -912,7 +912,21 @@ const WEB_WAIT_RE = /\b(?:do\s+not|never)\s+(?:do\s+(?:it|that|so)|start|begin|g
 const SUPPLIED_TEXT = /\b(?:i|we|you)\s+(?:(?:have|has|just|already|previously)\s+){0,3}(?:pasted|attached|included|provided|copied|shared)\b|\b(?:pasted|attached|provided|quoted)\s+(?:below|above|here|text|notes|excerpt|document|patch|material|source|file|article|guide)\b|\b(?:patch\s+notes|text|excerpt|content|attachment|article|guide|source|message|document|material|quote|passage|file)\s+(?:(?:i|we|you)\s+(?:have\s+)?(?:pasted|attached|included|provided)\s+)?(?:below|above|in\s+(?:the|my)\s+attachment)\b|\b(?:use|read|check|review|compare\s+(?:with|against))\s+(?:what|the\s+following)\s+(?:(?:i|we)\s+)?(?:pasted|attached|included|provided)\b/i;
 const ASK_BEFORE_WEB = /\b(?:ask|check\s+with|confirm\s+with)\s+(?:me|us)\s+(?:first|before\b)|\b(?:ask\s+(?:first|before\b)|(?:ask|wait|hold\s+off|pause|defer|get|obtain|seek|request|require|need|check\s+with\s+(?:me|us))\b[^.!?;\r\n]{0,60}\b(?:(?:my|our|explicit|further)\s+)?(?:approval|confirmation|permission|consent|go-ahead)\b)|\b(?:wait|hold\s+off|pause|defer)\b[^.!?;\r\n]{0,60}\b(?:until|before|unless|for\s+now|for\s+me|till|later)\b/i;
 // Read short reversals before looking for affirmative instructions.
-const WEB_CONSENT_WITHDRAWN = /\b(?:i|we)(?:\s+(?:have\s+not|haven['’]t|am\s+not|are\s+not|aren['’]t)|['’](?:m|re)\s+not)\s+(?:giving|granting|given|granted|consenting|consented|approving|approved|allowing|allowed)\b|\b(?:i|we)\s+(?:do\s+not|don['’]t|will\s+not|won['’]t|cannot|can['’]t|never)\s+(?:consent|agree|approve|allow|permit|authorize|give\s+(?:you\s+)?(?:my\s+|our\s+)?(?:permission|consent|approval|go[\s-]?ahead))\b|\b(?:i|we)\s+(?:withdraw|withhold|revoke|deny|refuse)\s+(?:(?:my|our)\s+)?(?:consent|permission|approval)\b/i;
+function withdrawsWebConsent(text) {
+  const withdrawal=/\b(?:withdraw(?:ing|n)?|withh(?:old(?:ing)?|eld)|revok(?:ed?|ing)|retract(?:ing|ed)?|rescind(?:ing|ed)?|cancel(?:l?ing|l?ed)?|deny|refuse)\b/i;
+  const permission=/\b(?:consent|permission|approval|authori[sz]ation|go[\s-]?ahead)\b/i;
+  const lookup=/\b(?:(?:web|internet|online)\s+(?:search\w*|lookups?|access|browsing)|(?:search\w*|brows\w*|use|using)\s+(?:the\s+)?(?:web|internet))\b/i;
+  const negative=/\b(?:not|never|no|without|cannot|(?:don|won|can|shouldn|mustn|haven|aren)'?t)\b/i;
+  return text.split(/[.!?;\r\n]+/).some(clause=>{
+    if (/\b(?:tak(?:e|ing)|took|taken)\s+(?:that|it|this)\s+back\b/i.test(clause)) return true;
+    const decision=withdrawal.exec(clause);
+    if (decision && (permission.test(clause) || lookup.test(clause.slice(decision.index)))) return true;
+    if (!negative.test(clause)) return false;
+    return permission.test(clause) ||
+      /\b(?:i|we)(?:'m|'re|'ve)?\s+(?:\w+'?\w*\s+){0,4}(?:agree|approv(?:e|ing|ed)|allow(?:ing|ed)?|permit|authori[sz]e|giving|given|granting|granted|consenting|consented)\b/i.test(clause) ||
+      lookup.test(clause) && /\b(?:not|don'?t|won'?t|can'?t|never)\s+(?:really\s+)?(?:want|wish|prefer|allow|need)\b/i.test(clause);
+  });
+}
 const WEB_PENDING_INPUT = /\b(?:after|once|when|until)\s+(?:i|we)(?:\s+have|['’]ve)?\s+(?:upload(?:ed)?|past(?:e|ed)|import(?:ed)?|attach(?:ed)?|shar(?:e|ed)|send|sent|provid(?:e|ed)|add(?:ed)?|load(?:ed)?|finish(?:ed)?|updat(?:e|ed)|suppl(?:y|ied))\b/i;
 const WEB_WITHDRAWAL_RE = /(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|then|actually)\s+)(?:(?:please|actually)\s*[:,]?\s+)*(?:(?:don['’]t|do\s+not)\s+do\s+(?:this|that|it)\b|wait|forget\s+(?:it|that|the\s+(?:web\s+)?search)|never\s*mind|(?:scratch|scrap)\s+(?:it|that)|(?:(?:cancel|abort|disregard)(?:\s+(?:it|that|this|the\s+(?:web\s+)?(?:search|lookup|request)))?)|hold\s+off)\s*(?:for\s+now)?\s*(?=[.!?;,:]|\r?\n|$)/i;
 // Asking whether somebody should look something up, or saying they'll check later,
@@ -1054,7 +1068,7 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
   if (webSearchControl(raw).off || SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) || WEB_CONTROL_PENDING.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
-      WEB_CONSENT_WITHDRAWN.test(raw) || WEB_PENDING_INPUT.test(raw) ||
+      withdrawsWebConsent(raw) || WEB_PENDING_INPUT.test(raw) ||
       WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_KNOWLEDGE_BASE.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
       /(?:^|[.!?;]\s*)(?:please\s+)?(?:not\s+today|postpone|delay)\s*(?=[.!?;]|$)/i.test(raw) ||
       WEB_TOPIC_RE.test(raw) && (WEB_WAIT_RE.test(raw) || INDIRECT_WEB_RE.test(raw) || BEFORE_COACH_LOOKUP.test(raw) ||

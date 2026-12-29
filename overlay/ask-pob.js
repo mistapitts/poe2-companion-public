@@ -128,11 +128,16 @@ function requestedPairMetric(question) {
   return null;
 }
 
+function measuredSetOf(reply) {
+  const value = reply.measuredWeaponSet ?? reply.weaponSet ?? reply.stats?.weaponSet ?? reply.activeWeaponSet;
+  return pickInt(typeof value === 'string' ? Number(value) : value, 3);
+}
+
 function isSkillEnabledOnWeaponSet(build, skillName, requestedSet) {
   const needle = measuredName(skillName);
   return (build?.skills || []).some(group =>
     group && group.enabled !== false && group.activeSkill?.enabled !== false &&
-    (!Array.isArray(group.weaponSets) || !group.weaponSets.length || group.weaponSets.includes(requestedSet)) &&
+    (!Array.isArray(group.weaponSets) || group.weaponSets.map(Number).includes(requestedSet)) &&
     [group.activeSkill?.name, ...(group.triggeredSkills || []), ...(group.gems || []).filter(g => g?.isSupport === false && g.enabled !== false).map(g => g.name)]
       .some(name => measuredName(name) === needle));
 }
@@ -142,12 +147,12 @@ function selectRequestedWeaponSetGroup(build, requestedSet, preferredIndices = [
   const enabled = skills.filter(group =>
     group && group.enabled !== false && group.activeSkill?.enabled !== false && pickInt(group.index, 100));
   const exclusive = enabled.filter(group => {
-    const sets = Array.isArray(group.weaponSets) ? group.weaponSets : [];
+    const sets = Array.isArray(group.weaponSets) ? group.weaponSets.map(Number) : [];
     return sets.includes(requestedSet) && (requestedSet === 3 ? sets.length === 1 : !sets.includes(requestedSet === 1 ? 2 : 1));
   });
   const matching = exclusive.length
     ? exclusive
-    : enabled.filter(group => Array.isArray(group.weaponSets) && group.weaponSets.includes(requestedSet));
+    : enabled.filter(group => Array.isArray(group.weaponSets) && group.weaponSets.map(Number).includes(requestedSet));
   if (!matching.length) return null;
   const indices = matching.map(group => group.index);
   const preferred = (Array.isArray(preferredIndices) ? preferredIndices : [])
@@ -166,10 +171,12 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
   if (!name || !engine?.getAvailability().available) return null;
   const rawBuild = loadBuild(name);
   if (!rawBuild?.rawXml || String(rawBuild.characterName || '').toLowerCase() !== name.toLowerCase()) return null;
-  const build = Array.isArray(rawBuild.skills)
-    ? rawBuild
-    : { ...rawBuild, skills: require('../hub/pob-parser').parsePobXml(rawBuild.rawXml)?.skills || [] };
+  const parsed = Array.isArray(rawBuild.skills) ? null : require('../hub/pob-parser').parsePobXml(rawBuild.rawXml);
+  const build = parsed ? { ...rawBuild, skills: parsed.skills, weaponSetCount: parsed.weaponSetCount } : rawBuild;
   const target = skillTarget(build, question);
+  // When the set itself is locked, let the worker resolve a duplicate
+  // skill on the saved set. An unscoped name can select the first copy.
+  const unavailableSet = target.requestedSet > Number(build.weaponSetCount);
   if (target.explicit && !target.name && !target.names?.length) return { error: 'unsupported_query' };
   const baseOptions = calculationOptions(build, getBuildSettings?.(name, config), context, question);
 
@@ -179,7 +186,7 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
     const unavailableNames = [];
     const queryNames = [];
     for (const skillName of target.names) {
-      if (target.requestedSet && !isSkillEnabledOnWeaponSet(build, skillName, target.requestedSet)) {
+      if (target.requestedSet && !unavailableSet && !isSkillEnabledOnWeaponSet(build, skillName, target.requestedSet)) {
         unavailableNames.push(skillName);
       } else {
         queryNames.push(skillName);
@@ -207,8 +214,10 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
         return { error: 'unsupported_query' };
       }
       if (target.requestedSet) {
-        if (skillReply.weaponSetApplied === false) appliedSet = false;
-        if (Number.isInteger(skillReply.activeWeaponSet)) measuredSet = skillReply.activeWeaponSet;
+        const actual = measuredSetOf(skillReply);
+        if (actual && measuredSet && actual !== measuredSet) return { error: 'unsupported_query' };
+        if (skillReply.weaponSetApplied === false || actual && actual !== target.requestedSet) appliedSet = false;
+        if (actual) measuredSet = actual;
       }
       if (pairMetric) {
         const metricVal = Number.isFinite(skillReply.stats?.[pairMetric.key]) ? skillReply.stats[pairMetric.key] : undefined;
@@ -270,7 +279,9 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
   const options = { ...baseOptions };
   let measuredRequestedSet = false;
   if (target.requestedSet) {
-    if (!target.name) {
+    if (unavailableSet) {
+      options.weaponSet = target.requestedSet;
+    } else if (!target.name) {
       const groupIdx = selectRequestedWeaponSetGroup(build, target.requestedSet, baseOptions.selectedSkillGroups);
       if (groupIdx) {
         options.selectedSkillGroups = [groupIdx];
@@ -304,9 +315,10 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
   if (target.name && reply.measuredSkill) result.measuredSkill = reply.measuredSkill;
   if (reply.stats?.primaryMetricLabel === 'Avg Hit') result.primaryMetricLabel = 'Avg Hit';
   if (target.requestedSet) {
-    const actualSet = Number.isInteger(reply.activeWeaponSet) ? reply.activeWeaponSet : undefined;
+    const actualSet = measuredSetOf(reply);
     result.requestedWeaponSet = target.requestedSet;
-    if (reply.weaponSetApplied === false) {
+    if (reply.weaponSetApplied === false || target.requestedSet > Number(reply.weaponSetCount) ||
+        measuredRequestedSet && actualSet && actualSet !== target.requestedSet) {
       result.weaponSetApplied = false;
       if (actualSet) result.measuredWeaponSet = actualSet;
       result.scenarioNote = actualSet
@@ -316,6 +328,9 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
       result.activeWeaponSet = target.requestedSet;
       result.measuredWeaponSet = actualSet || target.requestedSet;
     } else {
+      // The saved skill was queried without a set override. Its numbers
+      // cannot verify the set that the player requested.
+      result.weaponSetApplied = false;
       if (actualSet) result.measuredWeaponSet = actualSet;
       result.scenarioNote = `No enabled skill could be selected for weapon set ${target.requestedSet}; these are the saved setup numbers.`;
     }

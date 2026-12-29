@@ -691,7 +691,7 @@ function buildRedactedCoachBugBundle({ build, verification, lookups, changes, ac
 module.exports = {
   applyCoachHabitCorrection, normalizeLocalMechanicNotes, applyLocalMechanicCorrection,
   formatLocalMechanicNotes, buildRedactedCoachBugBundle, detectStaleCharacterGoal,
-  normalizeCharacterMemory, applyMemoryOps, isGoalRecord, formatMandatoryMemoryBlock,
+  normalizeCharacterMemory, mergeHabitNotes, applyMemoryOps, isGoalRecord, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
   sanitizeCoreProfilePatch, applyCoreProfilePatch, upsertFeatureAnswer,
 };

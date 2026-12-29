@@ -224,6 +224,11 @@ function resolveHeadlessAssetsDir() {
   return null;
 }
 
+function weaponSetOption(req) {
+  if (typeof req.weaponSet !== 'number' && typeof req.weaponSet !== 'string') return {};
+  return [1, 2, 3].includes(Number(req.weaponSet)) ? { weaponSet: Number(req.weaponSet) } : {};
+}
+
 class Pob2HeadlessEngine {
   constructor() {
     this.proc = null;
@@ -675,7 +680,7 @@ if ($rc -ne 0) {
       cmd: 'COACH_SYNERGY_SCAN', xml, characterName: opts.characterName || '',
       slimMode: opts.slimMode === true, socketGroupIndex: group,
       selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
-      weaponSet: Number.isInteger(opts.weaponSet) && opts.weaponSet >= 1 && opts.weaponSet <= 3 ? opts.weaponSet : undefined,
+      ...weaponSetOption(opts),
       farmingGoal: opts.farmingGoal, waystoneTier: opts.waystoneTier,
       campaignAct: opts.campaignAct, liveCharLevel: opts.liveCharLevel,
       resistancePenalty: opts.endgameResPenalty === true ? -60 : undefined,
@@ -700,9 +705,10 @@ if ($rc -ne 0) {
     }, 55000));
   }
 
-  async simulateItem(xml, { slot = '', itemText = '', characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+  async simulateItem(xml, { weaponSet, slot = '', itemText = '', characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     return withLeftOutWarning(await this.sendCommand({
       cmd: 'SIMULATE_ITEM',
+      ...weaponSetOption({ weaponSet }),
       xml,
       slot,
       itemText: sanitizePoe2ItemTextForPob(itemText),
@@ -716,7 +722,7 @@ if ($rc -ne 0) {
     }, 25000));
   }
 
-  async simulateBundle(xml, { items = [], characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+  async simulateBundle(xml, { weaponSet, items = [], characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     const cleanItems = [items || []].flat().map((it) => ({
       ...it,
       itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
@@ -725,6 +731,7 @@ if ($rc -ne 0) {
     if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
     const res = await this.sendCommand({
       cmd: 'SIMULATE_BUNDLE',
+      ...weaponSetOption({ weaponSet }),
       xml,
       items: cleanItems,
       characterName,
@@ -753,7 +760,7 @@ if ($rc -ne 0) {
     const gemChanges = (req.gemChanges || []).map(normalizeGemChange);
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
-      ...([1,2,3].includes(req.weaponSet) ? {weaponSet:req.weaponSet} : {}),
+      ...weaponSetOption(req),
       xml,
       addNodeNames: (req.addNodeNames || []).filter((name) => name.trim()),
       removeNodeNames: (req.removeNodeNames || []).filter((name) => name.trim()),
@@ -799,7 +806,7 @@ if ($rc -ne 0) {
       unallocatedOnly: Boolean(req.unallocatedOnly),
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
       ...(typeof req.exactSkill === 'string' && req.exactSkill.length <= 100 ? { exactSkill: req.exactSkill } : {}),
-      ...(Number.isInteger(Number(req.weaponSet)) && Number(req.weaponSet) >= 1 && Number(req.weaponSet) <= 3 ? { weaponSet: Number(req.weaponSet) } : {}),
+      ...weaponSetOption(req),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,

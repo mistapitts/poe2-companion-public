@@ -619,7 +619,18 @@ test('RC2 #1 & #2: Real headless PoB2 prioritizes active skills over supports, h
   assert.match(advisor, /countMatchingEnabledGroups/);
   assert.match(advisor, /hasExplicitRequestTarget/);
   assert.match(advisor, /Number\.isInteger\(Number\(sr\.skillGroupIndex\)\)/);
-  assert.match(advisor, /qType === 'skills' \|\| \(qType === 'stats' && Boolean\(explicitExact\)\)/);
+  const begin = advisor.indexOf('const querySelectedGroups = hasExplicitRequestTarget');
+  const end = advisor.indexOf('const qRes = await api.pobEngineQuery', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const select = new Function('qType', 'explicitExact', 'requested', 'hasExplicitRequestTarget',
+    'sr', 'resolveSimSkillTargets', 'turnSelectedSkillGroups', advisor.slice(begin, end) + 'return querySelectedGroups;');
+  const groups = (kind, exact, set, explicit = false) =>
+    select(kind, exact, set, explicit, {}, (_, fallback) => fallback.length ? fallback : [3], [1]);
+  assert.equal(groups('skills'), undefined);
+  assert.equal(groups('stats', 'Arc'), undefined);
+  assert.equal(groups('stats', '', 2), undefined);
+  assert.deepEqual(groups('stats'), [1]);
+  assert.deepEqual(groups('stats', 'Arc', 2, true), [3]);
 });
 
 test('RC2 #3: POB_PARSER_VERSION bumped to 15 so v14 saved builds re-parse and restore Bonded runes on load', () => {

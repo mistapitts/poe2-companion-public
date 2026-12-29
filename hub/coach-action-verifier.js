@@ -704,7 +704,7 @@ function findCatalogGems(text) {
 const UNKNOWN_LEVEL_PREFIX=/^(?:[-+\u2022>]\s*)?(?:the\s+)?(.{1,100}?)\s*$/iu;
 const GEM_LABEL=/^["'“‘]?\p{Lu}[\p{L}\p{N}’'-]*(?:\s+(?:of|the|and|for|in|[\p{Lu}\p{N}][\p{L}\p{N}’'-]*)){0,8}["'”’]?$/u;
 const UNKNOWN_GEM_LEVEL_TARGET=new RegExp(String.raw`^(.{1,100}?)\s+(?:at|(?:up\s+)?to)\s+(?:gem\s+)?(?:level\s+)?`+LEVEL_NUMBER,'iu');
-const GEM_SET_EDIT=/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?(?:(restrict|limit|move|reassign|switch|assign)\s+(.{1,100}?)\s+(?:only\s+)?to\s+(.{1,60})|(disable)\s+(.{1,100}?)\s+(?:on|for)\s+(.{1,60}))$/i;
+const GEM_SET_EDIT=/^\s*(?:(?:[-+*•>]|\d{1,2}[.)])\s+)?(?:(restrict|limit|move|reassign|switch|assign)\s+(.{1,100}?)\s+(?:only\s+)?to\s+(.{1,60})|(disable|deactivate|uncheck|untick|(?:turn|switch|toggle)(?=\s+(?:.{1,100}?\s+)?off\b)(?:\s+off)?)\s+(.{1,100}?)\s+(?:on|for|in)\s+(.{1,60}))$/i;
 const ADVISORY_PASSIVE_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:(?:i|we|you)\s+(?:would|should)\s+)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|tak(?:e|ing)|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s+(?:as|for)\s+(?:(?:your|the|a|our)\s+)?(?:(?:new|next|first|upcoming|recommended)\s+)?(?:passives?(?:\s+points?)?|notables?|nodes?|keystones?|allocations?)\s*[.!?]?$/i;
 // Bare "take <passive>" keeps the ordinary unstructured-advice classification.
 const BARE_ADVISORY_CHOICE=/^\s*(?:[-+*>\u2022]\s*)?(?:go(?:ing)?\s+with|opt(?:ing)?\s+for|choos(?:e|ing)|pick(?:ing)?|grab(?:bing)?)\s+([^.!?;,]{1,120}?)\s*[.!?]?$/i;
@@ -713,11 +713,13 @@ const passivePriorityOf=value=>{
   return PASSIVE_INTRO.exec(text) || ADVISORY_PASSIVE_CHOICE.exec(text) || PASSIVE_PRIORITY_FRONT.exec(text) || PASSIVE_PRIORITY_BACK.exec(text);
 };
 const HEADER_ACTION=/^(?:refund|unallocate|deallocate|unspec|allocate|add|remove|drop|take|raise|upgrade|equip|replace|buy|swap|use|socket|slot)(?:\s+(?:passive|notable|keystone|node|item|gear|gem|skill))?\s*:?\s*$/i;
-const INSTRUCTION_BOUNDARY=/[.!?](?=\s)|;\s*|,\s*(?:but|however|rather|instead|just|only)\b\s*[:,]?\s*/i;
-function* adviceClauses(text,sectionSets,{bullet=false,list=false,fixedSets=false}={}) {
+const INSTRUCTION_BOUNDARY=/\b(?:and|then)\s+(?=(?:disable|deactivate|uncheck|untick|turn|switch|toggle)\b)|[.!?](?=\s)|;\s*|,\s*(?:but|however|rather|instead|just|only)\b\s*[:,]?\s*/i;
+function* adviceClauses(text,sectionSets,{bullet=false,list=false,fixedSets=false,previous=''}={}) {
   for (const part of text.split(INSTRUCTION_BOUNDARY)) {
     if (!part.trim()) continue;
     const compact=normalizeAdvisoryActions(part);
+    const antecedent=previous;
+    previous=compact;
     const gemText=normalizeGemAdvice(compact);
     if (RECENT_VERB.test(compact) || GEM_LEVEL_ITEM.test(gemText) || GEM_EQUIP_VERB.test(gemText) && GEM_LEVEL_PAREN.test(gemText) ||
         compact.includes('→') || LEVEL_DIRECTION.test(gemText) || LEVEL_ASSERTION.test(gemText) || GEM_MARKED_LEVEL.test(gemText) ||
@@ -735,7 +737,7 @@ function* adviceClauses(text,sectionSets,{bullet=false,list=false,fixedSets=fals
         if (NEGATED.test(safe)) continue;
         const sets=namedWeaponSets(safe);
         if (!fixedSets && sets.length) scopedSets=sets;
-        yield {safe,list,bullet,requestedSets:scopedSets};
+        yield {safe,list,bullet,requestedSets:scopedSets,antecedent};
       }
     }
   }
@@ -854,7 +856,7 @@ function* answerInstructions(lines) {
         !depth && !bullet && !SET_TOPIC_HEADING.test(original) && /^[^.!?]{1,80}:$/.test(original) && !RECENT_VERB.test(original))) {sectionSets=[];headingDepth=0;}
     if (isHeading) {upgrading=true;continue;}
     if (!bullet) upgrading=false;
-    for (const instruction of adviceClauses(original,sectionSets,{bullet,list:upgrading&&bullet}))
+    for (const instruction of adviceClauses(original,sectionSets,{bullet,list:upgrading&&bullet,previous:lines[lineIndex-1]}))
       yield {...instruction,passiveSection:passiveSection || Boolean(inlinePassive)};
     // An explicit command can introduce a list without a Markdown heading.
     if (!NEGATED.test(original) && GEM_LEVEL_COMMAND.test(original) &&
@@ -890,7 +892,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
     for (const set of requestedSets) structuralSets.add(set);
     if (!required.length || required.some(([kind,node])=>!measuredPassive(kind,node))) unverifiedPassives=true;
   };
-  for (const {safe,list,bullet,table,tableGear,passive,passiveSection,requestedSets} of answerInstructions(unwrapAdviceLines(lines))) {
+  for (const {safe,list,bullet,table,tableGear,passive,passiveSection,requestedSets,antecedent} of answerInstructions(unwrapAdviceLines(lines))) {
     if (passive) {
       const required=[];
       for (const [kind,text] of [['passive_remove',passive.remove],['passive_add',passive.add]]) {
@@ -916,7 +918,18 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
     // mention (including "Set 1 only has ...") cannot match this command.
     const setEdit=GEM_SET_EDIT.exec(safe);
     if (setEdit) {
-      const gem=(setEdit[2] || setEdit[5]).trim().replace(/^(?:your|the)\s+|\s+gem$/gi,'');
+      const object=(setEdit[2] || setEdit[5]).trim();
+      if (/^(?:turn|switch|toggle)$/i.test(setEdit[4]) && !/\s+off$/i.test(object)) continue;
+      const target=object.replace(/\s+off$/i,'');
+      let gem=target.replace(/^(?:your|the)\s+|\s+gem$/gi,'');
+      // Only a complete pronoun object can take its name from the preceding
+      // instruction. A different skill or category supplies its own object.
+      if (setEdit[4] && /^(?:it|(?:that|this|the)\s+(?:gem|skill))$/i.test(target)) {
+        const prior=antecedent || '';
+        const named=gemNames.filter(name=>mentions(prior,name));
+        if (named.length!==1) continue;
+        gem=named[0];
+      }
       const scope=(setEdit[3] || setEdit[6]).trim().replace(/(?:\s+only)?[.!?]?$/i,'');
       if (gemNames.some(name=>key(name)===key(gem)) && WEAPON_SET_HEADING.test(scope)) {
         const sets=namedWeaponSets(scope);
@@ -1924,7 +1937,8 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
             ' is available after the checked plan.';
           warn('gem_attribute_shortfall',action.name+' at level '+action.level+
             (adaptive?' needs a highest attribute of '+required:' needs '+required+' '+label)+
-            '; '+available+evidence+where,{targetLevel:action.level,attribute:attr,required,available});
+            '; '+available+evidence+where,{targetLevel:action.level,attribute:attr,required,available,
+              ...(assigned.length?{weaponSet:set}:{})});
         }
       }
       // An unidentified replacement can cost attributes just as a known one can.

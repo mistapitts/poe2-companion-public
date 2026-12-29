@@ -62,6 +62,7 @@ test('Ch5C-2: askSnapshot guards unavailable weapon set 3, set-locked single ski
   const sparkSet2 = await askSnapshot({ question: 'What is my Spark DPS with weapon set 2?', characterName: 'SetHero' }, deps);
   assert.equal(calls.at(-1).weaponSet, undefined);
   assert.equal(sparkSet2.activeWeaponSet, undefined);
+  assert.equal(sparkSet2.weaponSetApplied, false);
   assert.equal(sparkSet2.requestedWeaponSet, 2);
   assert.match(sparkSet2.scenarioNote, /saved setup numbers/i);
 
@@ -86,6 +87,22 @@ test('Ch5C-2: askSnapshot guards unavailable weapon set 3, set-locked single ski
   assert.doesNotMatch(snapshotText(set3), /Weapon set: 3/i);
 
   // Astra RC2 P2-4: Two-skill non-DPS metric preservation (cast speed, average hit, crit chance)
+  // A locked set is different from a disabled gem on a usable set. Let the
+  // worker choose between duplicate skills using the saved weapon set.
+  const locked={...build,weaponSetCount:2,activeWeaponSet:2,skills:[1,2].map(index=>({
+    index,enabled:true,weaponSets:[String(index)],activeSkill:{name:'Arc',enabled:true},
+  }))};
+  const fallback=await askSnapshot({question:'What is my Arc DPS on weapon set 3?',characterName:'SetHero'},{
+    ...deps,loadBuild:()=>locked,engine:{...deps.engine,queryPobData:async (_xml,opts)=>{
+      assert.equal(opts.weaponSet,3);
+      return {ok:true,measuredSkill:'Arc',activeWeaponSet:1,measuredWeaponSet:'2',weaponSetCount:2,
+        weaponSetApplied:false,stats:{combinedDps:427.3}};
+    }},
+  });
+  assert.equal(fallback.weaponSetApplied,false);
+  assert.equal(fallback.measuredWeaponSet,2);
+  assert.equal(fallback.activeWeaponSet,undefined);
+
   const castPair = await askSnapshot({ question: 'What is my cast speed with Spark and Comet?', characterName: 'SetHero' }, deps);
   assert.equal(snapshotText(castPair), 'Spark Skill uses per second: 2.5; Comet Skill uses per second: 1.2');
 

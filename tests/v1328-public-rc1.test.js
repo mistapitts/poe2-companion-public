@@ -267,8 +267,10 @@ test('public headless PoB2 obtains a real saved-build stat without launching its
     const lab = await engine.runLabReport(duplicate, { includeAnoints: false });
     const simulation = await engine.simulateWhatIf(duplicate, { items: [{ slot: 'Ring 1', itemText: ring }] });
     for (const result of [warnings, lab, simulation]) {
-      assert.ok(result.ok && result.warnings?.some(w => /jewel limit.*The Adorned/i.test(w)),
-        JSON.stringify({ ok: result.ok, error: result.error, warnings: result.warnings }));
+      // RC9 keeps the limit warning visible while withholding the saved item's name.
+      assert.ok(result.ok, result.error);
+      assert.equal(result.warnings?.[0], 'Jewel or equipment limit exceeded.');
+      assert.doesNotMatch(result.warnings.join(' '), /The Adorned/i);
     }
   } finally { await engine.stop(); }
 });

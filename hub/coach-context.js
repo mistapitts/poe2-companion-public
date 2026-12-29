@@ -194,6 +194,31 @@ function allocatedNotables(build,active) {
   return rows;
 }
 
+function groupGemsInSet(group, set) {
+  const sockets=array(group?.gems);
+  const listed=[group?.activeSkill,...sockets,...array(group?.otherActiveGems),...array(group?.supports)].filter(Boolean);
+  const labelOf=gem=>nameKey(typeof gem==='string' ? gem : gem?.name || gem?.label);
+  const restricted=gem=>Array.isArray(gem?.weaponSets) || gem?.weaponSet || gem?.slot;
+  const enabled=gem=>gem?.enabled!==false && gem?.active!==false && gem?.weaponSetActive!==false;
+  // Bare names and the primary display row can alias a socket. Only a real
+  // copy can override another copy's set restriction or disabled state.
+  const known=new Set(), active=new Set();
+  for (const gem of listed) {
+    const label=labelOf(gem);
+    if (!label || !plain(gem)) continue;
+    if (restricted(gem) || !enabled(gem) || gem.enabled===true && sockets.includes(gem)) {
+      known.add(label);
+      if (enabled(gem) && onWeaponSet(gem,set)) active.add(label);
+    }
+  }
+  const works=gem=>enabled(gem) && onWeaponSet(gem,set) && (!known.has(labelOf(gem)) || active.has(labelOf(gem)));
+  const supportNames=new Set([...array(group?.supports),...listed.filter(gem=>gem.isSupport===true)].map(labelOf));
+  // A support does nothing while every skill of its group belongs to another weapon set.
+  const skills=listed.filter(gem=>!supportNames.has(labelOf(gem)) && (typeof gem==='string' || gem===group.activeSkill || gem.isSupport===false));
+  const hasSkill=!skills.length || skills.some(works);
+  return {listed, isUsable:gem=>works(gem) && (hasSkill || !supportNames.has(labelOf(gem))), hasSkill};
+}
+
 function activeSourcesForBuild(build) {
   const names = [];
   const append = value => {
@@ -208,26 +233,8 @@ function activeSourcesForBuild(build) {
   for (const group of array(build?.skills)) {
     if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
         !onWeaponSet(group,activeSet)) continue;
-    const members=[group?.activeSkill,...array(group?.gems),...array(group?.supports),...array(group?.otherActiveGems)];
-    const supportNames=new Set([...array(group?.supports),...members.filter(gem=>gem?.isSupport===true)]
-      .map(gem=>nameKey(typeof gem==='string'?gem:gem?.name || gem?.label)).filter(Boolean));
-    const rated=new Map();
-    for (const gem of members) {
-      if (!plain(gem)) continue;
-      const id=nameKey(gem.name || gem.label);
-      if (!id) continue;
-      const allowed=gem.enabled!==false && gem.active!==false && gem.weaponSetActive!==false && onWeaponSet(gem,activeSet);
-      rated.set(id,allowed && rated.get(id)!==false);
-    }
-    const nameOfMember=gem=>nameKey(typeof gem==='string'?gem:gem?.name || gem?.label);
-    const isSupport=gem=>gem?.isSupport!==false && supportNames.has(nameOfMember(gem));
-    const activeGems=[group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)]
-      .filter(gem=>nameOfMember(gem) && !isSupport(gem));
-    const allowed=gem=>Boolean(nameOfMember(gem) && rated.get(nameOfMember(gem))!==false && onWeaponSet(gem,activeSet));
-    const hasActiveLink=!activeGems.length || activeGems.some(allowed);
-    for (const gem of members) {
-      if (allowed(gem) && (!isSupport(gem) || hasActiveLink)) append(gem);
-    }
+    const {listed,isUsable,hasSkill}=groupGemsInSet(group,activeSet);
+    if (hasSkill) for (const gem of listed) if (isUsable(gem)) append(gem);
   }
   const passiveIsActive=activePassiveFilter(build);
   for (const row of allocatedNotables(build,passiveIsActive)) append(row);
@@ -409,8 +416,8 @@ function collectSkillGroups(rows, source) {
     }
   }
 }
-const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets:
-  [1,2,3].includes(value?.weaponSet)?[value.weaponSet]:null;
+const coachSetList=value=>Array.isArray(value?.weaponSets)?value.weaponSets.map(Number):
+  [1,2,3].includes(Number(value?.weaponSet))?[Number(value.weaponSet)]:null;
 function mergeCoachGems(saved,incoming) {
   return mergeGemCopies(saved,incoming,nameKey,(prior,gem)=>{
     const before=coachSetList(prior), after=coachSetList(gem);
@@ -500,7 +507,7 @@ function withVerifiedQueries(build, requests, submitted) {
       const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;
       const active=Number(build.measuredWeaponSet ?? build.activeWeaponSet ?? 1);
       if (result?.fallback===true || result?.measured===false || result?.weaponSetApplied===false || set!==undefined && set!==active ||
-          request.weaponSet!==undefined && (request.weaponSet!==active || set!==active || result?.weaponSetApplied!==true)) return [];
+          request.weaponSet!==undefined && (Number(request.weaponSet)!==active || set!==active || result?.weaponSetApplied!==true)) return [];
     }
     return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&
       result.label===String(request.label || request.queryType).slice(0,80) && (submittedOwner==null || measuredOwner && measuredOwner===owner) ? [{type,result}] : [];
@@ -593,7 +600,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     // A partial import may not name the worker's source, but a source that the
     // build explicitly places on another set cannot satisfy the evaluated set.
     return !known.length || known.some(({group,gem})=>group?.enabled!==false && group?.active!==false &&
-      group?.isMetaGroup!==true && gem?.enabled!==false && onWeaponSet(group,weaponSet) && onWeaponSet(gem,weaponSet));
+      group?.isMetaGroup!==true && group.weaponSetActive!==false && onWeaponSet(group,weaponSet) && groupGemsInSet(group,weaponSet).isUsable(gem));
   };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
     characterKey(scan.character)===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
@@ -608,10 +615,11 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
         !onWeaponSet(group,weaponSet)) continue;
     const primary = group.activeSkill;
     const gems = [primary, ...array(group.gems), ...array(group.otherActiveGems)].filter(plain);
+    const {isUsable}=groupGemsInSet(group,weaponSet);
     const supports=activeLinkedSupports(group,weaponSet);
     const triggered = new Set(array(group.triggeredSkills).map(nameKey));
     for (const gem of gems) {
-      if (gem.isSupport || gem.enabled === false || !gamePack.wordingRules.isSelfUsed(gem) ||
+      if (gem.isSupport || !isUsable(gem) || !gamePack.wordingRules.isSelfUsed(gem) ||
           !onWeaponSet(gem,weaponSet) || triggered.has(nameKey(gem.name)) ||
           (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
       const tags = new Set((array(gem.tags).length ? gem.tags : knownSkillTags(gem.name)).map(nameKey));
