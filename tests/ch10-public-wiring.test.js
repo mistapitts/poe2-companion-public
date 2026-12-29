@@ -2618,9 +2618,13 @@ test('RC15-08 separate Lab rows fill confirmed allocated passive wording, not st
   assert.match(current,/Crystal Elixir — no_source_found/);
   assert.match(current,/Focused Thrust — disputed_check_needed/);
   assert.doesNotMatch(current,/Short Temper — /);
-  assert.doesNotMatch(await query(own,{...pobLab,characterName:'Other Fixture'}),/Crystal Elixir — /);
-  assert.doesNotMatch(await query(own,{...pobLab,importedAt:'2025-01-01T00:00:00Z'}),/Crystal Elixir — /);
-  assert.doesNotMatch(await query(own,{...pobLab,importedAt:null}),/Crystal Elixir — /);
+  // A stale Lab cannot override an allocated node's offline wording.
+  const stale={...pobLab,allocatedPassives:[{...pobLab.allocatedPassives[0],stats:['No conditional effect']}]};
+  for (const lab of [{...stale,characterName:'Other Fixture'},{...stale,importedAt:'2025-01-01T00:00:00Z'},{...stale,importedAt:null}]) {
+    const offline=await query(own,lab);
+    assert.match(offline,/Crystal Elixir — no_source_found/);
+    assert.doesNotMatch(await query({...own,passiveNodes:[]},lab),/Crystal Elixir — /);
+  }
   const otherSet=await query({...own,weaponSetNodes:{2:[38895]}},pobLab);
   assert.doesNotMatch(otherSet,/Crystal Elixir — /);
   assert.match(otherSet,/Focused Thrust — disputed_check_needed/);
@@ -5049,6 +5053,20 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
     ["Don't access my saved build Flame.",[]],
     ["Don't access my saved build Flame. Explain my current gear.",[]],
     ["Don't send my saved build Flame to the AI.",[]],
+    ["Can I use Spark? (Don't send my saved build Flame to the AI.)",[]],
+    ["Don't look up my saved Flame build. Just explain my current gear.",[]],
+    ["I don't want my saved Flame build sent to the AI. Just explain my current gear.",[]],
+    ["Compare Flame and Storm. [Never let Flame be sent]",['Storm']],
+    ["Compare Flame and Storm — I'd rather not have Flame included.",['Storm']],
+    ["Compare Flame and Storm. Note: \"Do not have my saved Flame build loaded.\"",['Storm']],
+    ["Why isn't my build dealing as much damage as Storm?",['Storm']],
+    ["Why is my build not dealing as much damage as Storm?",['Storm']],
+    ["I don't want my saved Flame build sent; compare Storm",['Storm']],
+    ['Compare my Spark with Orb of Storms setup against my saved builds Storm and Flame',['Storm','Flame']],
+    ['Compare my Spark DPS to my previous Storm',['Storm']],
+    ['Compare my Spark and Orb of Storms setup with my saved build Storm.',['Storm']],
+    ['Compare my current Spark DPS to my saved builds Storm and Flame',['Storm','Flame']],
+    ['Our equipped Orb of Storms damage vs my saved build Spark',['Spark']],
     ["Compare my build to Storm. Don't send my saved build Flame to the AI.",['Storm']],
     ['Compare my current Spark and Orb of Storms setup to my saved build Storm.',['Storm']],
     ['Compare my current setup to my saved build Spark.',['Spark']],
@@ -5064,7 +5082,7 @@ test('RC28 saved names in refusals and current skill subjects never reach compar
       if (!opened.length) assert.equal(hub.catalogReads.length,reads,question);
       assert.deepEqual(hub.lookedUp.splice(0),opened,question);
       const prompt=promptOf(hub.calls.at(-1));
-      assert.doesNotMatch(prompt,/Compared with Flame \(/);
+      if (!opened.includes('Flame')) assert.doesNotMatch(prompt,/Compared with Flame \(/);
       if (!opened.length) assert.doesNotMatch(prompt,/\[Saved Build Comparison\]/);
       else assert.ok(prompt.includes('Compared with '+expected[0]+' ('),question);
     }
@@ -5175,4 +5193,129 @@ test('RC28 desktop and Hub use identical saved refusal and current subject rules
     return source.slice(start,end).split('\n').map(line=>line.trimStart()).join('\n');
   };
   assert.equal(rules('overlay/renderer/build-advisor.js'),rules('hub/coach-saved-diff.js'));
+});
+
+test('Search control labels and off states never enable a lookup on either build route',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const {coachWebConsent}=require('../hub/ai');
+  for (const question of [
+    'How do I improve Spark? Search the web for this question is unchecked.',
+    'Which supports should I use? Search the web for this question: off',
+    'Search the web for this question is NOT checked.',
+    'Search the web for this question',
+    '"Search the web for this question" is disabled.',
+    'Search the web for Spark. The web search toggle remains switched off.',
+    'Search the web for Spark. The checkbox: 0',
+  ]) {
+    assert.equal(coachWebConsent(question,true),false,question);
+    for (const route of ['/api/build/ask','/api/build/chat']) {
+      assert.equal((await hub.post(route,{build,question,webSearch:false})).status,200);
+      assert.equal(hub.calls.at(-1).tools,undefined,question);
+    }
+  }
+});
+
+test('RC29 mixed answers and quick questions verify the entire reply once',async t=>{
+  const question='Can I raise the curse?';
+  const hub=await makeHub(t,{response:{answer:'Keep your current gear.',
+    clarifyingQuestions:[{question:'Upgrade Elemental Weakness to level 18?',quickReplies:['Yes','No']}]}});
+  const result=await hub.ask({question});
+  assert.equal(result.recommendationBlocked,true);
+  assert.deepEqual(result.verificationWarnings.map(w=>[w.code,w.available,w.required]),[['gem_attribute_shortfall',75,90]]);
+  assert.match(result.answer,/Keep your current gear/);
+  assert.doesNotMatch(result.answer,/Upgrade Elemental Weakness to level 18\?/);
+  for (const response of [result,{...result,answer:'Keep your current gear.'}]) {
+    const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero')],answers:{'POST /api/build/chat':response}});
+    await ask(page,question);
+    const text=page.text('build-coach-thread');
+    assert.match(text,/Keep your current gear.*90 Intelligence.*75.*Upgrade Elemental Weakness.*Yes.*No/s);
+    assert.equal(text.match(/90 Intelligence/g)?.length,1);
+  }
+});
+
+test('RC29 measured unrelated passive additions retain allocated gem requirement rules',async t=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const change={kind:'passive_add',nodeName:'Ingenuity'};
+  const before={...proofBuild.stats,dex:175,int:75};
+  const own={...proofBuild,ascendClassName:'Gemling Legionnaire',passiveNodes:[53108],stats:before,skills:[rc13Curse(78,137)]};
+  const proof=planProof({changes:[change],before,after:{...before,int:100}});
+  const {result}=await askWithSims(t,{own,answer:'Allocate Ingenuity. Raise Elemental Weakness to level 18.',
+    changes:[change,{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}],
+    simulationResults:[proof],simRequests:[{kind:'whatif',label:proof.label,addNodeNames:['Ingenuity']}]});
+  assert.deepEqual(result.verificationWarnings,[]);
+  assert.equal(result.recommendationBlocked,false);
+  for (const verb of ['Reset','Respec']) {
+    const reset=verifyCoachRecommendations({build:own,answer:verb+' your passive tree. Raise Elemental Weakness to level 18.'});
+    assert.ok(reset.warnings.some(w=>w.code==='gem_attribute_shortfall'),verb);
+  }
+  for (const removed of [{nodeName:'Adaptive Capability'},{nodeId:53108}]) {
+    const checked=verifyCoachRecommendations({build:own,answer:'Raise Elemental Weakness to level 18.',
+      changes:[{kind:'passive_remove',...removed}]});
+    assert.ok(checked.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.required===137));
+  }
+  const reduced={...own,stats:{...before,int:132},passiveNodes:[3084],
+    allocatedPassives:[{id:3084,name:'Reduced Attribute Requirements',stats:['4% reduced Attribute Requirements']}]};
+  for (const [nodeName,short] of [['Ingenuity',false],['Reduced Attribute Requirements',true]]) {
+    const checked=verifyCoachRecommendations({build:reduced,answer:'Raise Elemental Weakness to level 18.',
+      changes:[{kind:'passive_remove',nodeName}]});
+    assert.equal(checked.warnings.some(w=>w.code==='gem_attribute_shortfall'),short,nodeName);
+  }
+});
+
+test('RC29 nested measured recovery losses make a higher life ring a trade-off',async t=>{
+  for (const [field,label] of [['lifeOnKill','Life on kill'],['manaOnHit','Mana on hit'],['esLeechRate','Energy Shield leech rate'],
+    ['lifeRegen','Life regeneration'],['esRechargeDelay','Energy Shield recharge delay']]) {
+    const proof=positiveRingProof();
+    const delay=field.endsWith('Delay');
+    proof.before.defense={recovery:{[field]:delay?1:50}};
+    proof.after.defense={recovery:{[field]:delay?2:0}};
+    const {result}=await askWithSims(t,{...ringPlan,answer:'Equip Better Band in Ring 1. This is a straight upgrade.',simulationResults:[proof]});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='net_swap_worse' && w.message.includes(label)),JSON.stringify(result.verificationWarnings));
+    assert.equal(result.recommendationBlocked,true);
+    assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+  }
+});
+
+test('RC29 XML allocations alone resolve bundled notables and conditional checks on the active set',()=>{
+  const {activeSourcesForBuild,formatCoachContext,buildConditionSatisfactionSummary}=require('../hub/coach-context');
+  const xml='<PathOfBuilding2><Build level="82" className="Witch"/><Tree><Spec nodes="44005,13844,9227,10201"/></Tree></PathOfBuilding2>';
+  const own=parsePobXml(xml,{overrideCharacterName:'Hero'});
+  const context=build=>formatCoachContext({build,question:'Which passives work?'});
+  for (const name of ['Casting Cascade','Growing Peril','Focused Thrust','Short Temper']) assert.ok(activeSourcesForBuild(own).includes(name));
+  for (const expected of [/Q03.*Casting Cascade/,/Q06.*Growing Peril/,/Short Temper.*no_source_found/,/Focused Thrust.*disputed_check_needed/]) {
+    assert.match(context(own),expected);
+    assert.doesNotMatch(context({...own,passiveNodes:[]}),expected);
+  }
+  const off={...own,activeWeaponSet:1,weaponSetNodes:{2:[10201,9227]}};
+  assert.deepEqual(buildConditionSatisfactionSummary(off),[]);
+});
+
+test('Saved refusal boundaries, indirect objects and target ranking agree across the Hub and renderer',()=>{
+  const matcher=require('../hub/coach-saved-diff');
+  const names=['Spark','Arc','Storm','Flame'];
+  const opts={currentBuildNames:['Spark','Arc'],savedBuildNames:names};
+  for (const verb of ['look at','look up','pull up','bring up','read from','refer to','grab','quote','copy','reference','search','scan','query']) {
+    assert.equal(matcher.refusesAllSavedBuilds("Don't "+verb+" my saved builds."),true,verb);
+    for (const [open,close] of [['(',')'],['[',']'],['{','}'],['Note: ',''],['— ',''],['– ',''],['- ',''],['"','"'],["'","'"]]) {
+      const question="Can I use Spark? "+open+"Don't "+verb+" my saved Flame build"+close;
+      assert.equal(matcher.hasSavedBuildReferenceIntent(question,opts),false,question);
+      assert.deepEqual(matcher.excludedSavedBuilds(question,names),['Flame'],question);
+    }
+  }
+  for (const verb of ['want','need','like','let','have','allow','permit','authorize','wish']) {
+    const indirect="I don't "+verb+' my saved Flame build shared with the AI.';
+    assert.equal(matcher.hasSavedBuildReferenceIntent(indirect,opts),false,indirect);
+    assert.deepEqual(matcher.findMentionedSavedBuilds('Compare Flame and Storm. '+indirect,names,opts),['Storm'],indirect);
+  }
+  assert.deepEqual(matcher.findMentionedSavedBuilds('Compare Spark and Arc to my saved builds Storm and Flame.',names,opts).slice(0,2),['Storm','Flame']);
+  const source=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n');
+  const hub=source('hub/coach-saved-diff.js'), ui=source('overlay/renderer/build-advisor.js');
+  for (const name of ['savedBuildReferences','savedComparisonParts','explicitSavedComparison','hasSavedBuildReferenceIntent','findMentionedSavedBuilds','matchSavedBuildNames']) {
+    const body=(text,indent)=>{
+      const start=text.indexOf('function '+name+'(');
+      assert.ok(start>=0,name);
+      return text.slice(start,text.indexOf('\n'+indent+'}',start)).split('\n').map(line=>line.trimStart()).join('\n');
+    };
+    assert.equal(body(hub,''),body(ui,'    '),name);
+  }
 });

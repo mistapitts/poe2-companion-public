@@ -18,6 +18,7 @@ const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbidde
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
 const { currentCoachBuildNames, needsSavedBuildCatalog, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
+const { recoveryStats } = require('./coach-recovery');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
@@ -3614,6 +3615,7 @@ function createLocalHubServer({
           'evadeChance','projectileEvadeChance','fireResMax','coldResMax','lightningResMax','chaosResMax',
           'speed','moveSpeedPct','manaCostPerSec','netManaRegen','manaNetRegen','manaDelta','hitChance','stunThreshold','ailmentThreshold']
           .flatMap(key=>Number.isFinite(source[key])?[[key,source[key]]]:[]));
+        Object.assign(result,recoveryStats(value));
         for (const field of ['chaosImmune','chaosInoculation']) if (typeof source[field]==='boolean') result[field]=source[field];
         // The worker may return the measured sustain numbers in its delta object.
         // costBefore/After there is per use, not mana cost per second.
@@ -4274,7 +4276,7 @@ Return STRICT JSON ONLY (no markdown fences):
               };
             })
         : [];
-      const advice=writtenAnswer || safeClarifying.map(c=>c.question).join('\n');
+      const advice=[writtenAnswer,...safeClarifying.map(c=>c.question)].filter(Boolean).join('\n');
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
       const proof = checkCoachTradeOff({ answer: advice ? [advice,...summaries].join('\n') : '', question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },

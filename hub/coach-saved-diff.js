@@ -43,16 +43,35 @@ function savedBuildReferences(question) {
   // if an earlier part of the same turn named them affirmatively.
   const text=masked.replace(REFUSED_SAVE_CLAUSE,
     (_whole,boundary,refusal)=>{excluded.push(refusal);return boundary+'\u0000';})
-    .replace(/(?:^|[\s,;]+)(?:not(?!\s+only\b)|without|except(?:\s+for)?|ignoring|ignores?|skipping|skip|omitting|omit|excluding|exclude|rather\s+than|instead\s+of)\s+([^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/gi,
-      (_whole,refusal)=>{excluded.push(refusal);return '\u0000';});
+    .replace(REFUSED_SAVE_OBJECT,
+      (whole,refusal)=>{
+        // In "not dealing as much damage as Storm", the negative modifies
+        // performance. The comparison itself is still affirmative.
+        if (/\bnot\s/i.test(whole.slice(0,whole.length-refusal.length)) && PARALLEL_COMPARISON.test(refusal)) return whole;
+        excluded.push(refusal);
+        return '\u0000';
+      });
   return {text,excluded};
 }
 
-const SAVE_REFUSAL=/(?:(?:do|does|did|would|will|should|must|can|may|might)\s+not|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}(?:(?:want|need|ask|allow|permit|authori[sz]e)\s+(?:you\s+)?(?:to\s+)?)?(?:load|open|read|use|compare|attach|include|review|look\s+at|reference|refer\s+to|access|send|share|upload|transmit|pass|give|forward|check|inspect|fetch|pull|show|mention|touch|expose)\b/.source;
-const REFUSED_SAVE_CLAUSE=new RegExp(String.raw`(^|[.!?;\r\n,]\s*|\s+\b(?:and|but|then)\s+)((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we)\s+)?(?:` + SAVE_REFUSAL +
-  String.raw`|(?:ignore|skip|omit|exclude|leave\s+out)\b)[^\r\n]*?)(?=[.!?](?:\s|$)|[\r\n]|$|[,;]?\s+\b(?:but|then|instead|and)\s+(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))`,'gi');
-const REFUSED_ALL_SAVES=new RegExp(String.raw`\b(?:no|without(?:\s+(?:using|loading|checking))?|` + SAVE_REFUSAL +
-  String.raw`|skip|ignore|omit|exclude|leave\s+out)\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'\u2018\u201c\[])|(?=\s*(?:[.,;!?]|$)))`,'i');
+// Match the decision at the head of a clause. An indirect decision takes the
+// entire object, regardless of the name, voice or tense of the following verb.
+const SAVE_ACTION=/(?:look\s+(?:at|up)|pull\s+up|bring\s+up|read\s+from|refer\s+to|access|send|share|upload|transmit|pass|give|forward|load|open|read|use|compare|attach|include|check|review|inspect|fetch|pull|show|mention|touch|expose|grab|quote|copy|reference|search|scan|query)\b/.source;
+const SAVE_INDIRECT=/(?:want|need|like|let|have|allow|permit|authori[sz]e|wish|ask)\b/.source;
+const SAVE_NEGATION=/(?:(?:do|does|did|would|will|should|must|can|may|might|could)\s+not|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can|couldn)['\u2019]t|cannot|never|avoid|(?:refuse|decline)\s+to|(?:would\s+)?rather\s+not)\s+(?:(?:ever|actually|really|just|please|still|now)\s+){0,3}/.source;
+const SAVE_REFUSAL=SAVE_NEGATION+'(?:'+SAVE_INDIRECT+'|'+SAVE_ACTION+')';
+const SAVE_CLAUSE_START=/(^|[.!?;,:()[\]{}"'‘’“”—–\r\n-]\s*|\s+\b(?:and|but|then)\s+)/.source;
+const SAVE_CLAUSE_END=/(?=[.!?](?:\s|$|[)\]}"'’”])|[)\]}\r\n]|["'’”](?=\s*(?:[.!?;,)]+|$))|$|(?:[,;]\s*|\s+\b(?:but|then|instead|and)\s+)(?=(?:please\s+)?(?:compare|explain|review|show|use|check)\b))/.source;
+// Keep paired brackets inside a label. A closing delimiter outside it ends the refusal.
+const SAVE_CLAUSE_BODY=/(?:\[[^\]\r\n]*\]|[^\r\n])*?/.source;
+const REFUSED_SAVE_CLAUSE=new RegExp(SAVE_CLAUSE_START+
+  String.raw`((?:[-*>\u2022]\s*)?(?:(?:please|actually|just)\s+)*(?:(?:i|we|you)(?:['’]d)?\s+)?(?:`+
+  SAVE_REFUSAL+ String.raw`|(?:ignore|skip|omit|exclude|leave\s+out)\b)`+SAVE_CLAUSE_BODY+')'+SAVE_CLAUSE_END,'gi');
+const REFUSED_SAVE_OBJECT=new RegExp(/(?:^|[\s,;([{:"'‘“—–-]+)(?:not(?!\s+only\b)|without|except(?:\s+for)?|ignoring|ignores?|skipping|skip|omitting|omit|excluding|exclude|rather\s+than|instead\s+of)\s+/.source+
+  '('+SAVE_CLAUSE_BODY+')'+SAVE_CLAUSE_END,'gi');
+const REFUSED_ALL_SAVES=new RegExp(String.raw`\b(?:no|without(?:\s+(?:using|loading|checking))?|skip|ignore|omit|exclude|leave\s+out|`+
+  SAVE_NEGATION+'(?:'+SAVE_ACTION+'|'+SAVE_INDIRECT+'(?:\\s+(?:you\\s+)?(?:to\\s+)?'+SAVE_ACTION+')?))'+
+  /\s+(?:(?:any|all|of|the|my|our|other|previously)\s+)*saved\s+(?:build|character)(?:s\b(?!\s+(?:called|named|titled|labelled|labeled)\b|\s+["'‘“\[])|(?=\s*(?:[.,;!?)\]}"'’”]|$)))/.source,'i');
 
 function refusesAllSavedBuilds(question) {
   return typeof question==='string' && REFUSED_ALL_SAVES.test(question.normalize('NFKC'));
@@ -69,9 +88,48 @@ function withoutCombatMatchup(text) {
 const SAVE_EXCLUSION=new RegExp('\\b'+SAVE_REFUSAL,'i');
 const isSaveExclusion=part=>SAVE_EXCLUSION.test(part) || /\b(?:saved\s+(?:[\p{L}\p{N}_'\u2019-]+\s+){0,5}(?:builds?|characters?|saves?)|saves?\s+(?:called|named|titled|labelled|labeled))\b/iu.test(part);
 
-// Mask only the subject. A skill may appear again as the explicitly named comparison target.
+const SAVE_QUALIFIER=/\b(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another|(?:builds?|characters?|saves?)\s+(?:called|named))\b/i;
+const PARALLEL_COMPARISON=/\bas\s+(?:much|many|little|few)\b[^.!?;\r\n]*?\bas\b/i;
+
+// Separate the subject from the target before resolving names. A connector
+// introducing a qualified save outranks one inside the subject ("Spark with
+// Orb of Storms against my saved build"). A name can occur on both sides.
+function savedComparisonParts(text) {
+  const parts=[];
+  for (const clause of text.matchAll(/(?:\bvs\.|[^.!?\r\n\u0000])+/gi)) {
+    const value=clause[0];
+    const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
+    const left=compare ? value.slice(compare.index+compare[0].length) : value;
+    const start=clause.index+value.length-left.length;
+    const separator=compare ? /\b(?:to|with|against|vs|versus|from)\b\.?/gi : /\b(?:vs|versus|against)\b\.?/gi;
+    const connectors=[...left.matchAll(separator)];
+    const qualified=connectors.find(hit=>{
+      const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a)\s+)?/i,'');
+      return tail.search(SAVE_QUALIFIER)===0;
+    });
+    const split=qualified || connectors[0] || PARALLEL_COMPARISON.exec(left);
+    const subject=left.slice(0,split?.index);
+    const possessive=/\b(?:my|our|this|current|equipped|active|live)\b/i.exec(subject);
+    const current=possessive && !SAVE_QUALIFIER.test(subject);
+    const right=split ? split.index+split[0].length : left.length;
+    const localTarget=/^\s*(?:my|our|this|current|equipped|active|live)\b/i.test(left.slice(right));
+    const target=qualified || split && !localTarget && (current || compare && /^\s*(?:my|our|this)\b/i.test(left));
+    parts.push({start,end:start+left.length,
+      subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start+possessive.index : Infinity,
+      subjectEnd:start+(split?.index ?? left.length),
+      targetStart:target ? start+right : Infinity});
+  }
+  return parts;
+}
+
 function savedComparisonTargets(text) {
-  return text.replace(/\bcurrent\s+(?:(?!(?:setup|build|character|gear|skills?|to|with|against|vs|versus|saved|previous)\b)[\p{L}\p{N}_'’+,&-]+\s+){1,20}(?:setup|build|character|gear|skills?)\b/giu,'\u0000');
+  let result='', offset=0;
+  for (const {subjectStart,subjectEnd} of savedComparisonParts(text)) {
+    if (subjectStart>=subjectEnd) continue;
+    result+=text.slice(offset,subjectStart)+'\u0000';
+    offset=subjectEnd;
+  }
+  return result+text.slice(offset);
 }
 
 function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
@@ -82,7 +140,8 @@ function explicitSavedComparison(text,excluded,savedBuildNames=[]) {
   const namedSave=/\b(?:saves?|characters?|builds?|snapshots?)\s+(?:called|named|titled|labelled|labeled)\s+['"\u2018\u201c\[]?[\p{L}\p{N}]/iu.test(text);
   // "My build" alone is not consent. It must be an operand in the comparison.
   const buildOperand=/\bcompar(?:e|ing)\s+(?:(?:with|to|against)\s+|(?:(?:my|your|the|this|our)\s+)?(?:current\s+)?(?:build|character|setup)\s+(?:with|to|against|and)\b)|\b(?:vs\.?|versus|against)\s+(?:(?:my|the|this|our)\s+)?(?:current\s+)?(?:build|character)\b|\b(?:my|our|current)\s+(?:current\s+)?(?:build|character)\s+(?:vs\.?|versus|against)\b/i.test(text);
-  return excludesSave || namedSave || explicitSave.test(text) || buildComparison || pastChangeComparison.test(text) || buildOperand;
+  return savedComparisonParts(text).some(part=>Number.isFinite(part.targetStart)) ||
+    excludesSave || namedSave || explicitSave.test(text) || buildComparison || pastChangeComparison.test(text) || buildOperand;
 }
 
 function isCurrentBuildComparison(question,currentBuildNames,savedBuildNames) {
@@ -137,14 +196,26 @@ function excludedSavedBuilds(question,savedBuildNames) {
 
 function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
   if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
-  const {text,excluded}=savedBuildReferences(question);
+  const {text}=savedBuildReferences(question);
   const refused=new Set(excludedSavedBuilds(question,savedBuildNames));
-  const current=explicitSavedComparison(withoutCombatMatchup(text),excluded,savedBuildNames) ? null
-    : new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
-  return matchSavedBuildNames(savedComparisonTargets(text),savedBuildNames).filter(name=>!refused.has(name) && !current?.has(coachComparisonName(name)));
+  const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
+  const asked=text.toLowerCase().replace(/[\r\n]/g,'\u0000').replace(/\s+/g,' ');
+  const parts=savedComparisonParts(asked);
+  // Rank each occurrence after resolving overlapping labels. A later explicit
+  // mention can promote a name, but a refusal vetoes every occurrence.
+  const tiers=[new Set(),new Set(),new Set()];
+  matchSavedBuildNames(asked,savedBuildNames,false,(name,index)=>{
+    if (refused.has(name)) return;
+    const part=parts.find(row=>row.start<=index && index<row.end);
+    const local=current.has(coachComparisonName(name));
+    if (local && part && index>=part.subjectStart && index<part.subjectEnd) return;
+    const qualified=part && (index>=part.targetStart || SAVE_QUALIFIER.test(asked.slice(part.start,index)));
+    tiers[qualified ? 0 : local ? 2 : 1].add(name);
+  });
+  return [...new Set(tiers.flatMap(tier=>[...tier]))];
 }
 
-function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false) {
+function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false, visit=null) {
   // A masked filename/path is a boundary, not a space that can join two parts of a saved name.
   const literal=literalLabel(q);
   const tokens=[...literal.matchAll(/[\p{L}\p{N}]+|[\[\]]|\u0000/gu)];
@@ -183,8 +254,14 @@ function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false) {
     // A longer ambiguous mention also precludes guessing a shorter name inside it.
     accepted.push(candidate);
   }
-  return [...new Set(accepted.sort((a,b)=>a.start-b.start)
-    .flatMap(row=>row.matches.size===1 || excludeAmbiguous ? [...row.matches] : []))];
+  const found=new Set();
+  for (const row of accepted.sort((a,b)=>a.start-b.start)) {
+    for (const name of row.matches.size===1 || excludeAmbiguous ? [...row.matches] : []) {
+      visit?.(name,tokens[row.start].index);
+      found.add(name);
+    }
+  }
+  return [...found];
 }
 
 // Which list of its own an import keeps this slot in, or ''.

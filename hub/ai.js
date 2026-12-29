@@ -882,6 +882,19 @@ const WEB_ELLIPTIC_NO_RE = /^\W*(?:(?:well|actually|please)\W+)*(?:(?:i|we)(?:'d
 // A search left pending on a future approval is not permission now.
 const WEB_CONSENT_PENDING_RE = /\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:i|we)\s+(?:(?:explicitly|first|later|actually)\s+)*(?:say\s+(?:yes|so)|confirm|approve|agree|allow|give\s+(?:you\s+)?(?:consent|permission|approval))\b|\b(?:only\s+)?(?:if|when|after|until|unless|once)\s+(?:you|the\s+(?:coach|assistant|app))\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:have|get|receive|obtain)\s+(?:my|our)\s+(?:(?:explicit|prior)\s+)?(?:permission|approval|consent|go[\s-]*ahead|green[\s-]+light)\b/i;
 const WEB_CONTROL=String.raw`(?:the\s+)?(?:web\s+)?(?:search\s+)?(?:box|checkbox|toggle|option|setting)`;
+// Read UI state before removing quotes or interpreting imperative search verbs.
+function webSearchControl(text) {
+  const masked=text.replace(/\bsearch\s+the\s+web\s+for\s+this\s+question\b/gi,'checkbox');
+  const off=masked.split(/[.!?;\r\n]+/).some(clause=>{
+    const control=/\b(?:search\s+the\s+web|web\s+search|check\s*box|box|toggle|option|setting)\b/i;
+    if (!control.test(clause)) return false;
+    if (/\b(?:unchecked|unticked|not\s+(?:checked|ticked))\b/i.test(clause)) return true;
+    const status=/^\s*["'’”]?\s*(?:(?:is|stays?|remains?|was|are)\s+|[:=]\s*)(?:(?:turned|switched)\s+off|off|disabled|false|no|0)\b/i;
+    return [...clause.matchAll(new RegExp(control.source,'gi'))].some(hit=>status.test(clause.slice(hit.index+hit[0].length)));
+  });
+  return {masked,off,label:masked!==text};
+}
+
 // Read the original checkbox label before removing quoted search topics.
 const WEB_CONTROL_ACTION=String.raw`(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}`+
   String.raw`(?:click|press|tap|check|tick|select|enable|activate|switch|turn|toggle)\s+(?:on\s+)?`;
@@ -1018,7 +1031,7 @@ function refusesCoachWebSearch(question, { webOnly = false } = {}) {
     .replace(/\b(?:isn't|aren't|won't|can't|don't|doesn't|didn't|shouldn't|wouldn't|couldn't|mustn't|mayn't|mightn't|wasn't|weren't)\b/gi,
       word=>WEB_NEGATIONS[word.toLowerCase()]);
   // A restriction can follow the topic of the lookup, or refer back to it without repeating "search".
-  if (SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) || WEB_CONTROL_PENDING.test(raw) ||
+  if (webSearchControl(raw).off || SUPPLIED_TEXT.test(raw) || ASK_BEFORE_WEB.test(raw) || WEB_CONSENT_PENDING_RE.test(raw) || WEB_CONTROL_PENDING.test(raw) ||
       WEB_DEFERRED_PERMISSION.test(raw) || WEB_DELAY_COMMAND.test(raw) || WEB_RETRACTION.test(raw) ||
       WEB_WITHDRAWAL_RE.test(raw) || LOCAL_ANSWER_ONLY.test(raw) || LOCAL_KNOWLEDGE_BASE.test(raw) || LOCAL_NO_LOOKUP.test(raw) ||
       /(?:^|[.!?;]\s*)(?:please\s+)?(?:not\s+today|postpone|delay)\s*(?=[.!?;]|$)/i.test(raw) ||
@@ -1067,8 +1080,8 @@ const USE_ONLINE_RE = /\b(?:us(?:e|es|ed|ing)|run(?:s|ning)?|go(?:es|ing)?|log(?
 function coachSearchDirection(question) {
   const direction = {coach:false,finalCoach:false,player:false,unacceptedOffer:false,capability:false,postponed:false};
   if (typeof question!=='string' || question.length>16000) return direction;
-  const full=question.normalize('NFKC');
-  let quotedLookup=false;
+  const {masked:full,label}=webSearchControl(question.normalize('NFKC'));
+  let quotedLookup=label;
   const unquoted=full.replace(QUOTED_WEB_TEXT,part=>{
     if (!WEB_TOPIC_RE.test(part)) return ' [quoted words] ';
     quotedLookup=true;

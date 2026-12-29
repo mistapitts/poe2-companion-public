@@ -1,6 +1,6 @@
 'use strict';
 
-const { anoints, anointedPassives } = require('./coach-anoints');
+const { anoints, anointedPassives, bundledNotable } = require('./coach-anoints');
 const { pack, getSharedPoe2LocalIndex, cardStateSignals } = require('./coach-packs/poe2-1.0');
 const { compareBossBenchmarks } = require('./coach-core/defense-comparator');
 const { solveBreakEven } = require('./coach-core/breakeven-solver');
@@ -171,6 +171,24 @@ function activeItems(build, set) {
     item.weaponSetActive!==false && item.enabled!==false && onWeaponSet({slot:slot.replace(/ Set 2$/i,' Swap')},set)).map(([,item])=>item);
 }
 
+// XML supplies IDs. Prefer detailed allocations and their weapon set
+// restrictions, filling only missing names or wording from the local catalog.
+function allocatedNotables(build,active) {
+  const rows=[], seen=new Set();
+  for (const node of [...array(build?.allocatedPassives),...array(build?.passiveNodes)].slice(0,3000)) {
+    const id=plain(node) ? node.id ?? node.nodeId : node;
+    const known=bundledNotable(id);
+    if (known && seen.has(known.id)) continue;
+    if (known) seen.add(known.id);
+    if (node?.allocated===false || !active(node)) continue;
+    if (!known) { if (plain(node)) rows.push(node); continue; }
+    const name=clean(node?.name) || known.name;
+    const stats=array(node?.stats);
+    rows.push({id:known.id,name,stats:stats.length || nameKey(name)!==nameKey(known.name) ? stats : known.stats});
+  }
+  return rows;
+}
+
 function activeSourcesForBuild(build) {
   const names = [];
   const append = value => {
@@ -207,7 +225,7 @@ function activeSourcesForBuild(build) {
     }
   }
   const passiveIsActive=activePassiveFilter(build);
-  for (const row of array(build?.allocatedPassives)) if (passiveIsActive(row)) append(row);
+  for (const row of allocatedNotables(build,passiveIsActive)) append(row);
   const allocated = new Set(array(build?.passiveNodes).filter(id=>passiveIsActive(id) && Number.isSafeInteger(Number(id)) && Number(id)>0).map(Number));
   for (const mechanic of array(pack.states.mechanics)) {
     for (const node of [...array(mechanic.appliers),...array(mechanic.rewards),...array(mechanic.consumers)]) {
@@ -342,6 +360,7 @@ function collectAllocated(build, source, allocatedCollection = true) {
     return Number.isSafeInteger(value) && value > 0 ? value : null;
   };
   for (const id of [...array(source.nodeIds),...array(source.unmatchedNodeIds),...array(source.passiveNodes)]) {
+    if (id?.allocated===false) continue;
     const parsed=idOf(id);
     if (parsed) build.passiveNodes.push(parsed);
   }
@@ -628,7 +647,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const rows = [];
   const passiveIsActive=activePassiveFilter(build);
   // An item can grant a passive even if its tree allocation belongs to another weapon set.
-  const allocated=array(build.allocatedPassives).filter(row=>row?.allocated!==false && passiveIsActive(row));
+  const allocated=allocatedNotables(build,passiveIsActive);
   for (const passive of [...allocated,...anointedPassives(activeItems(build,weaponSet))]) {
     if (!clean(passive?.name)) continue;
     for (const value of array(passive.stats)) {

@@ -4,6 +4,11 @@ const {notables}=require('./pricer-data/anoint-recipes.json');
 // PoE 2 1.0 attribute and condition lines for anointable notables, keyed by the recipe's passive node ID.
 const stats=require('./coach-anoint-stats-1_0.json');
 const passiveLines=id=>stats[id] || [];
+const byNodeId=new Map(Object.values(notables).map(({optionId,name})=>[Number(optionId),name]));
+function bundledNotable(id) {
+  const name=byNodeId.get(Number(id));
+  return name ? {id:Number(id),name,stats:passiveLines(Number(id))} : null;
+}
 
 const list=value=>Array.isArray(value) ? value.slice(0,40) : [];
 const key=name=>name.trim().replace(/[\u2018\u2019]/g,"'").replace(/\s+/g,' ').toLowerCase();
@@ -56,4 +61,4 @@ function itemOnlyPassives(worn,slots,tree) {
   return [...grants.values()];
 }
 
-module.exports={anoints,anointedPassives,itemOnlyPassives};
+module.exports={bundledNotable,anoints,anointedPassives,itemOnlyPassives};

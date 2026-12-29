@@ -1,5 +1,7 @@
 'use strict';
 
+const {compareRecovery}=require('./coach-recovery');
+
 const {coachWeaponSet,coachActiveWeaponSet,hasThirdWeaponSet}=require('./pob-parser');
 
 const {activePassiveFilter}=require('./coach-context');
@@ -17,17 +19,14 @@ const OPTIONAL_DEFENSES = [
   ['Physical Max Hit','physMaxHit'], ['Fire Max Hit','fireMaxHit'], ['Cold Max Hit','coldMaxHit'],
   ['Lightning Max Hit','lightningMaxHit'], ['Chaos Max Hit','chaosMaxHit'],
   ['Ward','ward'], ['Deflection','deflectChance','deflection'], ['Energy Shield','es'],
-  ['Mana','mana'], ['Mana regeneration','manaRegen'], ['Mana leech','manaLeech'],
-  ['Life regeneration','lifeRegen'], ['Life leech','lifeLeech'],
-  ['Energy Shield regeneration','esRegen'], ['Energy Shield recharge','esRecharge'], ['Energy Shield leech','esLeech'],
-  ['Ward regeneration','wardRegen'], ['Unreserved Spirit','spiritUnreserved'], ['Spirit','spirit'],
+  ['Mana','mana'], ['Unreserved Spirit','spiritUnreserved'], ['Spirit','spirit'],
   ['Net Mana regeneration','netManaRegen','manaNetRegen','manaDelta'], ['Movement Speed','moveSpeedPct'],
   ['Evasion chance','evadeChance'], ['Projectile evasion chance','projectileEvadeChance'], ['Deflection strength','deflectEffect'],
   ['Elemental armour coverage','armourToEle'], ['Stun threshold','stunThreshold'], ['Ailment threshold','ailmentThreshold'],
   ['Fire resistance cap','fireResMax'], ['Cold resistance cap','coldResMax'],
   ['Lightning resistance cap','lightningResMax'], ['Chaos resistance cap','chaosResMax'],
 ];
-const LOWER_IS_BETTER=[['a shorter Energy Shield recharge delay','esRechargeDelay'],['a lower Mana cost per second','manaCostPerSec']];
+const LOWER_IS_BETTER=[['a lower Mana cost per second','manaCostPerSec']];
 const OFFENSE = ['combinedDps','fullDps','totalDps','totalDotDps','dps','averageHit','averageDamage','speed','hitChance','critChance','critMulti'];
 const isSpiritShortageWarning = value => typeof value==='string' &&
   /\b(?:(?:not enough|insufficient|too little|lack of)\s+(?:unreserved\s+)?Spirit\b|(?:unreserved\s+)?Spirit\s+(?:shortfall|shortage|deficit)\b|(?:breaks?|cannot meet)\s+(?:the\s+)?Spirit reservation\b|unreserved Spirit:[^;\r\n]{0,60},\s*-\d+(?:\.\d+)?\s+after\b)/i
@@ -38,7 +37,7 @@ const isEquipmentRequirementWarning = value => typeof value==='string' &&
 const isEquipmentLimitWarning = value => typeof value==='string' &&
   /\b(?:exceed(?:s|ed|ing)?\b[^.!?]{0,60}\b(?:jewel|item|equipment)\s+limits?|(?:jewels?|items?|equipment)\s+limits?\s+(?:is\s+|was\s+|has\s+been\s+)?(?:exceed(?:s|ed|ing)?|reached)|(?:too\s+many|duplicate\s+limited)\s+(?:jewels?|limited\s+items?)|limited\s+(?:jewels?|items?)\s+cannot\s+be\s+equipped)\b/i
     .test(value.slice(0,300));
-const RECENT_VERB = /\b(?:raise|level(?:\s+up)?|upgrade|bump(?: up)?|increase|push|get|swap|replace|switch|change|drop|ditch|remove|unequip|strip|pull off|take|grab|pick up|equip|put on|respec|allocate|unallocate|deallocate|refund|unspec|add|spec|path|instead of|max(?: out)?|bring|use|run|socket|slot|buy|recommend|suggest|try|consider|go\s+with|refund|ditch|cut|anoint|pull|path)\b/i;
+const RECENT_VERB = /\b(?:reset|raise|level(?:\s+up)?|upgrade|bump(?: up)?|increase|push|get|swap|replace|switch|change|drop|ditch|remove|unequip|strip|pull off|take|grab|pick up|equip|put on|respec|allocate|unallocate|deallocate|refund|unspec|add|spec|path|instead of|max(?: out)?|bring|use|run|socket|slot|buy|recommend|suggest|try|consider|go\s+with|refund|ditch|cut|anoint|pull|path)\b/i;
 const NEGATED = /^\s*(?:[-*>]\s*)*(?:(?:i|we|you)\s+)?(?:please\s+)?(?:do not|don['’]t|would not|wouldn['’]t|avoid|never|skip|stop|no need to)\b/i;
 // Covers a full 192 KiB Council answer, also when it is a single long paragraph.
 const MAX_ANSWER_INSPECTION=200_000;
@@ -1254,6 +1253,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
         }
       }
     }
+    if (/\b(?:reset|respec|refund|clear)\s+(?:(?:all|of|the|your|entire|whole)\s+)*(?:passive\s+(?:skill\s+)?(?:tree|points)|passives|tree)\b/i.test(safe)) unverifiedPassives=true;
     const command=PASSIVE_VERB.exec(safe);
     if (!command) continue;
     const verb=command[1].toLowerCase(), tail=command[2].trim();
@@ -1292,7 +1292,7 @@ function gemRequirementPassiveKind(node) {
 
 // Use only allocated state, never search results or advice text. A numeric
 // reduction needs known wording in addition to the passive's identity.
-function gemRequirementPassives(build,set) {
+function gemRequirementPassives(build,set,removed=new Set()) {
   const active=activePassiveFilter({...build,measuredWeaponSet:set});
   let adaptive=false;
   const reductions=new Set();
@@ -1302,7 +1302,7 @@ function gemRequirementPassives(build,set) {
   const detailed=new Set(rows.filter(row=>object(row.node)).map(row=>row.kind));
   for (const {node,kind} of rows) {
     // A bare ID must not override the set restrictions on a detailed row.
-    if (!object(node) && detailed.has(kind) || !active(node) ||
+    if (removed.has(kind) || !object(node) && detailed.has(kind) || !active(node) ||
         Array.isArray(node?.weaponSets) && !node.weaponSets.length) continue;
     if (kind==='adaptive') adaptive=true;
     else for (const word of array(node?.stats).slice(0,30)) {
@@ -1478,6 +1478,7 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
   const beforeImmune=before.chaosImmune===true || before.chaosInoculation===true;
   const afterImmune=after.chaosImmune===true || after.chaosInoculation===true;
   if (beforeImmune && !afterImmune && typeof after.chaosImmune==='boolean') regressions.push('chaos immunity');
+  compareRecovery(proof.before,proof.after,delta);
   for (const [label,...fields] of OPTIONAL_DEFENSES) {
     if (label==='Chaos Max Hit' && (beforeImmune || afterImmune)) continue;
     const read = values=>fields.map(field=>values[field]).find(finite);
@@ -1603,6 +1604,8 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
+  const removedRules=new Set(structural.filter(row=>row.kind==='passive_remove').flatMap(row=>
+    [gemRequirementPassiveKind(row.nodeId),gemRequirementPassiveKind(row.nodeName)]).filter(Boolean));
   const slots=structural.filter(row=>row.kind==='gear_swap').map(row=>row.slot);
   const displaced=new Set([...slots,...prose.displacedSlots]);
   const conflict = new Set(slots).size!==slots.length;
@@ -1785,8 +1788,8 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
         ? attributesAfter(baselineForSet(set),set,null).values : {};
       const where=assigned.length?' on Weapon Set '+set:'';
       if (!requirementRules.has(set)) requirementRules.set(set,prose.unverifiedPassives ||
-          prose.needsReview.includes('passive') || structural.some(row=>row.kind.startsWith('passive_'))
-        ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set));
+          prose.needsReview.includes('passive')
+        ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules));
       const {adaptive,reduced}=requirementRules.get(set);
       const availableFor=(pool,required,attr)=>{
         if (!adaptive) return pool[attr];
