@@ -185,6 +185,7 @@
       const excluded=[];
       if (typeof question!=='string' || question.length>16000) return {text:'',excluded};
       const masked=question.normalize('NFKC').trim().replace(/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,' ')
+        .replace(KEEP_ON_DEVICE,'$1local')
         .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,'\u0000')
         .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,'\u0000');
       // Separate decisions before testing them. A negation may follow the name,
@@ -314,14 +315,24 @@
     }
     // A save-only restriction still allows advice on the active build. A veto on
     // sending the player's data must stop the entire turn before context is collected.
-    const LOCAL_DESTINATION=String.raw`(?:local(?:ly)?|offline|on\s+(?:this|my|our|the)\s+(?:pc|computer|machine|device))\b`;
+    const LOCAL_DEVICE=String.raw`(?:this|my|our|the)\s+(?:pc|computer|machine|device)\b`;
+    const LOCAL_DESTINATION=String.raw`(?:local(?:ly)?\b|offline\b|on\s+`+LOCAL_DEVICE+')';
+    // Treat the device as a destination. Its "this" is not a reference to the entire comparison.
+    const KEEP_ON_DEVICE=new RegExp(String.raw`(\b(?:keep|leave)\s+[^.!?;\r\n]{1,160}?\s+)on\s+`+LOCAL_DEVICE,'gi');
     const PERSONAL_DATA=String.raw`(?:(?:any|all)\s+(?:of\s+)?)?(?:(?:my|our|the)\s+)?(?:(?:personal|character|build)\s+)?(?:data|info(?:rmation)?|details?|everything|anything)\b`;
-    const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PERSONAL_DATA+String.raw`\s+`+LOCAL_DESTINATION,'i');
     const KEEP_SAVES_LOCAL=new RegExp(String.raw`\bkeep\s+(?:(?:any|all|of|my|our|the|saved)\s+)*(?:saves?|builds?|characters?|snapshots?)(?:\s+data)?\s+`+LOCAL_DESTINATION,'i');
-    const NO_DATA_TRANSFER=new RegExp(String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`+PERSONAL_DATA,'i');
+    const DENIED_TRANSFER=String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`;
+    const ACTIVE_BUILD=String.raw`(?:my|our|this|the)\s+(?:(?:current|active|personal)\s+)?(?:build|character)\b`;
+    const EXTERNAL=String.raw`(?:(?:to|with)\s+(?:the\s+)?(?:ai|provider|model|cloud|server|internet|gemini|claude|openai)|externally|online|(?:off|outside)\s+`+LOCAL_DEVICE+String.raw`)\b`;
+    const NO_DATA_TRANSFER=new RegExp(DENIED_TRANSFER+'(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+String.raw`\s+`+EXTERNAL+')','i');
+    const PRIVATE_SUBJECT='(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+')';
+    const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PRIVATE_SUBJECT+String.raw`\s+`+LOCAL_DESTINATION,'i');
+    const MUST_STAY=new RegExp(String.raw`\b`+PRIVATE_SUBJECT+String.raw`\s+(?:(?:should|must|shall|will|has to|needs to)\s+)?(?:stays?|remains?|be kept)\s+`+LOCAL_DESTINATION,'i');
+    const NO_EXIT=new RegExp(String.raw`\b(?:(?:nothing|(?:no|none of)\s+`+PRIVATE_SUBJECT+String.raw`)\s+(?:(?:should|must|shall|will|can|may)\s+)?|`+
+      PRIVATE_SUBJECT+String.raw`\s+(?:(?:should|must|shall|will|can|may)\s+(?:not|never)|cannot|(?:shouldn|mustn|won|can)['’]?t|never)\s+)(?:leave\s+`+LOCAL_DEVICE+String.raw`|be\s+(?:sent|shared|uploaded|transmitted|exported)\b)`,'i');
     function refusesOffPcData(question) {
       const text=String(question || '').normalize('NFKC');
-      return KEEP_DATA_LOCAL.test(text) || NO_DATA_TRANSFER.test(text);
+      return KEEP_DATA_LOCAL.test(text) || NO_DATA_TRANSFER.test(text) || MUST_STAY.test(text) || NO_EXIT.test(text);
     }
 
     function refusesAllSavedBuilds(question,savedBuildNames) {
@@ -402,10 +413,11 @@
       const parts=[];
       for (const clause of text.matchAll(/(?:\bvs\.|[^.!?;\r\n\u0000])+/gi)) {
         const value=clause[0];
-        const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
+        const between=/\bdifferences?\s+between\s+/i.exec(value);
+        const compare=between || /\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
         const left=compare ? value.slice(compare.index+compare[0].length) : value;
         const start=clause.index+value.length-left.length;
-        const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|(?<=\bcurrent\s(?:build|character)\s)and|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
+        const separator=between ? /\band\b/gi : compare ? /\b(?:to|with|against|vs|versus|from|than|(?<=\bcurrent\s(?:build|character)\s)and|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
         const connectors=[...left.matchAll(separator)];
         const qualified=connectors.find(hit=>{
           const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a|an|this|that)\s+)?/i,'');
@@ -529,18 +541,37 @@
     const GAME_COMPARISON=new RegExp(String.raw`\bcompar(?:e|ing)\s+(?:(?:the|these|those|my|our|two|current|equipped)\s+)*`+GAME_TERM.source,'i');
     const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|but)\b|[—–])\s+(?=(?:explain|tell|show|check|help|describe|say|fix|solve|diagnose|how|why|which|what|where|when|should|can|do|does|is|are)\b)/i;
 
+    // A metric is not an operand, even if there is a save called "DPS".
+    function metricPair(text) {
+      const metric=METRIC_COMPARISON.exec(text);
+      if (!metric) return null;
+      const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/[.!?;\r\n\u0000]/,1)[0];
+      const pair=tail.trim().split(/\s+and\s+/i);
+      return pair.length===2 ? pair : null;
+    }
+
+    function wholeSavedLabels(slot,names) {
+      const key=normalizeSavedBuildKey(slot);
+      return matchSavedBuildNames(slot,names).filter(name=>normalizeSavedBuildKey(name)===key);
+    }
+
     // Before catalog access, admit a possible name. Once known, require a whole
     // target so a word inside a skill or stat description cannot authorize a read.
     function gameComparisonHasTarget(text,savedBuildNames) {
       const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
       const operand=/\b(?:with|against|vs\.?|versus|to|(?:of|between)\s+(?:(?:my|our|the|this)\s+)?current\s+(?:build|character)\s+and)\s+(.+)/i.exec(clause)?.[1]?.trim();
-      if (!operand) return false;
+
       const whole=slot=>{
         const target=coachComparisonName(slot).replace(/^(?:(?:my|our|the|equipped|current) )+/,'');
         if (!target || coachSkillNames.has(target) || !target.replace(new RegExp(GAME_TERM,'gi'),'').trim()) return false;
         if (!Array.isArray(savedBuildNames)) return !GAME_TERM.test(target) || !/\b(?:of|and|or|for)\b/i.test(target);
-        return matchSavedBuildNames(slot,savedBuildNames).some(name=>normalizeSavedBuildKey(name)===normalizeSavedBuildKey(slot));
+        return wholeSavedLabels(slot,savedBuildNames).length>0;
       };
+      if (!operand) {
+        // A metric alone does not identify a save. Both operands must be complete
+        // labels, and a skill-to-skill comparison remains local to the build.
+        return metricPair(clause)?.every(whole) ?? false;
+      }
       if (whole(operand)) return true;
       const slots=operand.split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*/i);
       return slots.length>1 && slots.some(whole);
@@ -692,6 +723,8 @@
       const asked=comparisonText(text,savedBuildNames);
       const targets=pluralSavedTargets(asked,savedBuildNames);
       if (targets) return targets.filter(name=>!refused.has(name));
+      const pair=!hasBuildMarker(asked,excluded) && metricPair(asked);
+      if (pair) return [...new Set(pair.flatMap(slot=>wholeSavedLabels(slot,savedBuildNames)))].filter(name=>!refused.has(name));
       const current=new Set((Array.isArray(currentBuildNames)?currentBuildNames:[]).map(coachComparisonName).filter(Boolean));
       const allowSkillNames=hasBuildMarker(text,excluded);
       // Punctuation inside a resolved label (for example "Storm; Bossing")
@@ -6616,8 +6649,12 @@
       onStatus = null,
     } = {}) {
       const q = String(question || '').trim();
-      if (refusesOffPcData(q)) return {ok:false,localOnly:true,submitted:false,
-        reply:'Kept local. Nothing was sent off your PC.',modelLabel:'Local only'};
+      const webSearchChoice = source==='coach' && useDraftAttachments ? $('build-coach-web-once') : null;
+      if (refusesOffPcData(q)) {
+        if (webSearchChoice) webSearchChoice.checked=false;
+        return {ok:false,localOnly:true,submitted:false,
+          reply:'Kept local. Nothing was sent off your PC.',modelLabel:'Local only'};
+      }
       if (!bState.build) {
         return {
           ok: false,
@@ -6664,7 +6701,6 @@
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
       const turnSavedBuildNames = savedCoachNameHints(q,turnBuild);
-      const webSearchChoice = source==='coach' && useDraftAttachments ? $('build-coach-web-once') : null;
       const turnWebSearch = webSearchChoice?.checked===true;
       const turnGoalExpected = goalMemorySnapshot();
       const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
@@ -6803,7 +6839,7 @@
           dreamNotes: turnDreamNotes,
           characterMemory: turnCharacterMemory,
           ...(turnSavedBuildNames.length ? {savedBuildNames:turnSavedBuildNames} : {}),
-          ...(turnWebSearch ? {webSearch:true} : {}),
+          webSearch:turnWebSearch,
           recommendationHistory: turnRecHistory,
           attachments: attachedNow,
           screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],

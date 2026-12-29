@@ -82,7 +82,7 @@ const gearMap = build => {
   const equipped=[build?.equipped,build?.gear?.gear,build?.gear].find(object) || {};
   const rows=[...array(build?.flasks),...array(build?.charms),...array(build?.jewels)].slice(0,80);
   const extras=Object.fromEntries(rows.filter(row=>normalizeSlot(row?.slot)).map(row=>[normalizeSlot(row.slot),row]));
-  return {...extras,...equipped};
+  return {...extras,...(object(build?.alternateWeaponGear)?build.alternateWeaponGear:{}),...equipped};
 };
 const buildName = value => typeof value==='string'?one(value):one(value?.characterName || value?.character?.characterName || value?.character?.name);
 const stats = obj => object(obj?.stats?.stats)?obj.stats.stats:object(obj?.stats)?obj.stats:obj || {};
@@ -112,7 +112,7 @@ function withSharedGemCopies(group) {
   const restricted=new Set([...sockets,...others,lead].filter(gem=>gem?.enabled!==false &&
     array(gem?.weaponSets).length).map(gem=>key(named(gem))));
   if (!restricted.size) return group;
-  const expand=gem=>object(gem) && gem.enabled!==false && !gem.weaponSet && !array(gem.weaponSets).length &&
+  const expand=gem=>object(gem) && gem.enabled!==false && !gem.weaponSet && gem.weaponSets==null &&
     restricted.has(key(named(gem))) ? {...gem,weaponSets:[1,2,3]} : gem;
   // The primary label may simply repeat the only socket in an old import.
   const separateLead=lead?.enabled===true || others.some(gem=>key(named(gem))===key(named(lead)));
@@ -280,6 +280,10 @@ const signature = action => {
     default:return [action.kind,key(action.nodeName)||action.nodeId].join(':');
   }
 };
+// Receipts put the set on the measurement envelope. Keep it in the
+// recommendation key, then match only the changes for that measurement.
+const actionKey=action=>action.kind==='gear_swap' ? JSON.stringify([signature(action),action.weaponSet]) : signature(action);
+const planForSet=(rows,set)=>rows.filter(row=>row.kind!=='gear_swap' || !row.weaponSet || row.weaponSet===set);
 
 let shippedPassives=null;
 /** The names of passives this character has, and of those in the shipped game data. */
@@ -1392,12 +1396,47 @@ function gemRequirementPassives(build,set,removed=new Set()) {
         Array.isArray(node?.weaponSets) && !node.weaponSets.length) continue;
     if (kind==='adaptive') adaptive=true;
     else for (const word of array(node?.stats).slice(0,30)) {
-      const value=Number(/^\s*(\d{1,3})%\s+reduced\s+attribute\s+requirements\s*$/i.exec(word)?.[1]);
+      const value=Number(/^\s*(?:(?:equipped\s+)?(?:skill\s+)?gems?\s+have\s+)?(\d{1,3})%\s+reduced\s+attribute\s+requirements\s*$/i.exec(word)?.[1]);
       if (safeInt(value,1,100)) reductions.add(value);
     }
   }
   // Conflicting wording does not authorize a more generous requirement.
   return {adaptive,reduced:reductions.size===1?[...reductions][0]:0};
+}
+
+// Item-local requirements ("Has no Attribute Requirements") do not apply to gems.
+// Count each physical roll once, even when a receipt also carries its raw item text.
+function equippedGemRules(worn,set,removed) {
+  let reduced=0, waived=false;
+  const clean=row=>{
+    if (row?.enabled===false || row?.active===false) return '';
+    const line=typeof row==='string'?row:row?.text || row?.description;
+    return one(line,240).replace(/^(?:\{(?!disabled)[^{}]+\}\s*)+/i,'');
+  };
+  const applies=/^(?:equipment\s+and\s+|equipped\s+)?(?:skill\s+)?gems?\s+have\s+(?:no|(\d+(?:\.\d+)?)%\s+(reduced|increased))\s+attribute requirements?\b/i;
+  for (const [slot,item] of Object.entries(worn)) {
+    const bound=coachWeaponSet(slot);
+    if (!item || removed.has(slot) || item.equipped===false || item.enabled===false || item.active===false ||
+        (bound ? bound!==set : item.weaponSetActive===false)) continue;
+    const lines=coachItemModLines(item,clean,40,{includeEnchants:true});
+    const raw=item.raw ?? item.rawText ?? item.itemText;
+    const extra=[item.explicit,item.implicit,raw].flatMap(value=>typeof value==='string'
+      ? value.slice(0,16000).split(/\r?\n/) : array(value).slice(0,40)).map(clean);
+    const rolls=lines.map(line=>applies.exec(line)).filter(Boolean);
+    const listed=new Set(rolls.map(match=>match[0].toLowerCase()));
+    for (const line of extra) {
+      const match=applies.exec(line);
+      if (match && !listed.has(match[0].toLowerCase())) {
+        rolls.push(match);
+        listed.add(match[0].toLowerCase());
+      }
+    }
+    for (const [,percent,way] of rolls) {
+      if (!percent) waived=true;
+      else reduced+=(/^reduced$/i.test(way)?1:-1)*Number(percent);
+    }
+  }
+  return {reduced,waived};
 }
 
 function requirementFor(action, gems) {
@@ -1524,7 +1563,8 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
   if (changes.some(action=>action.kind==='gear_swap') && proof.measurementType==='passives') return null;
   if (changes.some(action=>action.kind.startsWith('passive_')) && proof.measurementType==='whole_item') return null;
   const measured=array(proof.changes).map(row=>structured(row,proof.measuredWeaponSet));
-  if (measured.length!==changes.length||measured.some(row=>!row)) return null;
+  if (measured.length!==changes.length || measured.some(row=>!row ||
+      row.kind==='gear_swap' && row.weaponSet && row.weaponSet!==activeSet)) return null;
   const required=changes.map(signature).sort(), actual=measured.map(signature).sort();
   if (!actual.every((id,i)=>id===required[i])) return null;
   const withEs=value=>{
@@ -1727,7 +1767,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   }
   const mapped=new Map();
   for (const row of [...structure,...prose.actions]) {
-    const id=signature(row), prior=mapped.get(id);
+    const id=actionKey(row), prior=mapped.get(id);
     const restrictions=[prior?.restrictedSets,row.restrictedSets].filter(Boolean);
     const conflicting=prior?.restrictionConflict || restrictions.length===2 && restrictions[0].join(',')!==restrictions[1].join(',');
     mapped.set(id,conflicting?{...row,restrictedSets:undefined,restrictionConflict:true}:
@@ -1739,7 +1779,10 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     [gemRequirementPassiveKind(row.nodeId),gemRequirementPassiveKind(row.nodeName)]).filter(Boolean));
   const slots=structural.filter(row=>row.kind==='gear_swap').map(row=>row.slot);
   const displaced=new Set([...slots,...prose.displacedSlots]);
-  const conflict = new Set(slots).size!==slots.length;
+  const conflict = [1,2,3].some(set=>{
+    const assigned=planForSet(structural,set).filter(row=>row.kind==='gear_swap').map(row=>row.slot);
+    return new Set(assigned).size!==assigned.length;
+  });
   if (conflict) warn('unstructured_advice','More than one replacement is proposed for the same slot. Check one combined plan at a time.');
   // What was measured just now beats what the import said, which can be from before the player changed something.
   const matchedStats=array(lookups).filter(row=>row?.tool==='get_character_stats'&&verifiedReceipt(row,owner)&&
@@ -1801,33 +1844,36 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
   const requestedGearSets=new Set(fromGear.map(row=>row.weaponSet).filter(Boolean));
-  const scoped=requestedGearSets.size===1 ? [...requestedGearSets][0] : shared && swapScope?.id===swapId ? swapScope.set : null;
+  const scoped=requestedGearSets.size===1 ? [...requestedGearSets][0] :
+    !requestedGearSets.size && shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   const allSets=shared && !scoped;
+  const multiSet=requestedGearSets.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
   const matches=new Map(), ambiguousSets=new Set();
-  if (structural.length && !conflict && (allSets || prose.structuralSets.size<=1) &&
+  if (structural.length && !conflict && (allSets || multiSet || prose.structuralSets.size<=1) &&
       !prose.unresolvedSlots.size && !prose.unverifiedPassives && !prose.needsReview.includes('gear')) {
     for (const row of receipts) {
       const proof=row?.data || row;
       const set=proof?.measuredWeaponSet===undefined ? savedSet : proof.measuredWeaponSet;
-      if (![1,2,3].includes(set) || set!==proofSet && !allSets) continue;
-      const result=measures(row,structural,owner,baselineForSet(set),worn,gems,data.measurementKey,characterLevel,set);
+      if (![1,2,3].includes(set) || (multiSet ? !requestedGearSets.has(set) : set!==proofSet && !allSets)) continue;
+      const plan=planForSet(structural,set);
+      const result=measures(row,plan,owner,baselineForSet(set),worn,gems,data.measurementKey,characterLevel,set);
       if (result) {
         if (matches.has(set) && matches.get(set).outcome!==result.outcome) ambiguousSets.add(set);
         matches.set(set,result);
         continue;
       }
       const changes=array(proof?.changes);
-      if ((row?.itemConflict || changes.length===structural.length) && changes.some(change=>
-        change?.kind==='gear_swap' && fromGear.some(gear=>gear.slot===normalizeSlot(change.slot,set) &&
+      if ((row?.itemConflict || changes.length===plan.length) && changes.some(change=>
+        change?.kind==='gear_swap' && plan.some(gear=>gear.slot===normalizeSlot(change.slot,set) &&
           key(gear.itemName)===key(change.itemName || change.toItemName)))) ambiguousSets.add(set);
     }
   }
   const ambiguous=ambiguousSets.size>0;
   const missingSet=[...requestedGearSets,...prose.structuralSets].some(set=>!matches.has(set));
-  const measurement=ambiguous || missingSet ? null : matches.get(proofSet);
+  const measurement=ambiguous || missingSet ? null : matches.get(multiSet ? Math.min(...requestedGearSets) : proofSet);
   if (prose.unverifiedPassives && !structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified',
     'Check the exact passive changes in Path of Building before presenting them as an upgrade.');
   if (structural.length&&!measurement) {
@@ -1874,7 +1920,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     }
     return {values,needsExact};
   }
-  const activeProof=proofSet===activeSet?measurement:null;
+  const activeProof=measurement && matches.get(activeSet);
   const post=attributesAfter(current,activeSet,activeProof);
   const setsFor=action=>{
     const sets=new Set();
@@ -1941,9 +1987,12 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
       const importedLimit=assigned.length && !proof && set===savedSet
         ? attributesAfter(baselineForSet(set),set,null).values : {};
       const where=assigned.length?' on Weapon Set '+set:'';
-      if (!requirementRules.has(set)) requirementRules.set(set,prose.unverifiedPassives ||
-          prose.needsReview.includes('passive')
-        ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules));
+      if (!requirementRules.has(set)) {
+        const passive=prose.unverifiedPassives || prose.needsReview.includes('passive')
+          ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules);
+        const gear=equippedGemRules(worn,set,displaced);
+        requirementRules.set(set,{adaptive:passive.adaptive,reduced:gear.waived ? 100 : passive.reduced+gear.reduced});
+      }
       const {adaptive,reduced}=requirementRules.get(set);
       const availableFor=(pool,required,attr)=>{
         if (!adaptive) return pool[attr];
@@ -1952,7 +2001,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
         return highest>=required || attributes.every(finite) ? highest : null;
       };
       for (const attr of ATTR) {
-        const required=Math.floor((requirement[attr] || 0)*(100-reduced)/100);
+        const required=Math.max(0,Math.floor((requirement[attr] || 0)*(100-reduced)/100+1e-9));
         if (!required) continue;
         const old=availableFor(importedLimit,required,attr);
         const shortfallInImport=finite(old) && old<required;

@@ -1,11 +1,11 @@
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { knownSkillTags } = require('./skill-tags');
+const { knownSkillTags, knownSkillDescription } = require('./skill-tags');
 const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 20;
+const POB_PARSER_VERSION = 21;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1661,10 +1661,13 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         || String(ga.skillId || '').replace(/Player$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
       if (!gName) continue;
       const explicitSup = isSupportGemAttr(ga, gName);
-      const isSupport = explicitSup !== null ? explicitSup : gems.length > 0;
+      const isSupport = explicitSup !== null ? explicitSup :
+        gems.length > 0 && !gems.some(gem=>!gem.isSupport && gem.name===gName);
       const tags = isSupport ? [] : knownSkillTags(gName);
+      const description = knownSkillDescription(gName);
       gems.push({
         name: gName,
+        ...(description ? { description } : {}),
         skillId: ga.skillId || '',
         gemId: ga.gemId || '',
         level: Number(ga.level || 1),

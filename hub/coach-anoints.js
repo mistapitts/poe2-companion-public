@@ -18,7 +18,9 @@ function anoints(item) {
   const names=new Map();
   const add=row=>{
     const name=typeof row==='string' ? row : row?.name || row?.nodeName || row?.label || row?.skillName;
-    if (typeof name==='string' && name.trim() && name.length<=100) names.set(key(name),name.trim());
+    // Numeric socket grants (Voices) do not allocate a notable.
+    if (typeof name==='string' && name.trim() && name.length<=100 && !/^\s*(?:Allocates\s+)?\d+\b.*\bsockets?\b/i.test(name))
+      names.set(key(name),name.trim());
   };
   for (const field of ['anointments','anointment','anoint','anointedPassive']) {
     const value=item?.[field];

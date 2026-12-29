@@ -497,7 +497,11 @@ test('Keeping saves local suppresses saved reads while all-data refusals stop th
     }
     for (const clause of ['Keep all my data on this computer.','Keep my character data local.',
       'Keep everything on this machine.',"Don't send any of my data off my PC.",
-      'Do not send any of my data outside this PC.','Never upload any of my data.']) {
+      'Do not send any of my data outside this PC.','Never upload any of my data.',
+      'None of my data should leave my PC.', 'Nothing should leave my PC.', 'No data should leave my computer.',
+      'My data must stay on this PC.', 'All my data must stay on this computer.', 'My build must stay local.', 'Keep my build local.',
+      "Don't send my build to the AI.", 'Do not send my character externally.',
+      ...['AI','provider','cloud','server','internet'].map(where=>'Do not send my character to the '+where+'.')]) {
       assert.ok(rules.refusesOffPcData(start+clause),clause);
       assert.ok(rules.refusesAllSavedBuilds(start+clause),clause);
       assert.equal(rules.hasSavedBuildReferenceIntent(start+clause),false);
@@ -546,7 +550,9 @@ test('An enabled duplicate cannot narrow a shared curse and explicit set changes
   for (const primary of [activeSkill,{...activeSkill,weaponSets:[]}]) {
     for (const extra of [{otherActiveGems:[sibling]},{gems:[sibling]},{gems:[primary,sibling]},{gems:[sibling,primary]}]) {
       build.skills=[{...group,activeSkill:primary,...extra}];
-      short(verifyCoachRecommendations({build,lookups,answer,changes:[change]}));
+      const result=verifyCoachRecommendations({build,lookups,answer,changes:[change]});
+      if (primary.weaponSets==null) short(result);
+      else assert.deepEqual(result.warnings,[],JSON.stringify(extra));
     }
   }
   build.skills=[group];
@@ -619,4 +625,138 @@ test('The simulation schema normalizes one consistent set and rejects invalid or
     assert.equal(planSimPass(valid).run[0].weaponSet,2);
     if (request.items) assert.equal(planSimPass({...valid,weaponSet:1}).run.length,0);
   }
+});
+
+test('A local device clause excludes only its named save before and after catalog access',()=>{
+  for (const rules of [matcher,ui]) for (const tail of [
+    'Keep Flame local.', 'Keep Flame on this PC.', 'Keep Flame on this computer.',
+    'Keep Flame on my machine.', 'Keep Flame on this device.', "Don't send Flame off my PC.",
+  ]) {
+    const q='Compare my saved builds Storm and Flame. '+tail;
+    assert.equal(rules.refusesOffPcData(q),false,q);
+    assert.equal(rules.refusesAllSavedBuilds(q),false,q);
+    assert.deepEqual(rules.findMentionedSavedBuilds(q,names),['Storm'],q);
+  }
+});
+
+test('Natural differences and DPS comparisons route only their complete saved operands to Coach',()=>{
+  const routing=require('../overlay/renderer/ask-routing');
+  const app=fs.readFileSync(path.join(__dirname,'../overlay/renderer/app.js'),'utf8');
+  const begin=app.indexOf('function isCharacterBuildQuestion(');
+  const catalog=['Storm','DPS','ArdenVale','NoraVale','Comet','Arc','Character','Build'];
+  const find=q=>ui.findMentionedSavedBuilds(q,catalog);
+  const decide=new Function('globalThis',app.slice(begin,app.indexOf('\n}',begin)+2)+'\nreturn isCharacterBuildQuestion;')({
+    POE2_ASK_ROUTING:routing,POE2_BUILD_COACH_BRIDGE:{mentionsSavedBuild:q=>find(q).length>0}});
+  for (const [q,expected] of [
+    ['What is the difference between my current character and Storm?',['Storm']],
+    ['What are the differences between my current build and Storm?',['Storm']],
+    ['Compare the DPS of ArdenVale and NoraVale',['ArdenVale','NoraVale']],
+    ['Compare DPS between ArdenVale and NoraVale',['ArdenVale','NoraVale']],
+  ]) {
+    assert.deepEqual(matcher.findMentionedSavedBuilds(q,catalog),expected,q);
+    assert.deepEqual(find(q),expected,q);
+    for (const math of [false,true]) assert.equal(decide(q,math),true,q);
+  }
+  assert.deepEqual(find('Compare the DPS of Comet and Arc'),[]);
+  assert.deepEqual(find('Compare DPS between ArdenVale Extra and NoraVale'),[]);
+});
+
+test('Equipped gem modifiers apply once on the matching set and ignore item-local requirements',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const activeSkill={name:'Elemental Weakness',level:9,enabled:true,isSupport:false,
+    requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]};
+  const check=(equipped,int,set=1)=>verifyCoachRecommendations({
+    build:{characterName:'Hero',level:82,activeWeaponSet:set,stats:{str:90,dex:50,int},equipped,skills:[{activeSkill}]},
+    answer:'Raise Elemental Weakness to level 18.'});
+  const increased='Equipment and Skill Gems have 25% increased Attribute Requirements';
+  const waiver='Skill Gems have no Attribute Requirements';
+  for (const item of [{explicitMods:[increased]},{implicitMods:[{text:increased}]},{raw:'Solus Ipse\n'+increased},
+    {mods:[increased],explicits:[increased],raw:increased}]) {
+    const result=check({Helmet:{name:'Solus Ipse',...item}},150);
+    assert.equal(result.blockRecommendations,true);
+    assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===150 && w.required===171));
+  }
+  assert.deepEqual(check({Helmet:{name:'The Vertex',mods:[waiver]}},0).warnings,[]);
+  for (const mods of [['Has no Attribute Requirements'],[{text:waiver,enabled:false}]])
+    assert.ok(check({Helmet:{mods}},80).warnings.some(w=>w.code==='gem_attribute_shortfall'));
+  const weapons={'Weapon 1':{mods:[increased]},'Weapon 1 Swap':{mods:[waiver]}};
+  assert.ok(check(weapons,150).warnings.some(w=>w.required===171));
+  assert.deepEqual(check(weapons,80,2).warnings,[]);
+});
+
+test('Numeric socket grants are never anointments in gear evidence or saved diffs',()=>{
+  const {anoints}=require('../hub/coach-anoints');
+  const item={name:'Voices',mods:['Allocates 4 Sinister Jewel sockets','{enchant} Allocates 1 Jewel Socket']};
+  assert.deepEqual(anoints({anointments:item.mods.slice(0,1)}),[]);
+  assert.deepEqual(anoints({...item,enchants:['Allocates Short Temper']}),['Short Temper']);
+  const diff=matcher.diffBuildsForCoach({equipped:{'Tree Jewel 1':item}},{equipped:{}},'Storm');
+  assert.deepEqual(diff.passives.anoints.added,[]);
+});
+
+test('A Comet disabled on every set cannot add a Set 2 requirement to Cast on Critical',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const comet={name:'Comet',enabled:true,level:14,isSupport:false,
+    requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]};
+  const lookups=[1,2].map(set=>({tool:'get_character_stats',ok:true,data:{characterName:'Hero',measuredWeaponSet:set,
+    weaponSetApplied:true,weaponSetCount:2,stats:{str:110,dex:80,int:set===1?150:120}}}));
+  for (const sets of [[],undefined]) for (const reversed of [false,true]) {
+    const gems=[{...comet,weaponSets:[1]},{...comet,weaponSets:sets}];
+    const group={socketGroupIndex:1,weaponSets:[1,2],activeSkill:{name:'Cast on Critical'},
+      triggeredSkills:['Comet','Comet'],gems:reversed?gems.reverse():gems};
+    const result=verifyCoachRecommendations({build:{characterName:'Hero',level:82,activeWeaponSet:1,skills:[group]},
+      lookups,changes:[{kind:'gem_level',gemName:'Comet',targetLevel:18}]});
+    if (sets) assert.deepEqual(result.warnings,[]);
+    else assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && /Weapon Set 2/.test(w.message)));
+  }
+});
+
+test('Duplicate enabled Spark sockets retain an all-sets-off to enabled change in either order',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const make=sets=>parsePobXml('<PathOfBuilding2><Build level="82" className="Witch"/><Skills><Skill enabled="true">'+
+    sets.map(on=>'<Gem nameSpec="Spark" level="14" enabled="true" set1="'+on+'" set2="'+on+'" set3="false"/>').join('')+
+    '</Skill></Skills></PathOfBuilding2>');
+  for (const order of [[false,true],[true,false]]) {
+    const saved=make(order), current=make([true,true]);
+    const diff=matcher.diffBuildsForCoach(current,saved,'Storm');
+    assert.match(diff.skills.changed.join(' '),/Spark.*disabled on every weapon set.*→.*weapon set 1\/2/i);
+    assert.deepEqual(matcher.diffBuildsForCoach(make([...order].reverse()),saved,'Storm').skills.changed,[]);
+  }
+});
+
+test('Offline Lightning Spear supplies Frenzy spending and Cull The Weak supplies melee hits',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const {buildConditionSatisfactionSummary}=require('../hub/coach-context');
+  const build=parsePobXml('<PathOfBuilding2><Build level="82" className="Huntress"/><Skills>'+
+    ['Lightning Spear','Cull The Weak'].map(name=>'<Skill><Gem nameSpec="'+name+'"/></Skill>').join('')+
+    '</Skills><Tree><Spec nodes="10201,11472"/></Tree></PathOfBuilding2>');
+  assert.match(build.skills[0].activeSkill.description,/Consumes a Frenzy Charge/);
+  const check=skills=>buildConditionSatisfactionSummary({...build,skills}).map(row=>[row.passive,row.status]).sort();
+  const expected=[['Damage if Consumed Frenzy Charge','met_by_build_source'],['Short Temper','met_by_build_source']];
+  assert.deepEqual(check(build.skills),expected);
+  const compact=build.skills.map(({activeSkill:{name}})=>({activeSkill:{name}}));
+  assert.deepEqual(check(compact),expected);
+  compact[0].activeSkill.description='Gain a Frenzy Charge.';
+  assert.deepEqual(check(compact),expected.map(([name])=>[name,'no_source_found']));
+});
+
+test('Measured zero Spirit takes priority over a different weapon set’s skill inventory',()=>{
+  const {formatCoachContext}=require('../hub/coach-context');
+  const build={activeWeaponSet:1,measuredWeaponSet:2,stats:{weaponSet:2,spiritUnreserved:0},
+    spirit:{weaponSet:1,spiritUnreserved:60}};
+  const text=formatCoachContext({build,question:'What Spirit is available on weapon set 2?'});
+  assert.match(text,/0 unreserved Spirit on Weapon Set 2/);
+  assert.doesNotMatch(text,/60 unreserved Spirit/);
+});
+
+test('An explicit stats query reports only the verified set’s Spirit while the saved sheet stays on Set 1',()=>{
+  const {formatVerifiedCoachSimContext}=require('../hub/coach-context');
+  const build={characterName:'Hero',activeWeaponSet:1,stats:{weaponSet:1,spiritUnreserved:60}};
+  const query={kind:'query',queryType:'stats',label:'Set 2 stats',weaponSet:2};
+  const show=patch=>formatVerifiedCoachSimContext({build,question:'How much Spirit is available on weapon set 2?',
+    verifiedRequests:[query],simulationResults:[{...query,ok:true,characterName:'Hero',measuredWeaponSet:2,
+      weaponSetApplied:true,stats:{weaponSet:2,spiritUnreserved:0},...patch}]});
+  assert.match(show({}),/0 unreserved Spirit on Weapon Set 2/);
+  assert.doesNotMatch(show({}),/60 unreserved Spirit/);
+  for (const patch of [{measuredWeaponSet:1},{characterName:'Other'},{weaponSetApplied:false},{fallback:true}])
+    assert.doesNotMatch(show(patch),/unreserved Spirit on Weapon Set 2/);
 });

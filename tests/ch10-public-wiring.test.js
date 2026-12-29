@@ -6037,7 +6037,11 @@ test('All Ask endpoints stop broad privacy refusals before saved reads and provi
   const start='Compare my current build with my saved build Storm. ';
   for (const route of ['/api/ask','/api/build/ask','/api/build/chat']) {
     for (const clause of ["Don't send any of my data off my PC.",'Keep all my data on this computer.',
-      'Do not send any of my data outside this PC.','Never upload any of my data.']) {
+      'Do not send any of my data outside this PC.','Never upload any of my data.',
+    'None of my data should leave my PC.', 'Nothing should leave my PC.', 'No data should leave my computer.',
+    'My data must stay on this PC.', 'All my data must stay on this computer.', 'My build must stay local.',
+    "Don't send my build to the AI.", 'Do not send my character externally.',
+    ...['AI','provider','cloud','server','internet'].map(where=>'Do not send my character to the '+where+'.')]) {
       const res=await hub.post(route,{build,question:start+clause,characterMemory:{goal:privateFixture},
         history:[{role:'user',text:privateFixture}],savedBuildNames:['Storm']});
       assert.equal(res.status,200);
@@ -6118,5 +6122,68 @@ test('Set 2 structured gem advice checks the actual copy and respects a named di
   for (const weaponSet of [2,'2']) {
     const result=await run('Check the curse.',[{...change,weaponSet}]);
     assert.equal(result.result.recommendationBlocked,true);
+  }
+});
+
+test('A local privacy veto consumes web search before the next Coach turn',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const page=await openHero(t,{subTab:'coach',settings,answers:{'POST /api/build/chat':reply('Check the current build.')}});
+  const box=page.el('build-coach-web-once');
+  box.checked=true;
+  await ask(page,'Compare Storm. Keep all my data on this computer.');
+  assert.equal(box.checked,false);
+  assert.deepEqual(page.sent('POST /api/build/chat'),[]);
+  await ask(page,'What should I improve on this character?');
+  const body=page.sent('POST /api/build/chat').at(-1);
+  assert.equal(body.webSearch,false);
+  await hub.ask(body);
+  assert.equal(hub.calls.length,1);
+  assert.equal(hub.calls[0].tools,undefined);
+});
+
+test('The Hub reads only the permitted comparison operands and Auto passes them with Ask PoB on or off',async t=>{
+  const catalog=['Storm','Flame','ArdenVale','NoraVale'];
+  const hub=await makeHub(t,{catalog,extraSettings:{geminiSearchGrounding:true}});
+  const cases=[
+    ['What is the difference between my current character and Storm?',['Storm']],
+    ['What are the differences between my current build and Storm?',['Storm']],
+    ['Compare the DPS of ArdenVale and NoraVale',['ArdenVale','NoraVale']],
+    ['Compare DPS between ArdenVale and NoraVale',['ArdenVale','NoraVale']],
+    ...['Keep Flame on this PC.', 'Keep Flame on this computer.', 'Keep Flame on my machine.',
+      'Keep Flame on this device.', "Don't send Flame off my PC."].map(tail=>['Compare my saved builds Storm and Flame. '+tail,['Storm']]),
+  ];
+  for (const [question,expected] of cases) {
+    await hub.ask({question,savedBuildNames:catalog});
+    assert.deepEqual(hub.lookedUp.splice(0),expected,question);
+    assert.equal(hub.calls.at(-1).tools,undefined);
+  }
+  for (const askAiUsePob of [false,true]) for (const [question,expected] of cases.slice(0,5)) {
+    const page=await openHero(t,{config:{askAiUsePob},settings,builds:['Hero',...catalog].map(n=>savedBuild(n)),
+      answers:{'POST /api/build/chat':reply('Compare the builds.')}});
+    await page.receive('overlay:open-drawer',{tab:'ask'});
+    await page.type('ask-input',question);
+    await page.click('ask-send-btn');
+    assert.deepEqual(page.sent('POST /api/ask'),[]);
+    const body=page.sent('POST /api/build/chat').at(-1);
+    assert.deepEqual(body?.savedBuildNames,expected,question);
+    assert.equal(body.webSearch,false);
+  }
+});
+
+test('Structured copies of the same ring swap preserve the Set 2 resistance loss in either order',async t=>{
+  for (const order of [[1,2],[2,1]]) {
+    const simRequests=order.map(weaponSet=>({...ringRequest,weaponSet,label:'Ring on set '+weaponSet}));
+    const simulationResults=simRequests.map(({weaponSet,label})=>{
+      const base=positiveRingProof();
+      const before={...base.before,weaponSet,fireRes:75};
+      return {...base,label,measuredWeaponSet:weaponSet,before,after:{...before,life:before.life+60,fireRes:weaponSet===2?35:75}};
+    });
+    const changes=order.map(set=>({...ringPlan.changes[0],weaponSet:String(set)}));
+    const {result}=await askWithSims(t,{...ringPlan,simRequests,simulationResults,changes,
+      answer:'Yes. This is a straight upgrade on both weapon sets.'});
+    assert.equal(result.recommendationBlocked,true);
+    assert.deepEqual(codesOf(result),['net_swap_worse']);
+    assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
+    assert.doesNotMatch(result.answer,/straight upgrade/i);
   }
 });

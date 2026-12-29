@@ -1,6 +1,6 @@
 'use strict';
 const {mergeGemCopies}=require('./coach-gem-copies');
-const { knownSkillTags } = require('./skill-tags');
+const { knownSkillTags, knownSkillDescription, knownConditionNode } = require('./skill-tags');
 
 const { anoints, anointedPassives, bundledNotable } = require('./coach-anoints');
 const { pack, getSharedPoe2LocalIndex, cardStateSignals } = require('./coach-packs/poe2-1.0');
@@ -182,7 +182,7 @@ function allocatedNotables(build,active) {
   const rows=[], seen=new Set();
   for (const node of [...array(build?.allocatedPassives),...array(build?.passiveNodes)].slice(0,3000)) {
     const id=plain(node) ? node.id ?? node.nodeId : node;
-    const known=bundledNotable(id);
+    const known=bundledNotable(id) || knownConditionNode(id);
     if (known && seen.has(known.id)) continue;
     if (known) seen.add(known.id);
     if (node?.allocated===false || !active(node)) continue;
@@ -499,24 +499,34 @@ function normalizeBuildEvidence(input,lab) {
 
 /** A copy of the build with what this turn's own passive, skill and stat lookups returned. */
 function withVerifiedQueries(build, requests, submitted) {
-  if (!plain(build) || submitted.length!==requests.length) return build;
+  if (!plain(build) || submitted.length!==requests.length) return {build};
   const owner=characterKey(build);
+  const spiritBySet=new Map();
   const rows=requests.flatMap((request,i)=>{
     const type=request?.kind==='query' ? normalizeQueryType(request.queryType) : '';
     const result=submitted[i];
     const submittedOwner=result?.characterName ?? result?.character;
     if (type==='skills' && !matchesSkillWeaponSet(result,request.weaponSet)) return [];
     const measuredOwner=characterKey(submittedOwner);
+    if (!['nodes','skills','stats'].includes(type) || result?.kind!=='query' || result.ok!==true || result.queryType!==type ||
+        result.label!==String(request.label || request.queryType).slice(0,80) || submittedOwner!=null && (!measuredOwner || measuredOwner!==owner)) return [];
     if (type==='stats') {
-      const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;
+      const set=result.measuredWeaponSet ?? result.activeWeaponSet;
       const active=Number(build.measuredWeaponSet ?? build.activeWeaponSet ?? 1);
-      if (result?.fallback===true || result?.measured===false || result?.weaponSetApplied===false || set!==undefined && set!==active ||
-          request.weaponSet!==undefined && (Number(request.weaponSet)!==active || set!==active || result?.weaponSetApplied!==true)) return [];
+      if (result.fallback===true || result.measured===false || result.weaponSetApplied===false) return [];
+      if (request.weaponSet!==undefined) {
+        if (![1,2,3].includes(set) || Number(request.weaponSet)!==set || result.weaponSetApplied!==true ||
+            result.stats?.weaponSet!=null && result.stats.weaponSet!==set) return [];
+        // Report a specifically measured Spirit pool without merging alternate-set stats into the active sheet.
+        if (finite(result.stats?.spiritUnreserved) && (set===active || measuredOwner && result.measuredWeaponSet===set))
+          spiritBySet.set(set,{weaponSet:set,spiritUnreserved:result.stats.spiritUnreserved});
+      }
+      if (set!==undefined && set!==active) return [];
     }
-    return ['nodes','skills','stats'].includes(type) && result?.kind==='query' && result.ok===true && result.queryType===type &&
-      result.label===String(request.label || request.queryType).slice(0,80) && (submittedOwner==null || measuredOwner && measuredOwner===owner) ? [{type,result}] : [];
+    return [{type,result}];
   });
-  if (!rows.length) return build;
+  const measuredSpirit=spiritBySet.size===1 ? [...spiritBySet.values()][0] : null;
+  if (!rows.length) return {build,measuredSpirit};
   const next=normalizeBuildEvidence(build);
   for (const {type,result} of rows) {
     // A tree search also returns passives the character does not have. Only rows marked as allocated count.
@@ -532,14 +542,14 @@ function withVerifiedQueries(build, requests, submitted) {
       if (flasks.size) next.flasks=[...flasks.values()];
     }
   }
-  return finishCoachBuild(next);
+  return {build:finishCoachBuild(next),measuredSpirit};
 }
 
 function formatVerifiedCoachSimContext({verifiedRequests, verifiedSkips=[], simulationResults, ...context}={}) {
   const skipped=new Set(array(verifiedSkips).map(row=>JSON.stringify([row?.label,row?.error])));
   const submitted=array(simulationResults).filter(row=>row?.notRun!==true &&
     !(row?.ok===false && skipped.has(JSON.stringify([row.label,row.error]))));
-  context={...context,build:withVerifiedQueries(context.build,array(verifiedRequests),submitted)};
+  context={...context,...withVerifiedQueries(context.build,array(verifiedRequests),submitted)};
   const requests=array(verifiedRequests);
   const verified=requests.flatMap((request,i)=>{
     if (request?.kind!=='synergy') return [];
@@ -577,7 +587,8 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const melee = [], frenzySpenders = [];
   const spendsFrenzy=gem=>{
     if (gem?.frenzyChargeSpender===true) return true;
-    const value=typeof gem?.description==='string'?gem.description.slice(0,16000):'';
+    const value=typeof gem?.description==='string' && gem.description.trim()
+      ? gem.description.slice(0,16000) : knownSkillDescription(gem?.name);
     const charge=String.raw`\s+(?:(?:up to|all)\s+)?(?:(?:a|an|one|your|\d+)\s+)?frenzy charges?\b`;
     return value.split(/[.!?;\r\n]+/).some(raw=>{
       const clause=raw.trim().replace(/^(?:(?:supported|this|the)\s+skills?|it)\s+/i,'')
@@ -721,19 +732,26 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
 }
 
 const mechanicWords = value => ' ' + clean(value,800).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim() + ' ';
-function possibleUnusedCapacity(build, question) {
+function possibleUnusedCapacity(build, question, measuredSpirit) {
   if (!plain(build) || !/\b(?:build|boss(?:ing)?|surviv\w*|damage|maps?|dps|upgrad\w*|weapons?|spirit|defen[cs]e)\b/i.test(question)) return [];
   const out=[];
   const equipment={...build.equipped,...build.gear,...build.alternateWeaponGear};
   const hasSetTwo = Object.keys(equipment).some(slot => /^(?:weapon [12] (?:swap|set 2)|weapon swap [12])$/i.test(slot) &&
     plain(equipment[slot]));
   if (build.equipmentComplete===true && !hasSetTwo) out.push('Weapon Set II has no equipped weapons in the reviewed sheet. Check whether a second set helps before switching in the plan.');
-  const spirit=build.spirit?.spiritUnreserved ?? build.stats?.spiritUnreserved ?? build.spiritUnreserved;
-  if (finite(spirit) && spirit >= 30) out.push('The sheet shows '+Math.floor(spirit)+' unreserved Spirit. Compare useful options before spending it.');
+  const set=Number(measuredSpirit?.weaponSet || build.measuredWeaponSet || build.activeWeaponSet || 1);
+  const statsSet=Number(build.statsWeaponSet ?? build.stats?.weaponSet ?? set);
+  const spiritSet=Number(build.spiritWeaponSet ?? build.spirit?.weaponSet ?? set);
+  const spirit=measuredSpirit?.spiritUnreserved ?? build.statsByWeaponSet?.[set]?.spiritUnreserved ??
+    (statsSet===set ? build.stats?.spiritUnreserved : null) ??
+    (spiritSet===set ? build.spirit?.spiritUnreserved ?? build.spiritUnreserved : null);
+  if (finite(spirit) && (spirit>=30 || /\bspirit\b/i.test(question)))
+    out.push('The sheet shows '+Math.floor(spirit)+' unreserved Spirit on Weapon Set '+set+'.'+
+      (spirit>=30?' Compare useful options before spending it.':''));
   return out;
 }
 
-function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[], build}={}){
+function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[], build, measuredSpirit}={}){
   const q=clean(question,800);
   build=normalizeBuildEvidence(build,pobLab);
   habitNotes = array(habitNotes).length ? habitNotes : array(build?.habitNotes);
@@ -790,7 +808,7 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
     remaining-=line.length+1;
     return count+1;
   },0);
-  const before=[...mechanicRows,...conditions,...possibleUnusedCapacity(build,q)], after=[...rows,...candidates];
+  const before=[...mechanicRows,...conditions,...possibleUnusedCapacity(build,q,measuredSpirit)], after=[...rows,...candidates];
   if (fit(before)<before.length) omitted=true;
   // Patch notes fill the room that the evidence after them does not need. The first five go before that evidence.
   const unlisted=patches.length-fit(patches.slice(0,5))-fit(patches.slice(5),lengthOf(after));

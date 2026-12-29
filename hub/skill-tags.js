@@ -35,4 +35,24 @@ function knownSkillTags(name) {
   return [...tags];
 }
 
-module.exports = { knownSkillTags };
+// A compact distribution may omit the game catalog. Never infer spending
+// from a skill name alone when its description is unavailable.
+const descriptions = new Map(), conditionNodes = new Map();
+try {
+  const { gems, nodes = [] } = require('../overlay/coach/catalog-1_0.json');
+  for (const row of nodes) {
+    if (row[1]==='Damage if Consumed Frenzy Charge')
+      conditionNodes.set(Number(row[0]), {id:row[0],name:row[1],stats:row[7]});
+  }
+  for (const gem of gems) {
+    const name = gem[0], text = gem[11];
+    if (typeof text === 'string' && text.trim()) descriptions.set(name.toLowerCase(), text);
+  }
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error;
+}
+function knownSkillDescription(name) {
+  return descriptions.get(String(name || '').trim().toLowerCase()) || '';
+}
+
+module.exports = { knownSkillTags, knownSkillDescription, knownConditionNode:id=>conditionNodes.get(Number(id)) };
