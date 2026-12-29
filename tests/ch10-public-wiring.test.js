@@ -33,11 +33,12 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'poe2-coach-wire-fixture-'));
   const token='fixture-loopback-only';
   const lookedUp=[];
+  const catalogReads=[];
   const calls=[];
   const {server}=createLocalHubServer({
     dataDir,localAuthToken:token,watchAnswers:false,isLegalAccepted:()=>true,
     pobService:{
-      listCoachSavedBuilds:()=>catalog,
+      listCoachSavedBuilds:()=>{catalogReads.push(true); return catalog;},
       readCoachSavedBuild:name=>{
         lookedUp.push(name);
         if (savedSnapshot) return savedSnapshot(name);
@@ -62,7 +63,7 @@ async function makeHub(t,{response=sampleAnswer,catalog=[savedName],extraSetting
   const configured=await post('/api/settings',{...apiSettings,...extraSettings});
   assert.equal(configured.status,200);
   const ask=async question=>{const result=await post('/api/build/chat',{build,...question}); assert.equal(result.status,200); return result.json();};
-  return {calls,lookedUp,post,ask,base};
+  return {calls,lookedUp,catalogReads,post,ask,base};
 }
 
 test('an authenticated mention loads only the matching read-only saved snapshot and sends only the compact diff',async t=>{
@@ -83,6 +84,32 @@ test('an authenticated mention loads only the matching read-only saved snapshot 
   const denied=await hub.post('/api/build/chat',{build,question},{authorized:false});
   assert.equal(denied.status,403);
   assert.deepEqual(hub.lookedUp,[savedName]);
+});
+
+const rc23CurrentSkillQuestions=['How do I scale Spark?','How do I scale Spark on my build?',
+  'Should I keep Spark on Weapon Set 2?','Should I use Spark instead of Arc?','How does Spark do against bosses?'];
+const rc23SavedSkillQuestions=['Compare my build with Spark.','Compare with my saved Spark build.',
+  'Can you review my previous Spark build?'];
+
+test('RC23 a current skill question never opens the saved catalog or attaches an unrelated Spark save',async t=>{
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const hub=await makeHub(t,{catalog:['Spark']});
+  for (const question of rc23CurrentSkillQuestions) {
+    assert.deepEqual(findMentionedSavedBuilds(question,['Spark']),[],question);
+    // A stale or forged client hint cannot authorize the desktop to read a save.
+    await hub.ask({question,savedBuildNames:['Spark']});
+    assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/\[Saved Build Comparison\]|212% increased Physical Damage/,question);
+    assert.equal((await hub.post('/api/build/ask',{build,question,savedBuildNames:['Spark']})).status,200,question);
+    assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/\[Saved Build Comparison\]|212% increased Physical Damage/,question);
+  }
+  assert.deepEqual(hub.catalogReads,[]);
+  assert.deepEqual(hub.lookedUp,[]);
+  for (const question of rc23SavedSkillQuestions) {
+    assert.deepEqual(findMentionedSavedBuilds(question,['Spark']),['Spark'],question);
+    await hub.ask({question});
+    assert.match(JSON.stringify(hub.calls.at(-1)),/\[Saved Build Comparison\].*212% increased Physical Damage/,question);
+  }
+  assert.deepEqual(hub.lookedUp,rc23SavedSkillQuestions.map(()=> 'Spark'));
 });
 
 test('saved-name ambiguity and path-shaped mentions never trigger a snapshot read',async t=>{
@@ -141,6 +168,30 @@ async function ask(page,text) {
   await page.click('build-ask-send-btn');
 }
 const settings={aiMode:'api',aiProvider:'gemini',apiKeys:{gemini:'synthetic-ui-key'}};
+
+test('RC23 the Build Coach and Ask AI renderer send saved-build hints only for an explicit reference',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero'),savedBuild('Spark')],
+    answers:{'POST /api/build/chat':reply('Keep testing your current setup.')}});
+  const sent=()=>page.sent('POST /api/build/chat');
+  async function checkQuestion(send,question,names) {
+    const count=sent().length;
+    await send(question);
+    assert.equal(sent().length,count+1,question);
+    const body=sent().at(-1);
+    assert.equal(body.question,question);
+    assert.deepEqual(body.savedBuildNames ?? [],names,question);
+  }
+  for (const question of rc23CurrentSkillQuestions) await checkQuestion(text=>ask(page,text),question,[]);
+  await checkQuestion(text=>ask(page,text),rc23SavedSkillQuestions[0],['Spark']);
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  const askInDrawer=async text=>{
+    await page.type('ask-input',text);
+    await page.click('ask-send-btn');
+  };
+  // A clear current-build question enters Ask AI's Coach mode before shorter skill-only turns.
+  for (const index of [1,0,2]) await checkQuestion(askInDrawer,rc23CurrentSkillQuestions[index],[]);
+  await checkQuestion(askInDrawer,rc23SavedSkillQuestions[1],['Spark']);
+});
 
 test('the renderer offers an explicit same-question Council rerun without replaying attachments or changing the toggle',async t=>{
   let count=0;
@@ -4413,6 +4464,24 @@ test('RC22-01/02 deferred, reported and explicitly refused lookup never sends a 
       assert.equal((await hub.post(route,{build,question,webSearch})).status,200,question);
       assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}],route+': '+question);
     }
+  }
+});
+
+test('RC23 cannot go online defeats checked grounding on both Hub endpoints',async t=>{
+  const {coachWebConsent}=require('../hub/ai');
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const samples=[
+    ["You can't go online. Explain my build.",false],
+    ['You cannot go online. Explain my build.',false],
+    ['You can not go online. Explain my build.',false],
+    ["Search the web? You can't.",false],
+    ['Explain my build.',true],
+    ['Search the web for Spark.',true],
+  ];
+  for (const route of ['/api/build/chat','/api/build/ask']) for (const [question,allowed] of samples) {
+    assert.equal(coachWebConsent(question,true),allowed,question);
+    assert.equal((await hub.post(route,{build,question,webSearch:true})).status,200,question);
+    assert.deepEqual(hub.calls.at(-1).tools,allowed?[{google_search:{}}]:undefined,route+': '+question);
   }
 });
 

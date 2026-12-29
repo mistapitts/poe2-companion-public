@@ -176,7 +176,21 @@
       panel.append(text,choices);
     }
 
+    function hasSavedBuildReferenceIntent(question) {
+      if (typeof question !== 'string' || question.length > 16000) return false;
+      const q=question.normalize('NFKC')
+        .replace(/(?:\b[a-z]+:\/\/|\b[a-z]:[\\/]|(?:^|\s)[~/]|(?:^|\s)\.\.?[\\/])\S+(?:[ ]+[\\/]\S+)?|\S+(?:[\\/]|%2f|%5c)\S+/gi,' ')
+        .replace(/[^\s/\\]+\.(?:xml|json|build|txt|pob)\b/gi,' ');
+      // A plain reference to "my build" is current-build context, not a save request.
+      const explicitSave=/\b(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:[\p{L}\p{N}_'\u2019\u00b7|;[\].-]+\s+){0,5}(?:builds?|characters?|saves?|snapshots?)\b|\b(?:my|your|the|a)\s+(?:backup|snapshot|archive)\b|\b(?:check|review|show|use|load|open)\s+(?:(?:my|your|the|a)\s+)?(?:saved|archived|previously\s+saved)\b/iu;
+      const directComparison=/\b(?:compar(?:e[sd]?|ing|isons?)|vs|versus|diff(?:s|er(?:s|ed|ing|ences?)?)?|switch\s+back\s+to|revert\s+to)\b/i;
+      // Weaker relational words also occur in skill, monster and patch questions.
+      const buildComparison=/\b(?:builds?|characters?|saves?|snapshots?)\s+(?:(?:is|was|has|had|does|would|did|changed)\s+){0,2}(?:different\s+from|chang(?:e[sd]?|ing)\b|since|against|(?:better|worse)\s+than|instead\s+of)\b|\b(?:against|different\s+from|(?:better|worse)\s+than|instead\s+of|changes?\s+since)\s+(?:(?:my|your|the|this|that)\s+)?(?:current\s+)?(?:builds?|characters?|saves?|snapshots?)\b/i.test(q);
+      return explicitSave.test(q) || directComparison.test(q) || buildComparison;
+    }
+
     function savedCoachNameHints(question) {
+      if (!hasSavedBuildReferenceIntent(question)) return [];
       const tokenize=value=>coachText(value,16000).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
       const q=' '+tokenize(question)+' ';
       const names=Array.isArray(bState.status?.savedBuilds)?bState.status.savedBuilds:[];

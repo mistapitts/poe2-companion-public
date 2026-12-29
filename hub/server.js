@@ -17,7 +17,7 @@ const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
-const { findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
+const { hasSavedBuildReferenceIntent, findMentionedSavedBuilds, diffBuildsForCoach } = require('./coach-saved-diff');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
 const { planSimPass, normalizeQueryType } = require('./coach-sim-schema');
@@ -3466,7 +3466,8 @@ function createLocalHubServer({
   // A renderer may hint at a saved name, never at a path or an authoritative build.
   // Use only the desktop's read-only catalog and registered snapshot access.
   async function savedCoachComparison(req, question, build, savedBuildNames) {
-    if (!hasValidLocalToken(req) || typeof pobService?.listCoachSavedBuilds !== 'function' ||
+    if (!hasValidLocalToken(req) || !hasSavedBuildReferenceIntent(question) ||
+        typeof pobService?.listCoachSavedBuilds !== 'function' ||
         typeof pobService?.readCoachSavedBuild !== 'function') return '';
     let catalog;
     try { catalog=await pobService.listCoachSavedBuilds(); } catch { return ''; }
