@@ -426,7 +426,7 @@
         const split=qualified || connectors[0] || PARALLEL_COMPARISON.exec(left);
         const subject=left.slice(0,split?.index);
         const possessive=/\b(?:my|our|this|current|equipped|active|live)\b/i.exec(subject);
-        const current=(possessive || compare && GAME_COMPARISON.test(value)) && !SAVE_QUALIFIER.test(subject);
+        const current=(possessive || compare && GAME_COMPARISON.test(value) && !metricPair(value)) && !SAVE_QUALIFIER.test(subject);
         const right=split ? split.index+split[0].length : left.length;
         const localTarget=/^\s*(?:my|our|this|current|equipped|active|live)\b/i.test(left.slice(right));
         const target=qualified || split && !localTarget && (current || compare && /^\s*(?:my|our|this)\b/i.test(left));
@@ -545,8 +545,8 @@
     function metricPair(text) {
       const metric=METRIC_COMPARISON.exec(text);
       if (!metric) return null;
-      const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/[.!?;\r\n\u0000]/,1)[0];
-      const pair=tail.trim().split(/\s+and\s+/i);
+      const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+      const pair=tail.trim().split(/\s+(?:and|vs\.?|versus)\s+/i);
       return pair.length===2 ? pair : null;
     }
 
@@ -567,10 +567,11 @@
         if (!Array.isArray(savedBuildNames)) return !GAME_TERM.test(target) || !/\b(?:of|and|or|for)\b/i.test(target);
         return wholeSavedLabels(slot,savedBuildNames).length>0;
       };
-      if (!operand) {
+      const pair=metricPair(clause);
+      if (!operand || pair && !hasBuildMarker(clause,[])) {
         // A metric alone does not identify a save. Both operands must be complete
         // labels, and a skill-to-skill comparison remains local to the build.
-        return metricPair(clause)?.every(whole) ?? false;
+        return pair?.every(whole) ?? false;
       }
       if (whole(operand)) return true;
       const slots=operand.split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*/i);
@@ -621,7 +622,7 @@
 
     function currentCoachBuildNames(build) {
       const list=value=>Array.isArray(value)?value:[];
-      const enabled=row=>row?.enabled!==false && row?.weaponSetActive!==false &&
+      const enabled=row=>row?.pendingNoteOnly!==true && row?.enabled!==false && row?.weaponSetActive!==false &&
         (!Array.isArray(row?.weaponSets) || row.weaponSets.length>0);
       const name=row=>typeof row==='string'?row:row?.name;
       const skills=[...list(build?.skills),...list(build?.skills?.skills),...list(build?.skillGroups)].filter(enabled);
@@ -8530,6 +8531,7 @@
         };
       },
       hasBuild: () => Boolean(bState.build),
+      hasSavedPair: question => savedCoachNameHints(question,null).length===2,
       getBuildInfo: () => {
         const b = bState.build;
         if (!b) return null;
@@ -8599,6 +8601,19 @@
         return { type: 'Copied Item', label, detail, itemText: text, calcRev: detail ? turnRev : undefined };
       },
       askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null, useCouncilOverride = false }) => {
+        // Without a character, Ask owns the reply. Do not attach or update
+        // another character's history, memory, Lab results or simulations.
+        if (!bState.build && !answeringFor && !refusesOffPcData(message)) {
+          const savedBuildNames = savedCoachNameHints(message,null);
+          if (savedBuildNames.length===2) {
+            const generation = savedBuildLoadSeq;
+            const res = await fetchForLoadedBuild('/api/build/chat', { method:'POST',
+              body:JSON.stringify({question:message,savedBuildNames,pobEngineAvailable:false,
+                attachments:extraChips,screenshots,useCouncil:useCouncilOverride===true}) });
+            if (generation!==savedBuildLoadSeq || bState.build) return {ok:false,stale:true,error:STALE_COACH_TURN};
+            return {...res,reply:res.answer || res.error};
+          }
+        }
         const res = await executeCoachTurn({
           answeringFor,
           question: String(message || '').trim() || 'Analyze my build and attached items.',

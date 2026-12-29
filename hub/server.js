@@ -3479,7 +3479,7 @@ function createLocalHubServer({
     const names=(Array.isArray(catalog)?catalog:[]).slice(0,200);
     // Treat the full current name as an occupied mention even if not saved.
     // An active "Storm Witch | Maps" must not borrow the "Storm Witch" save.
-    const active=String(build.characterName || '').trim();
+    const active=String(build?.characterName || '').trim();
     const activeKey=active.normalize('NFKC').toLowerCase();
     const known=names.map(row=>typeof row==='string'?row:row?.characterName)
       .filter(name=>typeof name==='string' && name.normalize('NFKC').toLowerCase()!==activeKey);
@@ -3491,6 +3491,7 @@ function createLocalHubServer({
     const hinted=new Set((Array.isArray(savedBuildNames)?savedBuildNames:[]).slice(0,4).filter(name=>typeof name==='string'));
     const ordered=matches.slice(0,2).sort((a,b)=>Number(hinted.has(b))-Number(hinted.has(a)));
     const direct=comparesTwoSaves(question,matches,active);
+    if (!build && !direct) return '';
     const summaries=[], snapshots=new Map();
     for (const name of ordered) {
       try {
@@ -3822,7 +3823,7 @@ function createLocalHubServer({
     try {
       const cfg = configStore.load();
       const {
-        build = null,
+        build: submittedBuild = null,
         pobLab: unfilteredPobLab = null,
         shopperPlan = null,
         bundleSimB = null,
@@ -3851,9 +3852,13 @@ function createLocalHubServer({
         webSearch = false,
         savedBuildNames = [],
       } = req.body || {};
-      if (!build || !String(question || '').trim()) {
+      // Only a catalog-confirmed pair can be answered without a current character.
+      const pairComparison = !submittedBuild && question && !isSimFollowup && !simFollowupToken && !Number(simRound)
+        ? await savedCoachComparison(req,question,null,savedBuildNames) : '';
+      if ((!submittedBuild && !pairComparison) || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
+      const build = submittedBuild || {};
       const nuanceDetected=councilNeedsNuance(question);
       // A question that says to stay off the web wins, even over a ticked box.
       const webSearchRequested=coachWebConsent(question, webSearch);
@@ -3885,7 +3890,7 @@ function createLocalHubServer({
         selectedMainSkills:selectedPrimary,
         selectedSkillGroups:coachPlaystyle.selectedSkillGroups,
       });
-      const snapshot = summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
+      const snapshot = pairComparison ? 'No active character. Compare only the two requested saves.' : summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
         analysis, coachPlaystyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory
         ? {...characterMemory,playstyle:{...characterMemory.playstyle,primarySkills:selectedPrimary,
@@ -4115,7 +4120,7 @@ function createLocalHubServer({
           verifiedSkips = bound.skips || [];
         }
       } else {
-        savedComparison=await savedCoachComparison(req,question,build,savedBuildNames);
+        savedComparison=pairComparison || await savedCoachComparison(req,question,build,savedBuildNames);
       }
       if (signal.aborted) return;
       if (settingsRevision!==coachAdmissionSettingsRevision || isLegalAccepted()!==true) {

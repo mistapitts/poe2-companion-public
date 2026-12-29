@@ -278,7 +278,7 @@ function savedComparisonParts(text) {
     const split=qualified || connectors[0] || PARALLEL_COMPARISON.exec(left);
     const subject=left.slice(0,split?.index);
     const possessive=/\b(?:my|our|this|current|equipped|active|live)\b/i.exec(subject);
-    const current=(possessive || compare && GAME_COMPARISON.test(value)) && !SAVE_QUALIFIER.test(subject);
+    const current=(possessive || compare && GAME_COMPARISON.test(value) && !metricPair(value)) && !SAVE_QUALIFIER.test(subject);
     const right=split ? split.index+split[0].length : left.length;
     const localTarget=/^\s*(?:my|our|this|current|equipped|active|live)\b/i.test(left.slice(right));
     const target=qualified || split && !localTarget && (current || compare && /^\s*(?:my|our|this)\b/i.test(left));
@@ -338,8 +338,8 @@ const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|
 function metricPair(text) {
   const metric=METRIC_COMPARISON.exec(text);
   if (!metric) return null;
-  const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/[.!?;\r\n\u0000]/,1)[0];
-  const pair=tail.trim().split(/\s+and\s+/i);
+  const tail=text.slice(metric.index+metric[0].length).split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
+  const pair=tail.trim().split(/\s+(?:and|vs\.?|versus)\s+/i);
   return pair.length===2 ? pair : null;
 }
 
@@ -360,10 +360,11 @@ function gameComparisonHasTarget(text,savedBuildNames) {
     if (!Array.isArray(savedBuildNames)) return !GAME_TERM.test(target) || !/\b(?:of|and|or|for)\b/i.test(target);
     return wholeSavedLabels(slot,savedBuildNames).length>0;
   };
-  if (!operand) {
+  const pair=metricPair(clause);
+  if (!operand || pair && !hasBuildMarker(clause,[])) {
     // A metric alone does not identify a save. Both operands must be complete
     // labels, and a skill-to-skill comparison remains local to the build.
-    return metricPair(clause)?.every(whole) ?? false;
+    return pair?.every(whole) ?? false;
   }
   if (whole(operand)) return true;
   const slots=operand.split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*/i);
@@ -414,7 +415,7 @@ function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuild
 
 function currentCoachBuildNames(build) {
   const list=value=>Array.isArray(value)?value:[];
-  const enabled=row=>row?.enabled!==false && row?.weaponSetActive!==false &&
+  const enabled=row=>row?.pendingNoteOnly!==true && row?.enabled!==false && row?.weaponSetActive!==false &&
     (!Array.isArray(row?.weaponSets) || row.weaponSets.length>0);
   const name=row=>typeof row==='string'?row:row?.name;
   const skills=[...list(build?.skills),...list(build?.skills?.skills),...list(build?.skillGroups)].filter(enabled);
@@ -795,10 +796,11 @@ function diffGear(active, saved) {
 
 function skillShape(build, hasThirdSet) {
   const section = record(build?.skills) ? build.skills : build;
-  const list = [section?.skills,section?.skillGroups,section?.headlessSkills].find(Array.isArray);
+  const list = [section?.skills,section?.skillGroups,section?.headlessSkills].find(Array.isArray)
+    ?.slice(0,100).filter(group=>group?.pendingNoteOnly!==true);
   const rows = new Map();
   const complete = !!list && !section?.headlessSkillsTruncated && !build?.localSizeLimit?.omittedSkillGroups?.length;
-  for (const group of array(list).slice(0,100)) {
+  for (const group of array(list)) {
     const main = group?.activeSkill || array(group?.gems).find(g=>g?.isSupport!==true);
     const label = nameOf(main) || nameOf(group);
     if (!label) continue;
@@ -1016,8 +1018,12 @@ function comparesTwoSaves(question,names,active) {
 
 function savedStatsLine(name,build) {
   const stats=build?.stats?.stats ?? build?.stats ?? {};
+  // XML exports may store a single hit in the primary field or alongside a zero DPS sentinel.
+  const hitPrimary=stats.primaryMetricLabel==='Avg Hit';
+  const hit=[hitPrimary && stats.combinedDps,stats.averageHit,stats.averageDamage].find(value=>Number.isFinite(value) && value>0);
+  const dps=hitPrimary || hit && stats.combinedDps===0 ? null :
+    [stats.combinedDps,stats.dps,stats.fullDps,stats.totalDps].find(value=>Number.isFinite(value) && value>0);
   const fields=[
-    ['DPS','combinedDps','dps','fullDps','totalDps'],['Average hit','averageHit','averageDamage'],
     ['EHP','totalEhp','ehp'],['Life','life'],['ES','energyShield','es'],['Mana','mana'],['Spirit','spirit'],
     ['Armour','armour'],['Evasion','evasion'],['Block','blockChance'],
     ['Fire res','fireRes'],['Cold res','coldRes'],['Lightning res','lightningRes'],['Chaos res','chaosRes'],
@@ -1027,6 +1033,8 @@ function savedStatsLine(name,build) {
     const value=keys.map(key=>stats[key]).find(Number.isFinite);
     return value===undefined ? [] : [label+' '+value+(/ res$|^Block$/.test(label)?'%':'')];
   });
+  if (hit) values.unshift('Average hit '+hit+(dps?'':' (DPS unknown)'));
+  if (dps) values.unshift('DPS '+dps);
   return name+': '+(values.join(', ') || 'no saved stats reported')+'.';
 }
 
@@ -1067,8 +1075,8 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName, comparedName) {
     unchangedNotables.length?'notables: '+display(unchangedNotables):'',anoints.shared.length?'anoints: '+display(anoints.shared):''].filter(Boolean);
   const other=quote(safeLabel(comparedName));
   const direction=other ? label+' → '+other : 'saved → current';
-  const lines=other ? [label+' vs '+other+' ('+direction+').',savedStatsLine(label,savedBuild),savedStatsLine(other,activeBuild)]
-    : ['Compared with '+label+' (saved → current, using the reported details).'];
+  const lines=[other ? label+' vs '+other+' ('+direction+').' : 'Compared with '+label+' (saved → current, using the reported details).',
+    savedStatsLine(label,savedBuild),savedStatsLine(other || 'Current',activeBuild)];
   if (statusIncomplete || mutationIncomplete || skills.gemSetsIncomplete)
     lines.push('Re-import the older build to compare '+[statusIncomplete?'modifier status':'',
       mutationIncomplete?'mutation status':'',

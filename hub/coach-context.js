@@ -234,7 +234,7 @@ function activeSourcesForBuild(build) {
     for (const name of anoints(item)) append(name);
   }
   for (const group of array(build?.skills)) {
-    if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
+    if (group?.pendingNoteOnly===true || group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
         !onWeaponSet(group,activeSet)) continue;
     const {listed,isUsable,hasSkill}=groupGemsInSet(group,activeSet);
     if (hasSkill) for (const gem of listed) if (isUsable(gem)) append(gem);
@@ -398,7 +398,7 @@ function collectSkillGroups(rows, source) {
   if (!plain(source)) return;
   for (const field of ['skills','skillGroups','headlessSkills']) {
     for (const entry of array(source[field])) {
-      if (!plain(entry)) continue;
+      if (!plain(entry) || entry.pendingNoteOnly===true) continue;
       const index=groupIndex(entry.socketGroupIndex ?? entry.index);
       if (!index) { if (entry.activeSkill || entry.gems) rows.push(entry); continue; }
       const prior=rows.findIndex(row=>groupIndex(row.socketGroupIndex ?? row.index)===index);
@@ -493,7 +493,7 @@ function normalizeBuildEvidence(input,lab) {
   mergeLabPassiveWording(next,lab);
   collectSkillGroups(next.skills,input);
   if (plain(input.skills)) collectSkillGroups(next.skills,input.skills);
-  if (next.skills.length===0 && Array.isArray(input.skills)) next.skills=input.skills;
+  if (next.skills.length===0 && Array.isArray(input.skills)) next.skills=input.skills.filter(group=>group?.pendingNoteOnly!==true);
   return finishCoachBuild(next);
 }
 
@@ -589,13 +589,28 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   const weaponSet = Number(build.measuredWeaponSet || build.activeWeaponSet || 1);
   const owner=characterKey(build);
   const melee = [], frenzySpenders = [];
+  // A Trigger tag can describe a secondary effect of a self-used skill.
+  const excludedGroup=group=>group?.pendingNoteOnly===true || group?.isMetaGroup===true ||
+    group?.triggered===true || group?.triggeredBy ||
+    [group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)].some(gem=>
+      gem?.enabled!==false && !gem?.isSupport && onWeaponSet(gem,weaponSet) &&
+      (/^cast on\b/i.test(typeof gem==='string'?gem:gem?.name) ||
+        array(gem?.tags).some(tag=>nameKey(tag)==='meta')));
+  const triggeredGem=(group,gem)=>{
+    const name=nameKey(typeof gem==='string'?gem:gem?.name);
+    return gem?.triggeredBy || !gamePack.wordingRules.isSelfUsed(gem) ||
+      array(group.triggeredSkills).some(row=>nameKey(typeof row==='string'?row:row?.name)===name) ||
+      [group.activeSkill,...array(group.gems),...array(group.otherActiveGems)]
+        .some(row=>row?.triggeredBy && nameKey(row.name)===name);
+  };
   const spendsFrenzy=gem=>{
-    if (gem?.frenzyChargeSpender===true) return true;
+    if (gem?.frenzyChargeSpender===true || gem?.spendsFrenzyCharge===true) return true;
     const value=typeof gem?.description==='string' && gem.description.trim()
       ? gem.description.slice(0,16000) : knownSkillDescription(gem?.name);
     const charge=String.raw`\s+(?:(?:up to|all)\s+)?(?:(?:a|an|one|your|\d+)\s+)?frenzy charges?\b`;
     return value.split(/[.!?;\r\n]+|,\s+and\s+/i).some(raw=>{
-      const clause=raw.trim().replace(/^(?:(?:supported|this|the)\s+skills?|it)\s+/i,'')
+      const clause=raw.trim().replace(/^this skill['’]s cooldown can be bypassed by\s+/i,'')
+        .replace(/^(?:(?:supported|this|the)\s+skills?|it)\s+/i,'')
         .replace(/^(?:(?:will|can|always|also)\s+){0,4}/i,'');
       return new RegExp('^(?:consumes?|consumed|spends?|spent|expends?|expended)'+charge,'i').test(clause) ||
         new RegExp('^(?:consuming|spending|expending)'+charge+'(?:$|\\s+(?:causes?|allows?|empowers?|to)\\b)','i').test(clause);
@@ -619,7 +634,7 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
     // A partial import may not name the worker's source, but a source that the
     // build explicitly places on another set cannot satisfy the evaluated set.
     return !known.length || known.some(({group,gem})=>group?.enabled!==false && group?.active!==false &&
-      group?.isMetaGroup!==true && group.weaponSetActive!==false && onWeaponSet(group,weaponSet) && groupGemsInSet(group,weaponSet).isUsable(gem));
+      !excludedGroup(group) && !triggeredGem(group,gem) && group.weaponSetActive!==false && onWeaponSet(group,weaponSet) && groupGemsInSet(group,weaponSet).isUsable(gem));
   };
   const scannedMelee = distinct(array(verifiedScans).filter(scan=>owner && scan?.ok===true && scan.stateRestored===true &&
     characterKey(scan.character)===owner && onEvaluatedSet(scan)).slice(0,8).flatMap(scan=>
@@ -630,19 +645,18 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
           .map(source=>source.sourceName))));
   for (const group of array(build.skills)) {
     if (!group || group.enabled === false || group.active === false || group.weaponSetActive === false ||
-        group.isMetaGroup === true || group.triggered === true ||
+        excludedGroup(group) ||
         !onWeaponSet(group,weaponSet)) continue;
     const primary = group.activeSkill;
     const gems = [primary, ...array(group.gems), ...array(group.otherActiveGems)].filter(plain);
     const {isUsable}=groupGemsInSet(group,weaponSet);
     const supports=activeLinkedSupports(group,weaponSet);
-    const triggered = new Set(array(group.triggeredSkills).map(nameKey));
     for (const gem of gems) {
-      if (gem.isSupport || !isUsable(gem) || !gamePack.wordingRules.isSelfUsed(gem) ||
-          !onWeaponSet(gem,weaponSet) || triggered.has(nameKey(gem.name)) ||
+      if (gem.isSupport || !isUsable(gem) || triggeredGem(group,gem) ||
+          !onWeaponSet(gem,weaponSet) ||
           (!gem.selfUsed && gem !== primary && array(group.triggeredSkills).length)) continue;
       const tags = new Set([...knownSkillTags(gem.name), ...array(gem.tags)].map(nameKey));
-      if (tags.has('minion') || tags.has('totem') || tags.has('trigger')) continue;
+      if (tags.has('minion') || tags.has('totem')) continue;
       const name = clean(gem.name);
       if (!name) continue;
       if (spendsFrenzy(gem)) frenzySpenders.push(name);

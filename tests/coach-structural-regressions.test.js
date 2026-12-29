@@ -876,3 +876,121 @@ test('Set-specific helmet rules and gem targets stay separate in both plan order
     assert.match(result.warnings[0].message,/Weapon Set 2/);
   }
 });
+
+test('Both matchers keep the two saved operands of a metric comparison',()=>{
+  const pair=['ArdenVale','NoraVale'];
+  for (const metric of ['DPS','gear','skills','passives']) for (const join of ['and','vs','vs.','versus']) {
+    const q='Compare the '+metric+' of '+pair.join(' '+join+' ');
+    for (const reader of [matcher,ui]) assert.deepEqual(reader.findMentionedSavedBuilds(q,[metric,...pair]),pair,q);
+    assert.ok(matcher.comparesTwoSaves(q,pair,'Other'),q);
+  }
+  for (const reader of [matcher,ui]) assert.deepEqual(reader.findMentionedSavedBuilds(
+    'Compare the DPS of Spark vs. Arc',['Spark','Arc']),[]);
+});
+
+test('Average-only imports show one hit, with no synthetic DPS on either side',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const xml='<PathOfBuilding2><Build level="82" className="Witch"><PlayerStat stat="CombinedAvg" value="3745"/></Build></PathOfBuilding2>';
+  const first=parsePobXml(xml);
+  const second={stats:{combinedDps:9000,primaryMetricLabel:'Avg Hit',averageDamage:9000}};
+  for (const label of [undefined,'NoraVale']) {
+    const {text}=matcher.diffBuildsForCoach(second,first,'ArdenVale',label);
+    assert.match(text,/Average hit 3745/);
+    assert.match(text,/Average hit 9000 \(DPS unknown\)/);
+    assert.doesNotMatch(text,/DPS (?:0|3745|9000)\b/);
+  }
+});
+
+test('The shared ring retains Set 2 evidence when a passive changes only on Set 1',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const ring={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band',fromName:'Old Band'};
+  const passive={kind:'passive_add',nodeName:'Embracing Frost',weaponSet:1};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{int:100,str:80,dex:100},
+    equipped:{'Ring 1':{name:'Old Band'}}};
+  const check=(changes,whatIfResults)=>verify({build,changes,whatIfResults,answer:'Review this plan.'});
+  const first=measuredPlan(100,[ring]), second=measuredPlan(100,[ring],{},2);
+  assert.deepEqual(check([ring],[first,second]).warnings,[]);
+  const combined={...measuredPlan(100,[ring,passive]),measurementType:'combined'};
+  const loss=measuredPlan(100,[ring],{fireRes:35},2);
+  for (const receipts of [[combined,loss],[loss,combined]]) {
+    const result=check([ring,passive],receipts);
+    assert.equal(result.blockRecommendations,true);
+    assert.deepEqual(result.warnings.map(row=>row.code),['net_swap_worse']);
+    assert.match(result.warnings[0].message,/Fire Resistance.*Weapon Set 2/);
+  }
+});
+
+test('Measured Adaptive Capability applies to the new gem level in the same plan',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const add={kind:'passive_add',nodeName:'Adaptive Capability'};
+  const gem={kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18};
+  const proof=measuredPlan(80,[add],{dex:175});
+  proof.before.dex=175;
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:proof.before,skills:[{socketGroupIndex:1,
+    activeSkill:{name:gem.gemName,level:9,requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]}}]};
+  for (const answer of ['Review this plan.','Raise Elemental Weakness to level 18.',
+    'Allocate Adaptive Capability and raise Elemental Weakness to level 18.']) {
+    const result=verify({build,changes:[add,gem],answer,whatIfResults:[proof]});
+    assert.deepEqual(result.warnings,[],answer);
+    assert.equal(result.blockRecommendations,false);
+  }
+  assert.ok(verify({build,changes:[gem],whatIfResults:[proof]}).warnings.some(w=>w.code==='gem_attribute_shortfall'));
+});
+
+test('A gem in a summary or a clarification must fit the proposed helmet',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const swap={kind:'gear_swap',slot:'Helmet',itemName:'Solus Ipse',fromName:'Old Helm'};
+  const proof=measuredPlan(150,[swap]), level='Raise Elemental Weakness to level 18.';
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:proof.before,equipped:{Helmet:{name:'Old Helm'}},
+    skills:[{socketGroupIndex:1,activeSkill:{name:'Elemental Weakness',level:9,
+      requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]}}]};
+  for (const extra of [{recommendationSummary:level},{clarifyingQuestions:[{question:level}]}]) {
+    const result=verify({build,answer:{answer:'Equip Solus Ipse.',changes:[swap],...extra},whatIfResults:[proof]});
+    assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.required===171 && w.available===150),JSON.stringify(result.warnings));
+    assert.equal(result.blockRecommendations,true);
+  }
+});
+
+test('Trigger tags allow self-use, while linked triggers and pending notes provide no passive evidence',()=>{
+  const {buildConditionSatisfactionSummary:check}=require('../hub/coach-context');
+  const skill=(name,tags=[])=>({activeSkill:{name,tags,level:20}});
+  const spear=skill('Lightning Spear'), rake=skill('Rake');
+  const arrows=skill('Ice-Tipped Arrows',['Trigger']), palm=skill('Shattering Palm',['Attack','Melee','Trigger']);
+  const status=(skills,id)=>check({activeWeaponSet:1,skills,passiveNodes:[id]})[0].status;
+  for (const id of [10201,11472]) {
+    assert.equal(status([arrows,rake],id),'met_by_build_source');
+    assert.equal(status([{...arrows,triggeredBy:'Cast on Critical Hit'},rake],id),'no_source_found');
+  }
+  assert.equal(status([spear,palm],12822),'met_by_build_source');
+  for (const group of [{...palm,activeSkill:{...palm.activeSkill,triggeredBy:'Cast on Critical Hit'}},
+    {...palm,gems:[palm.activeSkill,{name:'Cast on Critical Hit'}]}, {...palm,isMetaGroup:true}])
+    assert.equal(status([spear,group],12822),'no_source_found');
+  const note={...rake,pendingNoteOnly:true};
+  assert.equal(status([spear,note],12822),'no_source_found');
+  const before={skills:[spear]}, after={skills:[spear,note]};
+  for (const [a,b] of [[before,after],[after,before]]) {
+    const diff=matcher.diffBuildsForCoach(a,b,'ArdenVale');
+    assert.deepEqual(diff.skills.changed,[]);
+    assert.doesNotMatch(diff.text,/Rake/);
+  }
+});
+
+test('Reading revision 18 keeps saved measurements and clears only missing attribute placeholders',async t=>{
+  const electron=require.resolve('electron'), prior=require.cache[electron];
+  require.cache[electron]={exports:{}};
+  const {Pob2Bridge}=require('../overlay/pob-bridge');
+  if (prior) require.cache[electron]=prior; else delete require.cache[electron];
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'coach-legacy-'));
+  const bridge=new Pob2Bridge({userDataDir:dir});
+  t.after(()=>{bridge.dispose();fs.rmSync(dir,{recursive:true,force:true});});
+  const rawXml='<PathOfBuilding2><Build level="82" className="Witch"><PlayerStat stat="Str" value="80"/>'+
+    '<PlayerStat stat="Dex" value="100"/><PlayerStat stat="Life" value="2500"/></Build></PathOfBuilding2>';
+  const file=bridge.saveBuild({characterName:'ArdenVale',level:82,parserVersion:18,parserRevision:18,rawXml,
+    stats:{str:80,dex:175,int:0,life:2600},skills:[],equipped:{}});
+  const before=fs.readFileSync(file,'utf8');
+  const saved=bridge.readCoachSavedBuild('ArdenVale');
+  assert.equal(saved.stats.int,null);
+  assert.equal(saved.stats.dex,175);
+  assert.equal(saved.stats.life,2600);
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+});

@@ -248,7 +248,12 @@ function coachComparisonBuild(saved,label) {
     const parsed=parsePobXml(xml,{characterNameHint:label,overrideCharacterName:label});
     if (!parsed || parsed.characterName!==label || parsed.parserVersion!==POB_PARSER_VERSION) return saved;
     const edits=applyPendingQuickEdits(parsed,{gear:pendingQuickGear(saved,parsed),skills:pendingQuickSkills(saved)});
-    return {...saved,...parsed,stats:{...parsed.stats,...saved.stats},equipped:edits.equipped,skills:edits.skills,characterName:label};
+    const stats={...parsed.stats,...saved.stats};
+    // Preserve measurements, but let the XML resolve legacy zero placeholders.
+    if (Number(saved.parserRevision ?? version)<19) for (const field of ['str','dex','int']) {
+      if (saved.stats?.[field]===0) stats[field]=parsed.stats[field];
+    }
+    return {...saved,...parsed,stats,equipped:edits.equipped,skills:edits.skills,characterName:label};
   } catch {return saved;}
 }
 
@@ -352,7 +357,8 @@ function projectCoachSavedSnapshot(saved,label) {
     const selectedIndex=Number.isSafeInteger(group.mainActiveSkill)?coachNumber(group.mainActiveSkill,1,100):undefined;
     const selectedName=coachLine(savedMainActiveSkillName(group,selectedIndex),100);
     return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
-       ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
+      ...(group.pendingNoteOnly===true?{pendingNoteOnly:true}:{}),
+      ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
       ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).map(Number).filter(value=>[1,2,3].includes(value))}:{}),
       supports:supportRows,otherActiveGems:otherRows,gems:gemRows,
@@ -411,6 +417,8 @@ function projectCoachSavedSnapshot(saved,label) {
     'fireResOverCap','coldResOverCap','lightningResOverCap','chaosResOverCap','str','dex','int','strength','dexterity','intelligence',
     'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','hitChance','speed','moveSpeedPct',
   ].flatMap(key=>Number.isFinite(saved.stats?.[key])?[[key,saved.stats[key]]]:[]));
+  for (const field of ['str','dex','int']) if (saved.stats?.[field]===null) stats[field]=null;
+  if (saved.stats?.primaryMetricLabel==='Avg Hit') stats.primaryMetricLabel='Avg Hit';
   if (typeof saved.stats?.chaosImmune==='boolean') stats.chaosImmune=saved.stats.chaosImmune;
   const snapshot={characterName:label,stats,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},
     ...(version===undefined?{}:{parserVersion:version}),...(saved.coachMutationEvidence===1?{coachMutationEvidence:1}:{}),

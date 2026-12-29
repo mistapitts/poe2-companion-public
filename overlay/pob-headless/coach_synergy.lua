@@ -167,7 +167,8 @@ end
 local function frenzyChargeSpender(value)
   if type(value) ~= "string" then return false end
   for raw in value:sub(1, 16000):lower():gsub(",%s+and%s+", ";"):gmatch("[^.!?;\r\n]+") do
-    local clause = raw:gsub("^%s+", ""):gsub("^supported skills?%s+", ""):gsub("^this skill%s+", "")
+    local clause = raw:gsub("^%s+", ""):gsub("^this skill's cooldown can be bypassed by%s+", "")
+      :gsub("^supported skills?%s+", ""):gsub("^this skill%s+", "")
       :gsub("^the skill%s+", ""):gsub("^it%s+", ""):gsub("^will%s+", ""):gsub("^can%s+", "")
       :gsub("^also%s+", ""):gsub("^always%s+", "")
     local rest = clause:match("^consumes?%s+(.+)$") or clause:match("^spends?%s+(.+)$")
@@ -379,14 +380,24 @@ local function equippedAppliers(build, activeSet, expired)
     local hand = tostring(group.slot or "")
     local slotSet = tonumber(hand:match("Set ([23])$")) or (hand:match(" Swap$") and 2) or (hand:match("^Weapon [12]$") and 1)
     if gemActiveOnWeaponSet(group) and (not slotSet or slotSet == activeSet) then
+      -- Trigger can refer to the gem's own secondary effect. Check its socket group.
+      local triggered = group.triggeredBy or group.triggered or group.isMetaGroup or group.pendingNoteOnly
+      for _, link in ipairs(group.gemList or {}) do
+        local data = link.gemData
+        if data and gemActiveOnWeaponSet(link) and
+            ((data.tags and (data.tags.meta or data.tags.Meta)) or tostring(data.name):lower():match("^cast on%s")) then
+          triggered = true
+          break
+        end
+      end
       local usable, attack = false, false
       for _, gem in ipairs(group.gemList or {}) do
         local gd = gem.gemData
         local effect = gd and gd.grantedEffect
-        if gemActiveOnWeaponSet(gem) and effect and not effect.support and not effect.triggered and not effect.minion then
+        if gemActiveOnWeaponSet(gem) and effect and not effect.support and not effect.minion and
+            not triggered and not gem.triggeredBy and not effect.triggered and not effect.triggeredBy then
           local tags = gd.tags or {}
-          if not tags.meta and not tags.Meta and not tags.trigger and not tags.Trigger and
-              not tags.minion and not tags.Minion and not tags.totem and not tags.Totem then
+          if not tags.minion and not tags.Minion and not tags.totem and not tags.Totem then
             usable = true
             if (tags.melee or tags.Melee) and (tags.attack or tags.Attack) then
               attack = true

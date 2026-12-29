@@ -6271,3 +6271,103 @@ test('Selecting an alternate-set skill does not relabel the saved Spirit pool in
   assert.match(text,/Weapon Set 2 is unmeasured/);
   assert.doesNotMatch(text,/65 unreserved Spirit on Weapon Set 2/);
 });
+
+test('Comparison prompts carry both stat lines and a direct pair needs no active sheet',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const hub=await makeHub(t,{catalog,savedSnapshot:characterName=>({characterName,skills:[],equipped:{},
+    stats:characterName===catalog[0]?{combinedDps:214782,averageHit:9876,life:3000,energyShield:125,totalEhp:4356}:
+      {combinedDps:0,averageHit:3745}})});
+  await hub.ask({question:'Compare my current DPS to my saved build ArdenVale',
+    build:{...build,stats:{...build.stats,combinedDps:82345}}});
+  const comparison=promptOf(hub.calls.at(-1)).split('[Saved Build Comparison]')[1];
+  assert.match(comparison,/ArdenVale: DPS 214782, Average hit 9876, EHP 4356, Life 3000, ES 125/);
+  assert.match(comparison,/Current: DPS 82345/);
+  for (const [join,active] of [['vs',null],['versus',{...build,equipped:{}}],['vs.',null],['and',null]]) {
+    await hub.ask({question:'Compare the DPS of ArdenVale '+join+' NoraVale',build:active,pobEngineAvailable:false});
+    const text=promptOf(hub.calls.at(-1));
+    assert.match(text,/\[Saved Build Comparison\][\s\S]*ArdenVale vs NoraVale/);
+    assert.match(text,/NoraVale: Average hit 3745/);
+    assert.doesNotMatch(text,/DPS 0, Average hit|Current: DPS/);
+  }
+  const denied=await hub.post('/api/build/chat',{question:'Compare my current DPS to my saved build ArdenVale'});
+  assert.equal(denied.status,400);
+  assert.equal(hub.calls.length,5);
+});
+
+test('Read-only skill projection keeps the pending flag and the average-hit unit',async t=>{
+  const note={index:null,pendingNoteOnly:true,activeSkill:{name:'Rake',level:20,enabled:true}};
+  const page=await openHero(t,{builds:[savedBuild('Hero'),savedBuild('Storm',{build:{rawXml:'',skills:[note],
+    stats:{combinedDps:9000,primaryMetricLabel:'Avg Hit'}}})]});
+  const saved=page.app.pobBridge.readCoachSavedBuild('Storm');
+  assert.equal(saved.skills.skills[0].pendingNoteOnly,true);
+  assert.equal(saved.stats.primaryMetricLabel,'Avg Hit');
+  const diff=require('../hub/coach-saved-diff').diffBuildsForCoach({skills:[]},saved,'Storm');
+  assert.doesNotMatch(diff.text,/Rake|DPS 9000/);
+  assert.match(diff.text,/Average hit 9000/);
+});
+
+test('The Hub blocks a summary or clarification relying on pre-swap gem requirements',async t=>{
+  const level='Raise Elemental Weakness to level 18.';
+  const own={...build,stats:{...build.stats,int:150},equipped:{Helmet:{name:'Old Helm'}},
+    skills:[{socketGroupIndex:1,activeSkill:{name:'Elemental Weakness',level:9,isSupport:false,
+      requirementsByLevel:[{level:18,reqInt:137,reqStr:0,reqDex:0,reqLevel:78}]}}]};
+  for (const extra of [{recommendationSummary:level},{clarifyingQuestions:[{question:level}]}]) {
+    const hub=await makeHub(t,{response:{answer:'Equip Solus Ipse.',simRequests:[],
+      changes:[{kind:'gear_swap',slot:'Helmet',itemName:'Solus Ipse'}],...extra}});
+    const result=await hub.ask({question:'What should I equip?',build:own});
+    assert.equal(result.recommendationBlocked,true);
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.required===171 && w.available===150),
+      JSON.stringify(result.verificationWarnings));
+    assert.notEqual(result.recommendationSummary,level);
+  }
+});
+
+test('Natural withdrawals prevent a previously requested Google search',async t=>{
+  const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true}});
+  const start='Search the web for Spark.';
+  await hub.ask({question:start,webSearch:false});
+  assert.deepEqual(hub.calls.at(-1).tools,[{google_search:{}}]);
+  for (const tail of ['Ignore that request.','Ignore the request.','Ignore my request.','Ignore this request.',
+    'Actually, no thanks.','No thanks.','Skip that request.']) {
+    await hub.ask({question:start+' '+tail,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined,tail);
+  }
+});
+
+test('Ask routes a saved pair to Coach without opening an unrelated character',async t=>{
+  const names=['ArdenVale','NoraVale'];
+  const page=await openHero(t,{settings,builds:names.map(name=>savedBuild(name)),
+    answers:{'POST /api/build/chat':reply('Here are the two saves.')}});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  await page.type('ask-input','Compare the DPS of ArdenVale vs. NoraVale');
+  await page.click('ask-send-btn');
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+  const body=page.sent('POST /api/build/chat').at(-1);
+  assert.deepEqual(body?.savedBuildNames,names);
+  assert.ok(!body.build);
+  assert.equal(body.pobEngineAvailable,false);
+  assert.match(page.text('ask-chat-thread'),/Here are the two saves/);
+});
+
+test('The Hub accepts an identical shared replacement and checks the set without the extra passive',async t=>{
+  const nodeName='Embracing Frost';
+  for (const mixed of [false,true]) {
+    const simRequests=[1,2].map(weaponSet=>({...ringRequest,weaponSet,label:'Band on '+weaponSet,
+      ...(mixed && weaponSet===1?{addNodeNames:[nodeName]}:{})}));
+    const simulationResults=simRequests.map(({weaponSet,label,addNodeNames})=>{
+      const proof=positiveRingProof();
+      const before={...proof.before,weaponSet,life:2500,fireRes:75};
+      if (addNodeNames) {
+        proof.measurementType='combined';
+        proof.changes=[...proof.changes,{kind:'passive_add',nodeName}];
+      }
+      return {...proof,label,measuredWeaponSet:weaponSet,before,
+        after:{...before,life:2600,fireRes:mixed && weaponSet===2?35:75}};
+    });
+    const changes=mixed?[...ringPlan.changes,{kind:'passive_add',nodeName,weaponSet:1}]:ringPlan.changes;
+    const {result}=await askWithSims(t,{...ringPlan,simRequests,simulationResults,changes,answer:'Review this plan.'});
+    assert.deepEqual(codesOf(result),mixed?['net_swap_worse']:[]);
+    assert.equal(result.recommendationBlocked,mixed);
+    if (mixed) assert.match(result.verificationWarnings[0].message,/Fire Resistance.*Weapon Set 2/);
+  }
+});

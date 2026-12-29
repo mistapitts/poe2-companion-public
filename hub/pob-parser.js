@@ -3339,8 +3339,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     ? ` [live PoB2 Lab for selected skill(s): ${selectedPrimary.join(', ')}]`
     : (xmlMainDiffers ? ` [for PoB XML default "${build.mainSkillName}" — use Live Local PoB2 Lab per-skill math for selected skills!]` : '');
 
-  const hitOnly = dpsIsFromLiveLab ? labStats.primaryMetricLabel === 'Avg Hit' : !(s.combinedDps > 0);
-  const averageHit = dpsIsFromLiveLab ? s.combinedDps : s.averageHit;
+  const hitPrimary = (dpsIsFromLiveLab ? labStats : s).primaryMetricLabel === 'Avg Hit';
+  const hitOnly = hitPrimary || !dpsIsFromLiveLab && !(s.combinedDps > 0);
+  const averageHit = hitPrimary && s.combinedDps > 0 ? s.combinedDps : s.averageHit;
   const damageText = hitOnly && averageHit > 0
     ? `DPS=unknown (PoB2 gives only the damage of one hit) | Average Hit=${averageHit.toLocaleString()}`
     : `DPS=${s.combinedDps > 0 ? s.combinedDps.toLocaleString() : `${dpsIsFromLiveLab ? 0 : 'unknown'} (PoB2 calculated none for this skill)`}`;

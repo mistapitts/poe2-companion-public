@@ -4615,14 +4615,15 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     const reqZone = state.currentZone || '';
     const characterName = pendingLogin() ? '' : getShownCharacterName();
     logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
-    // Build Coach answers about an imported character only. Without one every question goes to the normal AI.
+    // A direct comparison of two saves also has everything it needs.
     const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
-    if (!hasBuild && forceCoachMode) {
+    const savedPair = !hasBuild && window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(question);
+    if (!hasBuild && !savedPair && forceCoachMode) {
       setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
       return;
     }
     const askMath = state.clientConfig?.askAiUsePob === true && state.clientConfig?.slimMode !== true;
-    const shouldUseCoach = hasBuild && !attachments.audioBase64
+    const shouldUseCoach = (hasBuild || savedPair) && !attachments.audioBase64
       && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question, askMath));
     if (coachCouncilOverride===true && (!usingOverride || !shouldUseCoach || !answeringFor)) return;
     const taken = usingOverride ? null : takeAskComposer();
@@ -4659,8 +4660,8 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     };
 
     if (shouldUseCoach) {
-      const enteringNow = !state.askCoachMode;
-      enterAskCoachMode();
+      const enteringNow = hasBuild && !state.askCoachMode;
+      if (hasBuild) enterAskCoachMode();
       if (enteringNow) {
         appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
       }

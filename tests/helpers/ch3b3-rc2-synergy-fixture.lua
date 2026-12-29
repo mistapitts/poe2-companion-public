@@ -91,14 +91,14 @@ end
 print("RC3 synthetic Lua fixture passed (8 cases)")
 
 -- RC18: the calculator's selected set, not the saved item-set, governs each gem.
-local function meleeSource(gemFlags, measured)
+local function meleeSource(gemFlags, measured, linked)
   local key = "conditionHitMeleeRecently"
   local gem = {enabled=true, gemData={name="Mace Strike", tags={melee=true, attack=true}, grantedEffect={}}}
   for field,value in pairs(gemFlags) do gem[field]=value end
   local fixture = {
     configTab={input={},varControls={[key]={IsShown=function() return true end}}},
     spec={allocNodes={},nodes={}},
-    skillsTab={socketGroupList={{enabled=true,weaponSets={1,2},gemList={gem}}}},
+    skillsTab={socketGroupList={{enabled=true,weaponSets={1,2},gemList={gem,linked}}}},
     mainSocketGroup=1, itemsTab={activeItemSet={weaponSet=2}}, calcsTab={mainEnv={weaponSet=measured}},
   }
   local pack = {stateGraph={[key]={}},switches={[key]={"bool",0,0,{},{true},{}}},stacks={}}
@@ -122,3 +122,15 @@ for _, set in ipairs({1,2}) do
   assert(state.sourceName=="Mace Strike" and state.status=="build_attainable")
 end
 print("RC18 synthetic Lua melee eligibility fixture passed (7 cases)")
+
+-- A secondary effect does not make its initiating attack a triggered socket.
+local palm = {gemData={name="Shattering Palm",tags={Melee=true,Attack=true,Trigger=true},grantedEffect={}}}
+assert(meleeSource(palm,1).sourceName=="Shattering Palm")
+local meta = {gemData={name="Cast on Critical Hit",tags={Meta=true},grantedEffect={}}}
+assert(meleeSource(palm,1,meta).sourceName==nil)
+palm.triggeredBy=meta
+assert(meleeSource(palm,1).sourceName==nil)
+local arrows = scanner.gemMetadata({name="Ice-Tipped Arrows",tags={Trigger=true},
+  grantedEffect={description="This Skill's cooldown can be bypassed by expending a Frenzy Charge."}},1)
+assert(arrows.frenzyChargeSpender==true)
+print("Synthetic self-use and linked trigger checks passed")

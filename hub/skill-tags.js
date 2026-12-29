@@ -37,7 +37,9 @@ function knownSkillTags(name) {
 
 // A compact distribution may omit the game catalog. Never infer spending
 // from a skill name alone when its description is unavailable.
-const descriptions = new Map(), conditionNodes = new Map();
+// This entry is absent from the compact catalog. Keep its charge use available offline.
+const descriptions = new Map([['ice-tipped arrows', "This Skill's cooldown can be bypassed by expending a Frenzy Charge."]]);
+const conditionNodes = new Map();
 try {
   const { gems, nodes = [] } = require('../overlay/coach/catalog-1_0.json');
   for (const row of nodes) {

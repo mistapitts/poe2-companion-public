@@ -185,16 +185,8 @@ function verifyAgentCoachAnswer({ context, characterName, answer, summary, chang
   const build = record(context) ? context : { characterName };
   const lookups = array(build.gemLookups), proofs = array(build.wholePlanProofs);
   const evidence = { build, lookups, whatIfResults: proofs, coachingWeaponSet:build.coachingWeaponSet, labAttributes:build.labAttributes };
-  const verification = verifyCoachRecommendations({ ...evidence, answer: cleanAnswer(answer), changes });
-  // A summary can add advice, but its weapon-set edits cannot narrow the written plan.
-  if (summary) {
-    const extra = verifyCoachRecommendations({ ...evidence, answer: cleanAnswer(summary), changes: [] });
-    const warnings = new Map(verification.warnings.map(w=>[w.code+':'+w.message,w]));
-    for (const w of extra.warnings) warnings.set(w.code+':'+w.message,w);
-    verification.warnings = [...warnings.values()];
-    verification.blockRecommendations ||= extra.blockRecommendations;
-    verification.ok &&= extra.ok;
-  }
+  const verification = verifyCoachRecommendations({ ...evidence, answer: cleanAnswer(answer), changes,
+    summaries: summary ? [cleanAnswer(summary)] : [] });
   return {
     warningText: formatVerificationWarnings(verification),
     coachBugBundle: buildRedactedCoachBugBundle({ build, verification, lookups: [...lookups, ...proofs], changes }),

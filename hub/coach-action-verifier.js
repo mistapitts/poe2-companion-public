@@ -1390,12 +1390,12 @@ function gemRequirementPassiveKind(node) {
 
 // Use only allocated state, never search results or advice text. A numeric
 // reduction needs known wording in addition to the passive's identity.
-function gemRequirementPassives(build,set,removed=new Set()) {
+function gemRequirementPassives(build,set,removed=new Set(),added=[]) {
   const active=activePassiveFilter({...build,measuredWeaponSet:set});
   let adaptive=false;
   const reductions=new Set();
   const rows=[build,build?.passives].flatMap(source=>
-    [...array(source?.allocatedPassives),...array(source?.passiveNodes)].slice(0,1500))
+    [...array(source?.allocatedPassives),...array(source?.passiveNodes)].slice(0,1500)).concat(added)
     .map(node=>({node,kind:gemRequirementPassiveKind(node)})).filter(row=>row.kind);
   const detailed=new Set(rows.filter(row=>object(row.node)).map(row=>row.kind));
   for (const {node,kind} of rows) {
@@ -1697,22 +1697,27 @@ function verifyCoachRecommendations(options={}) {
   const {answer,summaries,alternatives}=options;
   const written=typeof answer==='string' ? answer : answer?.answer ?? answer?.text;
   const changes=options.changes ?? answer?.changes;
-  const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
+  const questions=array(answer?.clarifyingQuestions).flatMap(row=>typeof row==='string' ? [row] : [row?.question,...array(row?.quickReplies)]);
+  const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives),...questions].flat());
   const checks=[];
   const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
+  const edits=array(changes).filter(row=>['gear_swap','passive_remove','passive_add'].includes(row?.kind));
   let swapScope;
   for (const text of visible) {
     if (typeof text!=='string' || !text.trim()) continue;
     const prose=verifyPlan({...options,answer:text,changes:[]});
-    checks.push(prose);
     if (text===written) swapScope=prose.swapScope;
-    // A separate gear or passive edit can invalidate a recommended gem.
-    // Test the dependency as an additional scenario, without passing any
-    // structured fields into the text check or overriding either verdict.
-    if (text===written && prose.gemTargets.length && array(changes).some(row=>['gear_swap','passive_remove'].includes(row?.kind))) {
-      const edits=changes.filter(row=>row?.kind!=='gem_level');
+    if (prose.gemTargets.length && edits.length) {
+      // Check every visible target against the same proposed equipment and tree.
+      // An allocation can also enable a gem. For gem-only prose, evaluate the
+      // original instructions with the edits so set and socket restrictions survive.
+      if (prose.checkedCount===prose.gemTargets.length && edits.some(row=>row.kind==='passive_add')) {
+        checks.push(verifyPlan({...options,answer:text,changes:edits,swapScope}));
+        continue;
+      }
       checks.push(verifyPlan({...options,answer:text,assignmentsOnly:true,swapScope,changes:[...edits,...prose.gemTargets]}));
     }
+    checks.push(prose);
   }
   // Read the written assignment instructions for structured gem changes.
   // The prose actions themselves were checked independently above.
@@ -1805,8 +1810,6 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   }
   const actions=[...mapped.values()];
   const structural=actions.filter(row=>row.kind!=='gem_level');
-  const removedRules=set=>new Set(planForSet(structural,set).filter(row=>row.kind==='passive_remove').flatMap(row=>
-    [gemRequirementPassiveKind(row.nodeId),gemRequirementPassiveKind(row.nodeName)]).filter(Boolean));
   const displacedOn=set=>new Set([...planForSet(structural,set).filter(row=>row.kind==='gear_swap').map(row=>row.slot),
     ...prose.displacedSlots]);
   const conflict = [1,2,3].some(set=>{
@@ -1877,7 +1880,9 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
   const scoped=requested.size===1 ? [...requested][0] :
     !requested.size && shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
-  const allSets=shared && !scoped;
+  // A passive restricted to one set cannot narrow a shared replacement.
+  const sharedGear=fromGear.some(row=>!coachWeaponSet(row.slot) && !actionSets(row).length);
+  const allSets=requested.size ? sharedGear : shared && !scoped;
   const multiSet=requested.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
@@ -1887,7 +1892,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
     for (const row of receipts) {
       const proof=row?.data || row;
       const set=proof?.measuredWeaponSet===undefined ? savedSet : proof.measuredWeaponSet;
-      if (![1,2,3].includes(set) || (multiSet ? !requested.has(set) : set!==proofSet && !allSets)) continue;
+      if (![1,2,3].includes(set) || (!allSets && (multiSet ? !requested.has(set) : set!==proofSet))) continue;
       const plan=planForSet(structural,set);
       const result=measures(row,plan,owner,baselineForSet(set),worn,gems,data.measurementKey,characterLevel,set);
       if (result) {
@@ -2020,8 +2025,13 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,what
         ? attributesAfter(baselineForSet(set),set,null).values : {};
       const where=assigned.length?' on Weapon Set '+set:'';
       if (!requirementRules.has(set)) {
+        const edits=planForSet(structural,set);
+        const removed=new Set(edits.filter(row=>row.kind==='passive_remove').flatMap(row=>
+          [gemRequirementPassiveKind(row.nodeId),gemRequirementPassiveKind(row.nodeName)]).filter(Boolean));
+        const added=proof ? edits.filter(row=>row.kind==='passive_add')
+          .map(row=>({id:row.nodeId || undefined,name:row.nodeName,allocated:true})) : [];
         const passive=prose.unverifiedPassives || prose.needsReview.includes('passive')
-          ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removedRules(set));
+          ? {adaptive:false,reduced:0} : gemRequirementPassives(data,set,removed,added);
         const gear=equippedGemRules(worn,set,displaced,structural,proof);
         requirementRules.set(set,{adaptive:passive.adaptive,reduced:gear.waived ? 100 : passive.reduced+gear.reduced});
       }
