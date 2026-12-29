@@ -72,7 +72,7 @@ test('A local data veto prevents even catalog reads and metric names cannot expa
   await hub.ask({question:question+". Don't send any of my data off my PC.",savedBuildNames:['Storm']});
   assert.deepEqual(hub.catalogReads,[]);
   assert.deepEqual(hub.lookedUp,[]);
-  assert.doesNotMatch(JSON.stringify(hub.calls.at(-1)),/212% increased Physical Damage|google_search/);
+  assert.deepEqual(hub.calls,[]);
   const direct=await hub.post('/api/ask',{question});
   assert.equal(direct.status,200);
   assert.equal(hub.calls.at(-1).tools,undefined);
@@ -4172,11 +4172,8 @@ test('RC20-03 naming one set cannot exempt the other set of a shared gem',async 
   }
   for (const text of ['Restrict Elemental Weakness to Weapon Set 1. '+answer,
     'Disable Elemental Weakness on Weapon Set 2. '+answer]) {
-    // The visible restriction cannot excuse an unrestricted structured change either.
-    const unsafe=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes:[gemChange]});
-    assert.equal(unsafe.result.recommendationBlocked,true);
-    assert.ok(unsafe.result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===95),text);
-    for (const plan of [[],changes]) {
+    // The same explicit assignment applies to the accompanying structured level change.
+    for (const plan of [[],changes,[gemChange]]) {
       const {result}=await askWithSims(t,{own,simRequests,simulationResults,answer:text,changes:plan});
       assert.deepEqual(result.verificationWarnings,[],text);
     }
@@ -6000,6 +5997,28 @@ test('Stats, items, bundles and what-ifs reject unavailable and wrong-set result
   assert.doesNotMatch(page.text('build-coach-thread'),/✓ (?:Verified in local PoB2|Stats on Set 3|Item on set 2|Bundle on set 2|Ring on set 2)/);
 });
 
+test('Skills and nested swaps cannot display a Set 2 verification with Set 1 numbers',async t=>{
+  const {slot,itemText}=ringRequest;
+  const simRequests=[
+    {kind:'query',queryType:'skills',query:'Spark',label:'Spark on Set 2',weaponSet:2},
+    {kind:'bundle',items:[{slot,itemText,weaponSet:2}],label:'Bundle on Set 2'},
+    {kind:'whatif',items:[{slot,itemText,weaponSet:'II'}],label:'Invalid Set II'},
+  ];
+  const calls=[];
+  const measure=payload=>{
+    calls.push(payload.weaponSet);
+    return {ok:true,measuredWeaponSet:1,skills:[{name:'Spark',measuredWeaponSet:1,dps:98765}],dpsDeltaPct:987};
+  };
+  const page=await openHero(t,{subTab:'coach',settings,answers:{
+    'POST /api/build/chat':()=>({...reply('Checking.'),simRequests}),
+    'pob:engine-query':measure,'pob:engine-simulate-bundle':measure,'pob:engine-simulate-whatif':measure,
+  }});
+  await ask(page,'Check Spark and my ring on Weapon Set 2.');
+  assert.deepEqual(calls,[2,2]);
+  assert.equal(page.sent('POST /api/build/chat').length,1);
+  assert.doesNotMatch(page.text('build-coach-thread'),/987|✓ (?:Verified in local PoB2|Spark on Set 2|Bundle on Set 2|Invalid Set II)/);
+});
+
 test('A different disabled skill cannot release a blocked gem recommendation into the summary',async t=>{
   const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
     skills:[{...rc13Curse(78,137),weaponSets:[1,2]}],stats:{...build.stats,int:150}};
@@ -6011,4 +6030,93 @@ test('A different disabled skill cannot release a blocked gem recommendation int
   assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120&&/Weapon Set 2/.test(w.message)));
   assert.equal(result.recommendationBlocked,true);
   assert.ok(!result.recommendationSummary);
+});
+
+test('All Ask endpoints stop broad privacy refusals before saved reads and provider dispatch',async t=>{
+  const hub=await makeHub(t,{catalog:['Storm','Flame']});
+  const start='Compare my current build with my saved build Storm. ';
+  for (const route of ['/api/ask','/api/build/ask','/api/build/chat']) {
+    for (const clause of ["Don't send any of my data off my PC.",'Keep all my data on this computer.',
+      'Do not send any of my data outside this PC.','Never upload any of my data.']) {
+      const res=await hub.post(route,{build,question:start+clause,characterMemory:{goal:privateFixture},
+        history:[{role:'user',text:privateFixture}],savedBuildNames:['Storm']});
+      assert.equal(res.status,200);
+      const body=await res.json();
+      assert.match(body.answer,/nothing was sent off your PC/i);
+      assert.equal(body.submitted,false);
+      assert.doesNotMatch(JSON.stringify(body),/Fixture/);
+    }
+  }
+  assert.deepEqual(hub.calls,[]);
+  for (const clause of ["Don't share my saved builds.",'Keep my saves on this PC.']) {
+    await hub.ask({question:start+clause});
+    assert.doesNotMatch(promptOf(hub.calls.at(-1)),/Saved Build Comparison/);
+  }
+  assert.equal(hub.calls.length,2);
+  assert.deepEqual(hub.catalogReads,[]);
+  await hub.ask({question:start+"Don't share my other builds."});
+  assert.deepEqual(hub.lookedUp,['Storm']);
+});
+
+test('Ask Auto uses the real catalog before snapshot math and local-only questions never leave the renderer',async t=>{
+  for (const askAiUsePob of [false,true]) for (const question of [
+    'Compare my current character with Storm.','Compare my current character with my saved character Storm.',
+    'Compare my saved characters Storm and Flame.','Compare my gear with Storm, especially life and mana.']) {
+    const page=await openHero(t,{config:{askAiUsePob},subTab:'coach',settings,builds:['Hero','Storm','Flame'].map(n=>savedBuild(n)),
+      answers:{'POST /api/build/chat':reply('Compare the builds.')}});
+    await ask(page,'Compare Storm. Keep all my data on this computer.');
+    assert.deepEqual(page.sent('POST /api/build/chat'),[]);
+    await page.receive('overlay:open-drawer',{tab:'ask'});
+    await page.type('ask-input',question);
+    await page.click('ask-send-btn');
+    assert.deepEqual(page.sent('POST /api/ask'),[]);
+    const body=page.sent('POST /api/build/chat').at(-1);
+    assert.equal(body?.question,question);
+    assert.deepEqual(body.savedBuildNames,question.includes('Flame')?['Storm','Flame']:['Storm']);
+    assert.notEqual(body.webSearch,true);
+  }
+});
+
+test('Capped comparisons identify the omitted label and web cancellations never enable tools',async t=>{
+  const hub=await makeHub(t,{catalog:['Storm','Flame','Ice']});
+  await hub.ask({question:'Compare my saved builds Storm, Flame, and Ice.'});
+  assert.deepEqual(hub.lookedUp,['Storm','Flame']);
+  assert.match(promptOf(hub.calls.at(-1)),/omitted Ice/i);
+  for (const question of ['Search the web for Spark. Cancel my request.',
+    'Search the web for Spark on my next request.','Search the web for Spark is only an example. How much Life do I have?']) {
+    await hub.ask({question,webSearch:false});
+    assert.equal(hub.calls.at(-1).tools,undefined);
+  }
+});
+
+test('Saved snapshot set strings survive projection and do not change the skill diff',async t=>{
+  const {diffBuildsForCoach}=require('../hub/coach-saved-diff');
+  const skills=[{socketGroupIndex:1,weaponSets:['1'],activeSkill:{name:'Spark',level:14,weaponSets:['1']}}];
+  const page=await openHero(t,{builds:[savedBuild('Hero'),savedBuild('Storm',{build:{parserVersion:1,rawXml:'',skills}})]});
+  const saved=page.app.pobBridge.readCoachSavedBuild('Storm');
+  assert.deepEqual(saved.skills.skills[0].weaponSets,[1]);
+  assert.deepEqual(saved.skills.skills[0].activeSkill.weaponSets,[1]);
+  assert.deepEqual(diffBuildsForCoach({skills},saved,'Storm').skills.changed,[]);
+});
+
+test('Set 2 structured gem advice checks the actual copy and respects a named disable instruction',async t=>{
+  const own={...build,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
+    skills:[{...rc13Curse(78,137),weaponSets:[1,2]}],stats:{...build.stats,int:150}};
+  const simRequests=[1,2].map(weaponSet=>({kind:'query',queryType:'stats',label:'Set '+weaponSet,weaponSet}));
+  const simulationResults=simRequests.map(row=>({...row,ok:true,characterName:own.characterName,weaponSetApplied:true,
+    measuredWeaponSet:row.weaponSet,weaponSetCount:2,stats:{...own.stats,int:row.weaponSet===2?120:150}}));
+  const change={kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18};
+  const answer='Raise Elemental Weakness to level 18.';
+  const run=(answer,changes)=>askWithSims(t,{own,simRequests,simulationResults,answer,changes});
+  const good=await run(answer+' Disable it on Weapon Set 2.',[change]);
+  assert.equal(good.result.recommendationBlocked,false);
+  own.skills[0].otherActiveGems=[{...own.skills[0].activeSkill,enabled:true,weaponSets:[1]}];
+  const bad=await run(answer,[change]);
+  assert.ok(bad.result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall'&&w.available===120));
+  assert.ok(!bad.result.recommendationSummary);
+  own.skills[0].weaponSets=[1];
+  for (const weaponSet of [2,'2']) {
+    const result=await run('Check the curse.',[{...change,weaponSet}]);
+    assert.equal(result.result.recommendationBlocked,true);
+  }
 });

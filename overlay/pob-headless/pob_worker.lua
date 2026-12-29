@@ -4900,7 +4900,7 @@ local function queryPobData(req)
   local selection = parseSkillGroupSelection(req.selectedSkillGroups)
   if qType == "skills" then
     if exact and exact ~= "" then
-      local _, skill = exactQuerySkill(exact, selection)
+      local _, skill = exactQuerySkill(exact, selection, tonumber(req.weaponSet))
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       skill.gems = _G.__coachSynergyState.module.groupGemRows(build.skillsTab.socketGroupList[skill.socketGroupIndex])
       skill.weaponSets = _G.__coachSynergyState.module.projectWeaponSets(build.skillsTab.socketGroupList[skill.socketGroupIndex])
@@ -4949,7 +4949,8 @@ local function queryPobData(req)
           local tg = triggerOf(grp, false)
           return tg ~= nil and (matchesTrigger(tg, qTrigTag) or namedGemMatches(tg, qTrigTag))
         end)()
-        if (not qGroupIdx or i == qGroupIdx) and qTrigOk and grp and grp.gemList and grp.gemList[1] then
+        if (not qGroupIdx or i == qGroupIdx) and qTrigOk and grp and grp.gemList and grp.gemList[1]
+            and groupAllowsWeaponSet(grp, tonumber(req.weaponSet)) then
           local indexHit = selection and selection.indices and selection.indices[i] or false
           local nameHitGem = nil
           if selection and selection.names then
@@ -6121,9 +6122,10 @@ while true do
             return { ok = false, error = "PoB2 Lab scan failed: " .. tostring(labErr) }
           end
           return labPayload
-        elseif cmd == "SIMULATE_ITEM" or cmd == "SIMULATE_BUNDLE" or cmd == "SIMULATE_WHATIF" then
+        elseif cmd == "SIMULATE_ITEM" or cmd == "SIMULATE_BUNDLE" or cmd == "SIMULATE_WHATIF"
+            or (cmd == "QUERY_POB" and req.queryType == "skills" and req.weaponSet ~= nil) then
           applyScenario(goalScenario(req), req)
-          local simulate = cmd == "SIMULATE_ITEM" and simulateSingleItem
+          local simulate = cmd == "QUERY_POB" and queryPobData or cmd == "SIMULATE_ITEM" and simulateSingleItem
             or cmd == "SIMULATE_BUNDLE" and simulateBundle or simulateWhatIf
           local reqWeaponSet = tonumber(req.weaponSet)
           if req.weaponSet == nil then return simulate(req) end
@@ -6145,6 +6147,16 @@ while true do
               rebuildCalcs()
             end
             local result = simulate(req)
+            -- An inventory may contain skills locked to another set. Never
+            -- present their calculations as evidence for the requested set.
+            if cmd == "QUERY_POB" then
+              for _, row in ipairs(result.skills or {}) do
+                if tonumber(row.measuredWeaponSet) ~= reqWeaponSet then
+                  return { ok = false, requestedWeaponSet = reqWeaponSet, weaponSetApplied = false,
+                    measuredWeaponSet = row.measuredWeaponSet, error = "Skill weapon set mismatch." }
+                end
+              end
+            end
             result.requestedWeaponSet = reqWeaponSet
             result.measuredWeaponSet = tonumber(result.measuredWeaponSet) or tonumber(result.after and result.after.weaponSet) or tonumber(result.weaponSet)
               or tonumber(build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)

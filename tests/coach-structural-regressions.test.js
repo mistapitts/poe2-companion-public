@@ -8,7 +8,7 @@ const path=require('node:path');
 const advisor=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
 const matcher=require('../hub/coach-saved-diff');
 const ui=new Function(advisor.slice(advisor.indexOf('    function savedBuildReferences('),
-  advisor.indexOf('    function savedCoachNameHints('))+'\nreturn {findMentionedSavedBuilds,refusesAllSavedBuilds,hasSavedBuildReferenceIntent};')();
+  advisor.indexOf('    function savedCoachNameHints('))+'\nreturn {findMentionedSavedBuilds,refusesAllSavedBuilds,refusesOffPcData,hasSavedBuildReferenceIntent};')();
 const names=['Storm','Flame','WeGoYetHereAgain','Ice','Life','Mana','Gear','Bossing','Mapping','Maps','Endgame','Please','Thanks','Campaign'];
 const start='Compare my current build with my saved build Storm. ';
 
@@ -147,6 +147,9 @@ test('Example searches and postponed lookups do not grant current-turn search co
     ...['was an example, not a request','is an example','was just an example','as an example','not a request',
       'in a future turn','next turn','in a later turn','later turn',", don't search now",", don't search yet",', not yet',
       '— save the lookup for later'].map(tail=>'Search the web for Spark '+tail+'. How much Life do I have?'),
+    'Search the web for Spark. Cancel my request.',
+    'Search the web for Spark on my next request.',
+    'Search the web for Spark is only an example. How much Life do I have?',
     'For example, search the web for Spark.', 'e.g. Search the web for Spark.',
   ]) {
     assert.equal(ai.coachWebConsent(question,false),false,question);
@@ -411,7 +414,10 @@ test('The renderer discards fallback numbers and share codes before receipts and
   assert.ok(start>0 && end>start);
   const loop=advisor.slice(start,end)+'\n          }';
   const context={
-    validSims:actions.map(([, ,request])=>request),turnBuild:{rawXml:'<PathOfBuilding2/>'},turnChar:'Hero',turnScenario:{},
+    validSims:[...actions.map(([, ,request])=>request),
+      {kind:'query',queryType:'skills',label:'Spark on Set 2',weaponSet:2},
+      {kind:'bundle',items:[{...item,weaponSet:'2'}]},
+      {kind:'whatif',items:[{...item,weaponSet:2}]}],turnBuild:{rawXml:'<PathOfBuilding2/>'},turnChar:'Hero',turnScenario:{},
     passStartedAt:Date.now(),SIM_PASS_LIMIT_MS:60000,turnPlaystyle:{},campCtx:{},liveLevel:80,measuredLiveLevel:80,
     pobAvailable:true,turnShopperPlan:{},turnSelectedSkillGroups:[],isTurnStale:()=>false,
     resolveSimItems:sr=>({items:sr.items,single:sr}),resolveSimGroupIndex:()=>1,resolveSimSkillTargets:()=>[],
@@ -421,6 +427,8 @@ test('The renderer discards fallback numbers and share codes before receipts and
   const execute=new Function(...Object.keys(context),'api','return (async()=>{ const allSimResults=[], verifiedSims=[], shareCodes=[]; let latestShareCode; '+
     loop+'; return {allSimResults,verifiedSims,shareCodes,latestShareCode}; })()');
   const bad=['II',4,0,-1,1.5,'02',true,[2]].map(weaponSet=>({...actions[0][2],weaponSet,label:'Set '+weaponSet}));
+  bad.push({kind:'whatif',items:[{...item,weaponSet:'II'}]},
+    {kind:'bundle',weaponSet:1,items:[{...item,weaponSet:2}]});
   const rejected=await execute(bad,...Object.values(context).slice(1),{pobEngineQuery:()=>assert.fail('invalid set sent to PoB2')});
   assert.equal(rejected.verifiedSims.length,bad.length);
   assert.ok(rejected.verifiedSims.every(row=>!row.ok && /invalid weapon set/i.test(row.summary)));
@@ -435,8 +443,8 @@ test('The renderer discards fallback numbers and share codes before receipts and
     };
     const result=await execute(...Object.values(context),{pobEngineQuery:measure,pobEngineSimulateItem:measure,
       pobEngineSimulateBundle:measure,pobEngineSimulateWhatIf:measure});
-    assert.deepEqual(calls,[3,2,2,2]);
-    assert.equal(result.verifiedSims.length,4);
+    assert.deepEqual(calls,[3,2,2,2,2,2,2]);
+    assert.equal(result.verifiedSims.length,7);
     assert.ok(result.verifiedSims.every(row=>row.ok===(mode==='correct')),mode);
     if (mode==='correct') assert.deepEqual(result.allSimResults.map(row=>row.measuredWeaponSet),calls);
     else {
@@ -446,7 +454,7 @@ test('The renderer discards fallback numbers and share codes before receipts and
   }
 });
 
-test('The local worker measures all four actions on the requested set and restores the saved set',async t=>{
+test('The local worker measures skills, stats and swaps on the requested set and restores the saved set',async t=>{
   const {Pob2HeadlessEngine,findPobInstallDir}=require('../overlay/pob-engine');
   if (!findPobInstallDir()) return t.skip('Path of Building 2 is not installed');
   const engine=new Pob2HeadlessEngine();
@@ -456,6 +464,12 @@ test('The local worker measures all four actions on the requested set and restor
     '<Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">'+
     '<Gem nameSpec="Spark" level="12" quality="0" count="1" enabled="true" gemId="Metadata/Items/Gems/SkillGemSpark" skillId="SparkPlayer" variantId="Spark"/>'+
     '</Skill></SkillSet></Skills><Items activeItemSet="1"><ItemSet id="1" weaponSet="1"/></Items><Config/></PathOfBuilding2>';
+  const skillResult=await engine.queryPobData(xml,{queryType:'skills',query:'Spark',weaponSet:2});
+  assert.equal(skillResult.ok,true,skillResult.error);
+  assert.equal(skillResult.measuredWeaponSet,2);
+  assert.equal(skillResult.weaponSetApplied,true);
+  assert.ok(skillResult.skills.length && skillResult.skills.every(row=>(row.measuredWeaponSet ?? row.weaponSet)===2));
+  assert.equal((await engine.queryPobData(xml,{queryType:'stats'})).measuredWeaponSet,1);
   for (const [method,,request] of actions) {
     const calculate=weaponSet=>engine[method](xml,{...request,selectedSkillGroups:[1],weaponSet});
     const applied=await calculate('2');
@@ -471,5 +485,138 @@ test('The local worker measures all four actions on the requested set and restor
     assert.match(fallback.scenarioNote,/Set 3/i,method);
     const original=await engine.queryPobData(xml,{queryType:'stats'});
     assert.equal(original.measuredWeaponSet,1,method);
+  }
+});
+
+test('Keeping saves local suppresses saved reads while all-data refusals stop the turn',()=>{
+  for (const rules of [matcher,ui]) {
+    for (const clause of ['Keep my saves on this PC.','Keep my builds on my PC.',"Don't share my saved builds."]) {
+      assert.equal(rules.refusesOffPcData(start+clause),false,clause);
+      assert.ok(rules.refusesAllSavedBuilds(start+clause),clause);
+      assert.deepEqual(rules.findMentionedSavedBuilds(start+clause,names),[]);
+    }
+    for (const clause of ['Keep all my data on this computer.','Keep my character data local.',
+      'Keep everything on this machine.',"Don't send any of my data off my PC.",
+      'Do not send any of my data outside this PC.','Never upload any of my data.']) {
+      assert.ok(rules.refusesOffPcData(start+clause),clause);
+      assert.ok(rules.refusesAllSavedBuilds(start+clause),clause);
+      assert.equal(rules.hasSavedBuildReferenceIntent(start+clause),false);
+    }
+    assert.deepEqual(rules.findMentionedSavedBuilds(start+"Don't share my other builds.",names),['Storm']);
+  }
+});
+
+test('Ask routes catalog comparisons before personal stat math and retains coordinated labels',()=>{
+  const routing=require('../overlay/renderer/ask-routing');
+  const app=fs.readFileSync(path.join(__dirname,'../overlay/renderer/app.js'),'utf8');
+  const begin=app.indexOf('function isCharacterBuildQuestion(');
+  let reads=0;
+  const catalog=[...names,'Storm for Maps'];
+  const decide=new Function('globalThis',app.slice(begin,app.indexOf('\n}',begin)+2)+'\nreturn isCharacterBuildQuestion;')({
+    POE2_ASK_ROUTING:routing,POE2_BUILD_COACH_BRIDGE:{mentionsSavedBuild:q=>{
+      reads++;
+      return ui.findMentionedSavedBuilds(q,catalog).length>0;
+    }}});
+  for (const q of ['Compare my current character with Storm.','Compare my current character with my saved character Storm.',
+    'Compare my saved characters Storm and Flame.','Compare my gear with Storm, especially life and mana.']) {
+    assert.ok(routing.isBuildComparison(q),q);
+    for (const enabled of [false,true]) assert.equal(decide(q,enabled),true,q);
+  }
+  assert.ok(reads>0);
+  for (const metric of ['DPS','gear']) for (const connector of ['of','between']) {
+    const q='Compare the '+metric+' '+connector+' my current build and Storm for Maps.';
+    for (const rules of [matcher,ui]) assert.deepEqual(rules.findMentionedSavedBuilds(q,catalog),['Storm for Maps'],q);
+  }
+});
+
+test('An enabled duplicate cannot narrow a shared curse and explicit set changes use the written assignment',()=>{
+  const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
+  const activeSkill={name:'Elemental Weakness',enabled:true,level:9,isSupport:false,
+    requirementsByLevel:[{level:18,reqLevel:78,reqStr:0,reqDex:0,reqInt:137}]};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,measuredWeaponSet:1,weaponSetCount:2,
+    stats:{str:110,dex:175,int:150,life:2500},equipped:{}};
+  const lookups=[1,2].map(set=>({tool:'get_character_stats',ok:true,data:{characterName:'Hero',measuredWeaponSet:set,
+    weaponSetApplied:true,weaponSetCount:2,stats:{...build.stats,int:set===2?120:150}}}));
+  const change={kind:'gem_level',gemName:activeSkill.name,targetLevel:18};
+  const answer='Raise Elemental Weakness to level 18.';
+  const short=result=>assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===120 &&
+    w.required===137 && /Weapon Set 2/.test(w.message)),JSON.stringify(result));
+  const group={socketGroupIndex:1,weaponSets:[1,2],activeSkill};
+  const sibling={...activeSkill,weaponSets:[1]};
+  for (const primary of [activeSkill,{...activeSkill,weaponSets:[]}]) {
+    for (const extra of [{otherActiveGems:[sibling]},{gems:[sibling]},{gems:[primary,sibling]},{gems:[sibling,primary]}]) {
+      build.skills=[{...group,activeSkill:primary,...extra}];
+      short(verifyCoachRecommendations({build,lookups,answer,changes:[change]}));
+    }
+  }
+  build.skills=[group];
+  const allowed=verifyCoachRecommendations({build,lookups,answer:answer+' Disable it on Weapon Set 2.',changes:[change]});
+  assert.deepEqual(allowed.warnings,[]);
+  build.skills=[{...group,weaponSets:[1]}];
+  for (const weaponSet of [2,'2']) {
+    const changes=[{...change,weaponSet}];
+    short(verifyCoachRecommendations({build,lookups,changes}));
+    assert.equal(verifyCoachRecommendations({build,lookups:lookups.slice(0,1),changes}).blockRecommendations,true);
+  }
+});
+
+test('A compact implicit enabled socket survives a disabled sibling and keeps Short Temper active',()=>{
+  const {buildConditionSatisfactionSummary}=require('../hub/coach-context');
+  const main={name:'Mace Strike',tags:['Attack','Melee'],isSupport:false};
+  const support={name:'Ferocity',description:'Consumes a Frenzy Charge.',isSupport:true};
+  const group={activeSkill:main,otherActiveGems:[{...main,enabled:false}],supports:[support,{...support,enabled:false}]};
+  const build={activeWeaponSet:1,equipped:{Amulet:{enchantMods:['Allocates Short Temper']}},skills:[group]};
+  assert.equal(buildConditionSatisfactionSummary(build)[0].status,'met_by_build_source');
+});
+
+test('Saved diffs retain the disabled duplicate of an identical enabled primary gem',()=>{
+  const {parsePobXml}=require('../hub/pob-parser');
+  const make=first=>parsePobXml('<PathOfBuilding2><Build level="82" className="Witch"/><Skills><Skill enabled="true">'+
+    [first,true].map(enabled=>'<Gem nameSpec="Spark" level="14" enabled="'+enabled+'"/>').join('')+
+    '</Skill></Skills></PathOfBuilding2>');
+  const diff=matcher.diffBuildsForCoach(make(true),make(false),'Storm');
+  assert.ok(diff.skills.changed.some(line=>/Spark/.test(line)),diff.text);
+  const row=weaponSets=>({skills:[{weaponSets,activeSkill:{name:'Spark',level:14,weaponSets}}]});
+  assert.deepEqual(matcher.diffBuildsForCoach(row([1]),row(['1']),'Storm').skills.changed,[]);
+});
+
+test('Skills and nested item sets reach the worker and mixed or invalid requests never run',async()=>{
+  const {Pob2HeadlessEngine}=require('../overlay/pob-engine');
+  const {formatSimulationResultsForCoach}=require('../hub/pob-parser');
+  const engine=new Pob2HeadlessEngine();
+  const commands=[];
+  engine.sendCommand=async command=>{commands.push(command);return {ok:true};};
+  await engine.queryPobData('<PathOfBuilding2/>',{queryType:'skills',weaponSet:'2'});
+  assert.equal(commands.pop().weaponSet,2);
+  for (const method of ['simulateBundle','simulateWhatIf']) {
+    for (const weaponSet of [1,'2',3]) {
+      await engine[method]('<PathOfBuilding2/>',{items:[{...item,weaponSet}]});
+      assert.equal(commands.pop().weaponSet,Number(weaponSet));
+    }
+    for (const request of [{weaponSet:1,items:[{...item,weaponSet:2}]},{items:[{...item,weaponSet:1},{...item,weaponSet:'2'}]},
+      ...['II',0,4,true,[2]].map(weaponSet=>({items:[{...item,weaponSet}]}))]) {
+      assert.equal((await engine[method]('<PathOfBuilding2/>',request)).ok,false);
+      assert.deepEqual(commands,[]);
+    }
+  }
+  const text=formatSimulationResultsForCoach([{ok:true,kind:'query',queryType:'skills',label:'Spark on Set 2',
+    requestedWeaponSet:2,measuredWeaponSet:2,skills:[{name:'Spark',measuredWeaponSet:1,dps:98765}]}]);
+  assert.match(text,/weapon set mismatch/i);
+  assert.doesNotMatch(text,/98765|Spark on Set 2/);
+});
+
+test('The simulation schema normalizes one consistent set and rejects invalid or conflicting nested sets',()=>{
+  const {isValidCoachSimRequest,planSimPass}=require('../hub/coach-sim-schema');
+  for (const request of [{kind:'query',queryType:'skills'},{kind:'query',queryType:'stats'},{kind:'item',...item},
+    {kind:'bundle',items:[item]},{kind:'whatif',items:[item]}]) {
+    for (const weaponSet of ['II',0,4,true,[2]]) {
+      const invalid={...request,weaponSet};
+      assert.equal(isValidCoachSimRequest(invalid),false);
+      assert.equal(planSimPass(invalid).run.length,0);
+      if (request.items) assert.equal(isValidCoachSimRequest({...request,items:[{...item,weaponSet}]}),false);
+    }
+    const valid=request.items ? {...request,items:[{...item,weaponSet:'2'}]} : {...request,weaponSet:'2'};
+    assert.equal(planSimPass(valid).run[0].weaponSet,2);
+    if (request.items) assert.equal(planSimPass({...valid,weaponSet:1}).run.length,0);
   }
 });

@@ -9,7 +9,7 @@ const { solveBreakEven } = require('./coach-core/breakeven-solver');
 const { matchPatchDiffs } = require('./coach-core/state-unused-engine');
 const { habitDecision, normalizeHabitNotes } = require('./coach-core/habit-memory-bridge');
 const { compactCoachScan } = require('./coach-scan-receipt');
-const { normalizeQueryType } = require('./coach-sim-schema');
+const { normalizeQueryType, matchesSkillWeaponSet } = require('./coach-sim-schema');
 const { coachWeaponSet } = require('./pob-parser');
 const onWeaponSet = (group,set) => {
   const bound=coachWeaponSet(String(group?.slot || '').trim());
@@ -209,7 +209,7 @@ function groupGemsInSet(group, set) {
   for (const gem of listed) {
     const label=labelOf(gem);
     if (!label || !plain(gem)) continue;
-    if (restricted(gem) || !enabled(gem) || gem.enabled===true && (!socketNames.has(label) || sockets.includes(gem))) {
+    if (restricted(gem) || !enabled(gem) || gem.enabled!==false && (!socketNames.has(label) || sockets.includes(gem))) {
       known.add(label);
       if (enabled(gem) && onWeaponSet(gem,set)) active.add(label);
     }
@@ -505,6 +505,7 @@ function withVerifiedQueries(build, requests, submitted) {
     const type=request?.kind==='query' ? normalizeQueryType(request.queryType) : '';
     const result=submitted[i];
     const submittedOwner=result?.characterName ?? result?.character;
+    if (type==='skills' && !matchesSkillWeaponSet(result,request.weaponSet)) return [];
     const measuredOwner=characterKey(submittedOwner);
     if (type==='stats') {
       const set=result?.measuredWeaponSet ?? result?.activeWeaponSet;

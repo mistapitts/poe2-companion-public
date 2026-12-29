@@ -1,3 +1,4 @@
+const { refusesOffPcData, localOnlyResponse } = require('./coach-saved-diff');
 const { isBuildComparison } = require('../overlay/renderer/ask-routing');
 const { PROVIDERS, callAiProvider } = require('./providers');
 const { evidence, guardAnswer, needsCharacterMath, rules: askMechanicsRules } = require('./ask-mechanics');
@@ -34,6 +35,7 @@ async function answerQuestion({
   fetchImpl = fetch,
   signal = undefined,
 }) {
+  if (refusesOffPcData(question)) return localOnlyResponse();
   const effectiveQuery = String(question || '').trim();
   const hasShots = Boolean(screenshotBase64 || (Array.isArray(screenshots) && screenshots.length));
 
@@ -1198,7 +1200,7 @@ function coachWebConsent(question,requested) {
   // Remove only that conversational preface; any condition in the turn still wins.
   question=question.replace(/^\s*wait\s*[,—–]\s*actually\s*,?\s+(?=(?:(?:please|now)\s+)*(?:search|browse|look\s+up|check|verify)\b)/i,'');
   if (refusesCoachWebSearch(question,{webOnly:true})) return false;
-  if (WEB_TOPIC_RE.test(question) && /\b(?:(?:was|is|just|as)\s+(?:just\s+)?an\s+example|not\s+a\s+request|for\s+example|(?:future|later|next)\s+turn|not\s+yet|(?:don['’]?t|do\s+not)\s+search\s+(?:now|yet)|save\s+[^.!?;]*\bfor\s+later)\b|\be\.\s?g\./i.test(question)) return false;
+  if (WEB_TOPIC_RE.test(question) && /\b(?:(?:was|is|just|as)\s+(?:(?:just|only|merely)\s+)?an\s+example|cancel\s+(?:the|my|that|this)\s+request|(?:on|in)\s+(?:my|the)\s+next\s+(?:turn|request|message|question)|not\s+a\s+request|for\s+example|(?:future|later|next)\s+turn|not\s+yet|(?:don['’]?t|do\s+not)\s+search\s+(?:now|yet)|save\s+[^.!?;]*\bfor\s+later)\b|\be\.\s?g\./i.test(question)) return false;
   const {coach,player,unacceptedOffer,capability,postponed,reported}=coachSearchDirection(question);
   return !player && !capability && !postponed &&
     ((coach && !refusesCoachWebSearch(question)) || (requested===true && !unacceptedOffer && !reported));

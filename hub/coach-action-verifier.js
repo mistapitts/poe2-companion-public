@@ -102,6 +102,25 @@ function socketAssignments(copies) {
   return [{weaponSets}];
 }
 
+// A restricted sibling cannot narrow an enabled, unrestricted copy. Mark
+// that copy before aliases and compact receipts inherit known assignments.
+// A lone empty assignment (all sets disabled) and disabled copies stay off.
+function withSharedGemCopies(group) {
+  const sockets=array(group?.gems), others=array(group?.otherActiveGems);
+  if (!sockets.length && !others.length) return group;
+  const lead=group?.activeSkill;
+  const restricted=new Set([...sockets,...others,lead].filter(gem=>gem?.enabled!==false &&
+    array(gem?.weaponSets).length).map(gem=>key(named(gem))));
+  if (!restricted.size) return group;
+  const expand=gem=>object(gem) && gem.enabled!==false && !gem.weaponSet && !array(gem.weaponSets).length &&
+    restricted.has(key(named(gem))) ? {...gem,weaponSets:[1,2,3]} : gem;
+  // The primary label may simply repeat the only socket in an old import.
+  const separateLead=lead?.enabled===true || others.some(gem=>key(named(gem))===key(named(lead)));
+  return {...group,activeSkill:separateLead ? expand(lead) : lead,
+    ...(sockets.length>1 ? {gems:sockets.map(expand)} : {}),
+    ...(others.length ? {otherActiveGems:others.map(expand)} : {})};
+}
+
 function observedGems(build, lookups) {
   const rows=[];
   const add = (row, index, active=false, group=null, trigger=null) => {
@@ -110,7 +129,8 @@ function observedGems(build, lookups) {
   function section(value) {
     if (!object(value)) return;
     for (const field of ['skills','skillGroups','headlessSkills']) {
-      for (const group of array(value[field]).slice(0,100)) {
+      for (const source of array(value[field]).slice(0,100)) {
+        const group=withSharedGemCopies(source);
         const i=group?.socketGroupIndex ?? group?.index;
         // The group and its primary gem may be separate projections of the
         // same active skill. An untagged row in group.gems must not revive it.
@@ -213,14 +233,14 @@ function structured(raw,weaponSet=1) {
     const restricted=raw.restrictToWeaponSets;
     if (restricted!==undefined && (!Array.isArray(restricted) || restricted.length<1 || restricted.length>3 ||
         !restricted.every(set=>[1,2,3,'1','2','3'].includes(set)))) return null;
-    return {kind,name,level,groupIndex,...(restricted?{restrictedSets:[...new Set(restricted.map(Number))].sort()}: {})};
+    return {kind,name,level,groupIndex,...(raw.weaponSet?{requestedSets:[Number(raw.weaponSet)]}:{}),...(restricted?{restrictedSets:[...new Set(restricted.map(Number))].sort()}: {})};
   }
   if (kind==='gear_swap') {
     const slot=normalizeSlot(raw.slot,raw.weaponSet || weaponSet);
     const itemName=named(raw.itemName || raw.toItemName || raw.replaceWith || raw.item);
     const fromName=named(raw.fromItemName || raw.fromName);
     if (!slot||(!itemName&&raw.remove!==true)) return null;
-    return {kind,slot,itemName,fromName,remove:raw.remove===true};
+    return {kind,slot,itemName,fromName,...(raw.weaponSet?{weaponSet:Number(raw.weaponSet)}:{}),remove:raw.remove===true};
   }
   const nodeName=named(raw.nodeName || raw.passiveName || raw.node);
   const id=raw.nodeId==null?'':String(raw.nodeId);
@@ -869,7 +889,7 @@ function* answerInstructions(lines) {
   }
 }
 
-function suggestedInText(answer, gems, gear, existing, build, activeSet) {
+function suggestedInText(answer, gems, gear, existing, build, activeSet, assignmentsOnly=false) {
   const value=typeof answer==='string'?answer:answer?.answer ?? answer?.text;
   const inspectionIncomplete=typeof value==='string' && value.length>MAX_ANSWER_INSPECTION;
   const lines=typeof value==='string'?value.slice(0,MAX_ANSWER_INSPECTION).replace(/\b(?:level|lvl?)\.?[\s\u2010-\u2015-]*(?=\d)/gi,'level ')
@@ -898,6 +918,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
     if (!required.length || required.some(([kind,node])=>!measuredPassive(kind,node))) unverifiedPassives=true;
   };
   for (const {safe,list,bullet,table,tableGear,passive,passiveSection,requestedSets,antecedent} of answerInstructions(unwrapAdviceLines(lines))) {
+    if (assignmentsOnly && (passive || table)) continue;
     if (passive) {
       const required=[];
       for (const [kind,text] of [['passive_remove',passive.remove],['passive_add',passive.add]]) {
@@ -942,6 +963,7 @@ function suggestedInText(answer, gems, gear, existing, build, activeSet) {
         continue;
       }
     }
+    if (assignmentsOnly) continue;
     const bareChoice=BARE_ADVISORY_CHOICE.exec(safe.replace(ADVISORY_PREFIX,''));
     const choiceName=bareChoice?.[1]?.replace(/^(?:the|a|your)\s+/i,'').trim();
     const priority=passivePriorityOf(safe) ||
@@ -1619,11 +1641,12 @@ function verifyCoachRecommendations(options={}) {
     // structured fields into the text check or overriding either verdict.
     if (text===written && prose.gemTargets.length && array(changes).some(row=>['gear_swap','passive_remove'].includes(row?.kind))) {
       const edits=changes.filter(row=>row?.kind!=='gem_level');
-      checks.push(verifyPlan({...options,answer:'',swapScope,changes:[...edits,...prose.gemTargets]}));
+      checks.push(verifyPlan({...options,answer:text,assignmentsOnly:true,swapScope,changes:[...edits,...prose.gemTargets]}));
     }
   }
-  // Only an explicit scope for the same visible swap can limit its proofs.
-  if (hasChanges) checks.unshift(verifyPlan({...options,answer:'',changes,swapScope}));
+  // Read the written assignment instructions for structured gem changes.
+  // The prose actions themselves were checked independently above.
+  if (hasChanges) checks.unshift(verifyPlan({...options,answer:written,assignmentsOnly:true,changes,swapScope}));
   if (!checks.length) checks.push(verifyPlan({...options,answer:'',changes:[]}));
   const warnings=new Map();
   for (const check of checks) for (const w of check.warnings) {
@@ -1639,7 +1662,7 @@ function verifyCoachRecommendations(options={}) {
   return {...result,ok:!blocked,blockRecommendations:blocked,warnings:[...warnings.values()]};
 }
 
-function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
+function verifyPlan({build,lookups,answer,assignmentsOnly,changes,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
   const data=object(build)?build:{};
   const owner=buildName(data);
   const savedSet=coachActiveWeaponSet(data);
@@ -1691,7 +1714,7 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
     }
   }
   const structure=known.filter(Boolean);
-  const prose=suggestedInText(answer,gems,worn,[...candidates.values()],data,activeSet);
+  const prose=suggestedInText(answer,gems,worn,[...candidates.values()],data,activeSet,assignmentsOnly);
   const {gemSetEdits}=prose;
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
   for (const kind of [...new Set(prose.needsReview)]) warn('unstructured_advice',
@@ -1777,7 +1800,8 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
   const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
   const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
   if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
-  const scoped=shared && swapScope?.id===swapId ? swapScope.set : null;
+  const requestedGearSets=new Set(fromGear.map(row=>row.weaponSet).filter(Boolean));
+  const scoped=requestedGearSets.size===1 ? [...requestedGearSets][0] : shared && swapScope?.id===swapId ? swapScope.set : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   const allSets=shared && !scoped;
   // Compare competing versions within a set. Different sets have independent
@@ -1802,7 +1826,7 @@ function verifyPlan({build,lookups,answer,changes,swapScope,whatIfResults,labAtt
     }
   }
   const ambiguous=ambiguousSets.size>0;
-  const missingSet=[...prose.structuralSets].some(set=>!matches.has(set));
+  const missingSet=[...requestedGearSets,...prose.structuralSets].some(set=>!matches.has(set));
   const measurement=ambiguous || missingSet ? null : matches.get(proofSet);
   if (prose.unverifiedPassives && !structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified',
     'Check the exact passive changes in Path of Building before presenting them as an upgrade.');

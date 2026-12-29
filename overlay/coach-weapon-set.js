@@ -11,4 +11,5 @@ function coachWeaponSlot(value, set) {
 // An omitted set uses the current scenario. Never coerce another type into a set.
 const validCoachWeaponSet = value => value == null || value === '' || [1,2,3,'1','2','3'].includes(value);
 
-module.exports = { coachWeaponSlot, validCoachWeaponSet };
+const { requestedWeaponSet } = require('../hub/coach-sim-schema');
+module.exports = { coachWeaponSlot, validCoachWeaponSet, requestedWeaponSet };

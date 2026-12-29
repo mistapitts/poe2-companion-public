@@ -362,11 +362,12 @@ test('R6 parity 02 the existing PoB2 query rejects a set it did not actually cal
   // The renderer now forwards a normalized set for every set-aware action.
   const ui=read('overlay/renderer/build-advisor.js');
   const loop=ui.slice(ui.indexOf('for (const sr of validSims)'));
-  const options=loop.slice(loop.indexOf('const statsQuery'),loop.indexOf('let simRes'));
-  const select=new Function('sr','kind','simSchema',options+'return scenarioSet;');
+  const options=loop.slice(loop.indexOf('const setAware'),loop.indexOf('let simRes'));
+  const select=new Function('sr','kind','simSchema','const explicitSets=[sr.weaponSet];'+options+'return scenarioSet;');
   const schema=require('../hub/coach-sim-schema');
   for (const weaponSet of [1,'2',3]) {
     assert.deepEqual(select({queryType:'stats',weaponSet},'query',schema),{weaponSet:Number(weaponSet)});
+    assert.deepEqual(select({queryType:'skills',weaponSet},'query',schema),{weaponSet:Number(weaponSet)});
     assert.deepEqual(select({queryType:'nodes',weaponSet},'query',schema),{});
   }
 });

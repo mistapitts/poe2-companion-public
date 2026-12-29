@@ -224,7 +224,7 @@ function resolveHeadlessAssetsDir() {
   return null;
 }
 
-const { validCoachWeaponSet, coachWeaponSlot } = require('./coach-weapon-set');
+const { validCoachWeaponSet, requestedWeaponSet, coachWeaponSlot } = require('./coach-weapon-set');
 function weaponSetOption(req) {
   return req.weaponSet && validCoachWeaponSet(req.weaponSet) ? { weaponSet: Number(req.weaponSet) } : {};
 }
@@ -728,7 +728,8 @@ if ($rc -ne 0) {
   }
 
   async simulateBundle(xml, { weaponSet, items = [], characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
-    if (!validCoachWeaponSet(weaponSet)) return invalidSet();
+    weaponSet=requestedWeaponSet({weaponSet,items});
+    if (weaponSet===null) return invalidSet();
     const cleanItems = [items || []].flat().map((it) => ({
       ...it,
       ...(it?.slot ? { slot: requestedSlot(it.slot, weaponSet) } : {}),

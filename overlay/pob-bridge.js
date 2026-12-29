@@ -323,8 +323,8 @@ function projectCoachSavedSnapshot(saved,label) {
     if (!name) return null;
     return {name, level:coachNumber(value?.level,1,100),quality:coachNumber(value?.quality,0,100),
       ...(typeof value?.enabled==='boolean'?{enabled:value.enabled}:{}),
-      ...(Array.isArray(value?.weaponSets)?{weaponSets:[...new Set(value.weaponSets.slice(0,3).filter(set=>[1,2,3].includes(set)))]}:
-        [1,2,3].includes(value?.weaponSet)?{weaponSets:[value.weaponSet]}:{}),
+      ...(Array.isArray(value?.weaponSets)?{weaponSets:[...new Set(value.weaponSets.slice(0,3).map(Number).filter(set=>[1,2,3].includes(set)))]}:
+        [1,2,3,'1','2','3'].includes(value?.weaponSet)?{weaponSets:[Number(value.weaponSet)]}:{}),
       ...(typeof value?.isSupport==='boolean'?{isSupport:value.isSupport}:{})};
   };
   const groups=Array.isArray(saved.skills)?saved.skills:coachRows(saved.skills?.skills);
@@ -354,7 +354,7 @@ function projectCoachSavedSnapshot(saved,label) {
     return [{ activeSkill:root, displayLabel:displayName, slot:coachLine(group.slot,45), enabled:group.enabled!==false,
        ...(selectedIndex===undefined?{}:{mainActiveSkill:selectedIndex}),...(selectedName?{mainActiveSkillName:selectedName}:{}),
       socketGroupIndex:coachNumber(group.socketGroupIndex ?? group.index,1,100),
-      ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).filter(value=>[1,2,3].includes(value))}:{}),
+      ...(Array.isArray(group.weaponSets)?{weaponSets:group.weaponSets.slice(0,3).map(Number).filter(value=>[1,2,3].includes(value))}:{}),
       supports:supportRows,otherActiveGems:otherRows,gems:gemRows,
       ...(Array.isArray(group.triggeredSkills)?{triggeredSkills:triggerRows}:{}) }];
   });

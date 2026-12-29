@@ -312,7 +312,20 @@
       }
       return false;
     }
+    // A save-only restriction still allows advice on the active build. A veto on
+    // sending the player's data must stop the entire turn before context is collected.
+    const LOCAL_DESTINATION=String.raw`(?:local(?:ly)?|offline|on\s+(?:this|my|our|the)\s+(?:pc|computer|machine|device))\b`;
+    const PERSONAL_DATA=String.raw`(?:(?:any|all)\s+(?:of\s+)?)?(?:(?:my|our|the)\s+)?(?:(?:personal|character|build)\s+)?(?:data|info(?:rmation)?|details?|everything|anything)\b`;
+    const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PERSONAL_DATA+String.raw`\s+`+LOCAL_DESTINATION,'i');
+    const KEEP_SAVES_LOCAL=new RegExp(String.raw`\bkeep\s+(?:(?:any|all|of|my|our|the|saved)\s+)*(?:saves?|builds?|characters?|snapshots?)(?:\s+data)?\s+`+LOCAL_DESTINATION,'i');
+    const NO_DATA_TRANSFER=new RegExp(String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`+PERSONAL_DATA,'i');
+    function refusesOffPcData(question) {
+      const text=String(question || '').normalize('NFKC');
+      return KEEP_DATA_LOCAL.test(text) || NO_DATA_TRANSFER.test(text);
+    }
+
     function refusesAllSavedBuilds(question,savedBuildNames) {
+      if (refusesOffPcData(question) || KEEP_SAVES_LOCAL.test(question)) return true;
       const {text,excluded}=savedBuildReferences(question);
       return excluded.some(part=>{
         if (refusesBuildData(part,savedBuildNames)) return true;
@@ -392,7 +405,7 @@
         const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
         const left=compare ? value.slice(compare.index+compare[0].length) : value;
         const start=clause.index+value.length-left.length;
-        const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
+        const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|(?<=\bcurrent\s(?:build|character)\s)and|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
         const connectors=[...left.matchAll(separator)];
         const qualified=connectors.find(hit=>{
           const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a|an|this|that)\s+)?/i,'');
@@ -408,7 +421,7 @@
         parts.push({clauseStart:clause.index,start,end:start+left.length,
           intent:DIRECT_COMPARISON.test(value) || EXPLICIT_SAVE.test(value) || PARALLEL_COMPARISON.test(value) ||
             /\b(?:match|against|different\s+from|(?:better|worse)\s+than|chang(?:e[sd]?|ing)\s+(?:from|since|between))\b/i.test(value),
-          subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start+(possessive?.index ?? 0) : Infinity,
+          subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start : Infinity,
           subjectEnd:start+(split?.index ?? left.length),
           targetStart:target ? start+right : Infinity});
       }
@@ -418,7 +431,7 @@
     // Explicit current-character phrases can be either operand. Keep the offsets
     // of the comparison connectors and the saved names on the other side intact.
     function maskCurrentPhrases(text) {
-      return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|than|match|as\s+(?:much|many|little|few)|and\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:saved|other|previous|older|old|another|backup|snapshot|build|character|save))\b|[.!?;,\r\n\u0000]|$)/gi,
+      return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|than|match|(?<=\bcurrent\s(?:build|character)\s)and|as\s+(?:much|many|little|few)|and\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:saved|other|previous|older|old|another|backup|snapshot|build|character|save))\b|[.!?;,\r\n\u0000]|$)/gi,
         phrase=>'\u0000'.padEnd(phrase.length));
     }
 
@@ -520,7 +533,7 @@
     // target so a word inside a skill or stat description cannot authorize a read.
     function gameComparisonHasTarget(text,savedBuildNames) {
       const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
-      const operand=/\b(?:with|against|vs\.?|versus|to)\s+(.+)/i.exec(clause)?.[1]?.trim();
+      const operand=/\b(?:with|against|vs\.?|versus|to|(?:of|between)\s+(?:(?:my|our|the|this)\s+)?current\s+(?:build|character)\s+and)\s+(.+)/i.exec(clause)?.[1]?.trim();
       if (!operand) return false;
       const whole=slot=>{
         const target=coachComparisonName(slot).replace(/^(?:(?:my|our|the|equipped|current) )+/,'');
@@ -543,7 +556,7 @@
       if (!EXPLICIT_SAVE.test(text)) {
         const game=GAME_COMPARISON.exec(text);
         if (game) return !gameComparisonHasTarget(text.slice(game.index),savedBuildNames);
-        if (METRIC_COMPARISON.test(text)) return true;
+        if (METRIC_COMPARISON.test(text)) return !gameComparisonHasTarget(text,savedBuildNames);
         const target=/\bcompare\s+(?:(?:my|our|the|this)\s+)?(?:current\s+)?(?:build|character)\s+(?:with|to|against)\s+([^.!?;,\u0000]+)/i.exec(text);
         if (target && coachSkillNames.has(coachComparisonName(target[1]))) return true;
       }
@@ -6603,6 +6616,8 @@
       onStatus = null,
     } = {}) {
       const q = String(question || '').trim();
+      if (refusesOffPcData(q)) return {ok:false,localOnly:true,submitted:false,
+        reply:'Kept local. Nothing was sent off your PC.',modelLabel:'Local only'};
       if (!bState.build) {
         return {
           ok: false,
@@ -6831,16 +6846,17 @@
           for (const sr of validSims) {
             if (isTurnStale()) return endStaleTurn();
             const kind = simSchema.normalizeKind(sr.kind);
-            if (sr.weaponSet != null && sr.weaponSet !== '' && ![1,2,3,'1','2','3'].includes(sr.weaponSet)) {
+            // Resolve before listing expansion strips per-item metadata.
+            const explicitSets=[sr,...[sr.items].flat()].map(row=>row?.weaponSet).filter(value=>value!=null && value!=='');
+            if (!explicitSets.every(value=>[1,2,3,'1','2','3'].includes(value) && Number(value)===Number(explicitSets[0]))) {
               const failure = { ok: false, kind, label: 'PoB2 Check', error: 'Invalid weapon set. Choose 1, 2 or 3.' };
               allSimResults.push(failure);
               verifiedSims.push({ ...failure, summary: failure.error });
               continue;
             }
             const label = String(sr.label || sr.queryType || kind || 'PoB2 Check').slice(0, 80);
-            const statsQuery = kind === 'query' && simSchema.normalizeQueryType(sr.queryType) === 'stats';
-            const set = typeof sr.weaponSet === 'string' ? Number(sr.weaponSet) : sr.weaponSet;
-            const requested = (statsQuery || ['item','bundle','whatif'].includes(kind)) && [1,2,3].includes(set) ? set : undefined;
+            const setAware = ['item','bundle','whatif'].includes(kind) || kind==='query' && ['stats','skills'].includes(simSchema.normalizeQueryType(sr.queryType));
+            const requested = setAware && explicitSets.length ? Number(explicitSets[0]) : undefined;
             const scenarioSet = requested ? { weaponSet: requested } : {};
             let simRes = null;
             const { problem, items, single } = ['history', 'query', 'synergy'].includes(kind) ? {} : resolveSimItems(sr, turnShopperPlan);
@@ -7000,11 +7016,14 @@
 
             // Never let a fallback measurement reach a receipt, share code or follow-up.
             if (requested && simRes?.ok) {
-              const tags = [simRes.measuredWeaponSet, simRes.weaponSet, simRes.after?.weaponSet, simRes.stats?.weaponSet]
-                .filter(value => value != null).map(value => typeof value === 'string' ? Number(value) : value);
+              const skills = kind==='query' && Array.isArray(simRes.skills) ? simRes.skills : [];
+              const tags = [simRes.measuredWeaponSet, simRes.weaponSet, simRes.after?.weaponSet, simRes.stats?.weaponSet,
+                simRes.stats?.measuredWeaponSet, ...skills.flatMap(row=>[row?.weaponSet,row?.measuredWeaponSet])]
+                .filter(value => value != null).map(value => ['1','2','3'].includes(value) ? Number(value) : value);
               const baseline = simRes.before?.weaponSet;
               const measured = tags.find(value => value !== requested) ?? tags[0];
               if (simRes.weaponSetApplied === false || measured !== requested ||
+                  (simRes.requestedWeaponSet != null && Number(simRes.requestedWeaponSet)!==requested) ||
                   (baseline != null && Number(baseline) !== requested)) {
                 simRes = { kind, ok: false, requestedWeaponSet: requested, measuredWeaponSet: measured,
                   weaponSetApplied: false, error: 'Weapon set mismatch: requested Set ' + requested +
@@ -7387,11 +7406,11 @@
         } else if (result && result.ok === false && !result.stale) {
           const reason = result.error || result.reply || 'Build Coach turn was cancelled.';
           if (traceEl) {
-            traceEl.textContent = `⚠ ${reason}`;
+            traceEl.textContent = result.localOnly ? reason : `⚠ ${reason}`;
             traceEl.classList.remove('hidden');
           }
           if (input && !input.value.trim()) input.value = q;
-          showToast(result.cancelled ? 'Build Coach Cancelled' : 'Build Coach Could Not Answer', reason);
+          showToast(result.localOnly ? 'Kept local' : result.cancelled ? 'Build Coach Cancelled' : 'Build Coach Could Not Answer', reason);
         } else {
           if (traceEl) traceEl.classList.add('hidden');
           if (input && !input.value.trim()) input.value = q;
@@ -8458,6 +8477,12 @@
       },
     };
     window.POE2_BUILD_COACH_BRIDGE = {
+      refusesOffPcData,
+      mentionsSavedBuild: question => {
+        const names=bState.status?.savedBuilds;
+        return Array.isArray(names) && names.length>0 &&
+          findMentionedSavedBuilds(question,names,{currentBuildNames:currentCoachBuildNames(bState.build)}).length>0;
+      },
       getAskPobContext: characterName => {
         if (!characterName || bState.build?.characterName?.toLowerCase() !== characterName.toLowerCase()) return null;
         return {

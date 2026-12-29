@@ -43,11 +43,35 @@
   const invalidSetMessage = 'Invalid weapon set. Choose 1, 2 or 3.';
   const hasTextEntry = (list) => Array.isArray(list) && list.some((entry) => text(entry));
 
+  // undefined means use the active scenario, null means invalid or conflicting.
+  function requestedWeaponSet(request) {
+    let selected;
+    for (const row of [request, ...[request?.items].flat()]) {
+      const value=row?.weaponSet;
+      if (value==null || value==='') continue;
+      if (!validWeaponSet(value) || selected && selected!==Number(value)) return null;
+      selected=Number(value);
+    }
+    return selected;
+  }
+
+  // A skills list can contain independent measurements. A matching header
+  // cannot certify rows from a different set.
+  function matchesSkillWeaponSet(result, requested) {
+    if (isMissing(requested)) return true;
+    const skills=Array.isArray(result?.skills) ? result.skills : [];
+    const tags=[result?.measuredWeaponSet, result?.weaponSet, ...skills.flatMap(row=>[row?.measuredWeaponSet,row?.weaponSet])]
+      .filter(tag=>tag!=null);
+    return validWeaponSet(requested) && result?.weaponSetApplied!==false && tags.length>0 &&
+      tags.every(tag=>validWeaponSet(tag) && Number(tag)===Number(requested));
+  }
+
   /** The request with every list as a list, and its skill group under one name. Models write a single entry without a list. */
   function withLists(req) {
     const out = { ...req };
-    if (isMissing(out.weaponSet)) delete out.weaponSet;
-    else if (['1','2','3'].includes(out.weaponSet)) out.weaponSet = Number(out.weaponSet);
+    const selected=requestedWeaponSet(req);
+    if (selected===undefined) delete out.weaponSet;
+    else if (selected!==null) out.weaponSet=selected;
     const groupIndex = normalizeGroupIndex(req.skillGroupIndex) ?? normalizeGroupIndex(req.socketGroupIndex);
     const groupName = firstText(req.skillGroupName, req.skillGroup);
     if (groupIndex !== null) out.skillGroupIndex = groupIndex;
@@ -165,13 +189,13 @@
   }
 
   function isValidItemEntry(entry) {
-    return isPlainObject(entry) && Boolean(text(entry.itemText) || text(entry.listingId));
+    return isPlainObject(entry) && validWeaponSet(entry.weaponSet) && Boolean(text(entry.itemText) || text(entry.listingId));
   }
 
   /** Why a calculation could not include every change `raw` asks for, or '' when it can. */
   function findSimProblem(raw) {
     const req = withLists(raw);
-    if (!validWeaponSet(req.weaponSet)) return invalidSetMessage;
+    if (requestedWeaponSet(req)===null) return invalidSetMessage;
     for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
@@ -209,7 +233,7 @@
   function isValidCoachSimRequest(raw) {
     if (!isPlainObject(raw)) return false;
     const sr = withLists(raw);
-    if (!validWeaponSet(sr.weaponSet)) return false;
+    if (requestedWeaponSet(sr)===null) return false;
     // A missing kind means "whatif"; any other unknown kind is rejected.
     const kind = kindFor(sr);
     if (!kind) return false;
@@ -241,7 +265,7 @@
     const usable = [];
     const dropped = [];
     for (const sr of list) {
-      if (!validWeaponSet(sr?.weaponSet)) {
+      if (requestedWeaponSet(sr)===null) {
         dropped.push({ label: 'PoB2 Check', reason: invalidSetMessage });
         continue;
       }
@@ -254,5 +278,5 @@
     return { run: usable.slice(0, MAX_PER_PASS), notRun, dropped };
   }
 
-  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, withLists, normalizeKind, normalizeGroupIndex, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
+  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, requestedWeaponSet, matchesSkillWeaponSet, withLists, normalizeKind, normalizeGroupIndex, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
 }));

@@ -24,7 +24,7 @@
   const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: (?:hit|strike))? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
   const SUBJECT = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:build|character))\b|\b(?:how much|how many|what)\b[^?]{0,65}\b(?:do i (?:have|do|deal)|am i (?:doing|dealing))\b|\bam i\b[^?]{0,45}\b(?:resist\w*|capped|overcapped)\b|\bwhat if i\b[^?]{0,55}\b(?:allocate|unallocate|swap|remove|equip|add)\b/i;
   const isBuildComparison = q => /\b(?:compar(?:e|ing|ison)|versus|vs|diff)\b/i.test(q) &&
-    /\b(?:my\s+(?:(?:current|active|loaded|imported|equipped)\s+)?build|saved\s+builds?)\b/i.test(q);
+    /\b(?:my\s+(?:(?:current|active|loaded|imported|equipped|saved)\s+)?(?:builds?|characters?|saves?)|saved\s+(?:builds?|characters?|saves?)|my\s+(?:gear|passives|skills|stats)\s+(?:with|against|to))\b/i.test(q);
   const needsCoachAdvice = input => {
     const q = String(input || '').trim();
     if (campaignOrVendor.test(q)) return false;

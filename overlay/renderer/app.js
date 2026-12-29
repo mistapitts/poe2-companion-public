@@ -4247,6 +4247,7 @@ function isCharacterBuildQuestion(q = '', askMath = false) {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return false;
   const routing = globalThis.POE2_ASK_ROUTING;
+  if (globalThis.POE2_BUILD_COACH_BRIDGE?.mentionsSavedBuild?.(q)) return true;
   if (routing?.isGeneralQuestion(s)) return false;
   if (routing?.needsCoachAdvice?.(s)) return true;
   const personalMath = routing?.needsCharacterMath(s);
@@ -4600,6 +4601,10 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     }
     syncAskCoachWithBuild();
     const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
+    if (window.POE2_BUILD_COACH_BRIDGE?.refusesOffPcData?.(question)) {
+      setAskStatus('Kept local. Nothing was sent off your PC.');
+      return;
+    }
     const attachments = usingOverride ? createAskAttachments() : state.askAttachments;
     const shots = usingOverride ? [] : getAskScreenshotsList();
     const chips = usingOverride ? [] : state.askCoachChips;

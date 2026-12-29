@@ -4588,10 +4588,11 @@ function formatSimulationResultsForCoach(simulationResults = [], {includeMeasure
     if (!s) return '';
     const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
     const requested = weaponSetNumber(s.requestedWeaponSet);
-    const tags = [s.measuredWeaponSet,s.weaponSet,s.after?.weaponSet,s.stats?.weaponSet].filter(set=>set!=null).map(weaponSetNumber);
+    const skillTags=s.kind==='query' && requested && Array.isArray(s.skills) ? s.skills.flatMap(row=>[row?.measuredWeaponSet,row?.weaponSet]) : [];
+    const tags = [s.measuredWeaponSet,s.weaponSet,s.after?.weaponSet,s.stats?.weaponSet,s.stats?.measuredWeaponSet,...skillTags].filter(set=>set!=null).map(weaponSetNumber);
     const measured = tags[0];
     const setText = [1,2,3].includes(measured) ? ' (measured on Weapon Set '+measured+')' : '';
-    if (['item','bundle','whatif'].includes(s.kind) || s.kind==='query' && s.queryType==='stats') {
+    if (['item','bundle','whatif'].includes(s.kind) || s.kind==='query' && ['stats','skills'].includes(s.queryType)) {
       const mismatch = s.weaponSetApplied===false || s.ok && (
         s.requestedWeaponSet!=null && (!requested || measured!==requested) ||
         tags.some(set=>set!==measured) || s.before?.weaponSet!=null && weaponSetNumber(s.before.weaponSet)!==measured);

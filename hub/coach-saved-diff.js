@@ -164,7 +164,20 @@ function refusesBuildData(part,savedBuildNames) {
   }
   return false;
 }
+// A save-only restriction still allows advice on the active build. A veto on
+// sending the player's data must stop the entire turn before context is collected.
+const LOCAL_DESTINATION=String.raw`(?:local(?:ly)?|offline|on\s+(?:this|my|our|the)\s+(?:pc|computer|machine|device))\b`;
+const PERSONAL_DATA=String.raw`(?:(?:any|all)\s+(?:of\s+)?)?(?:(?:my|our|the)\s+)?(?:(?:personal|character|build)\s+)?(?:data|info(?:rmation)?|details?|everything|anything)\b`;
+const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PERSONAL_DATA+String.raw`\s+`+LOCAL_DESTINATION,'i');
+const KEEP_SAVES_LOCAL=new RegExp(String.raw`\bkeep\s+(?:(?:any|all|of|my|our|the|saved)\s+)*(?:saves?|builds?|characters?|snapshots?)(?:\s+data)?\s+`+LOCAL_DESTINATION,'i');
+const NO_DATA_TRANSFER=new RegExp(String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`+PERSONAL_DATA,'i');
+function refusesOffPcData(question) {
+  const text=String(question || '').normalize('NFKC');
+  return KEEP_DATA_LOCAL.test(text) || NO_DATA_TRANSFER.test(text);
+}
+
 function refusesAllSavedBuilds(question,savedBuildNames) {
+  if (refusesOffPcData(question) || KEEP_SAVES_LOCAL.test(question)) return true;
   const {text,excluded}=savedBuildReferences(question);
   return excluded.some(part=>{
     if (refusesBuildData(part,savedBuildNames)) return true;
@@ -244,7 +257,7 @@ function savedComparisonParts(text) {
     const compare=/\bcompar(?:e[sd]?|ing)\s+/i.exec(value);
     const left=compare ? value.slice(compare.index+compare[0].length) : value;
     const start=clause.index+value.length-left.length;
-    const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
+    const separator=compare ? /\b(?:to|with|against|vs|versus|from|than|(?<=\bcurrent\s(?:build|character)\s)and|and(?=\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:build|character|save)\b))\b\.?/gi : /\b(?:vs|versus|against|match)\b\.?/gi;
     const connectors=[...left.matchAll(separator)];
     const qualified=connectors.find(hit=>{
       const tail=left.slice(hit.index+hit[0].length,hit.index+80).replace(/^\s*(?:(?:my|our|the|a|an|this|that)\s+)?/i,'');
@@ -260,7 +273,7 @@ function savedComparisonParts(text) {
     parts.push({clauseStart:clause.index,start,end:start+left.length,
       intent:DIRECT_COMPARISON.test(value) || EXPLICIT_SAVE.test(value) || PARALLEL_COMPARISON.test(value) ||
         /\b(?:match|against|different\s+from|(?:better|worse)\s+than|chang(?:e[sd]?|ing)\s+(?:from|since|between))\b/i.test(value),
-      subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start+(possessive?.index ?? 0) : Infinity,
+      subjectStart:current && (split || /\bcurrent\b/i.test(subject)) ? start : Infinity,
       subjectEnd:start+(split?.index ?? left.length),
       targetStart:target ? start+right : Infinity});
   }
@@ -270,7 +283,7 @@ function savedComparisonParts(text) {
 // Explicit current-character phrases can be either operand. Keep the offsets
 // of the comparison connectors and the saved names on the other side intact.
 function maskCurrentPhrases(text) {
-  return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|than|match|as\s+(?:much|many|little|few)|and\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:saved|other|previous|older|old|another|backup|snapshot|build|character|save))\b|[.!?;,\r\n\u0000]|$)/gi,
+  return text.replace(/\b(?:my|our|this)\s+(?:current|active|equipped|live)\b[^.!?;,\r\n\u0000]*?(?=\b(?:to|with|against|vs|versus|from|than|match|(?<=\bcurrent\s(?:build|character)\s)and|as\s+(?:much|many|little|few)|and\s+(?:(?:the|my|our|a|an|that|this)\s+)?(?:saved|other|previous|older|old|another|backup|snapshot|build|character|save))\b|[.!?;,\r\n\u0000]|$)/gi,
     phrase=>'\u0000'.padEnd(phrase.length));
 }
 
@@ -313,7 +326,7 @@ const FOLLOWUP=/[,:]\s*(?=(?:my|our|i|we|it|this|that)\b)|(?:[,:]|\b(?:and|then|
 // target so a word inside a skill or stat description cannot authorize a read.
 function gameComparisonHasTarget(text,savedBuildNames) {
   const clause=text.split(FOLLOWUP,1)[0].split(/(?<!\bvs)[.!?;\r\n\u0000]/i,1)[0];
-  const operand=/\b(?:with|against|vs\.?|versus|to)\s+(.+)/i.exec(clause)?.[1]?.trim();
+  const operand=/\b(?:with|against|vs\.?|versus|to|(?:of|between)\s+(?:(?:my|our|the|this)\s+)?current\s+(?:build|character)\s+and)\s+(.+)/i.exec(clause)?.[1]?.trim();
   if (!operand) return false;
   const whole=slot=>{
     const target=coachComparisonName(slot).replace(/^(?:(?:my|our|the|equipped|current) )+/,'');
@@ -336,7 +349,7 @@ function isAmbiguousCurrentComparison(text,excluded,currentBuildNames,savedBuild
   if (!EXPLICIT_SAVE.test(text)) {
     const game=GAME_COMPARISON.exec(text);
     if (game) return !gameComparisonHasTarget(text.slice(game.index),savedBuildNames);
-    if (METRIC_COMPARISON.test(text)) return true;
+    if (METRIC_COMPARISON.test(text)) return !gameComparisonHasTarget(text,savedBuildNames);
     const target=/\bcompare\s+(?:(?:my|our|the|this)\s+)?(?:current\s+)?(?:build|character)\s+(?:with|to|against)\s+([^.!?;,\u0000]+)/i.exec(text);
     if (target && coachSkillNames.has(coachComparisonName(target[1]))) return true;
   }
@@ -788,7 +801,13 @@ function skillShape(build, hasThirdSet) {
       .filter(row=>row?.isSupport===false).concat(triggers).map(row=>norm(nameOf(row))));
     const supports=merge(sockets.filter(g=>g?.isSupport===true),
       array(group.supports).filter(row=>row?.isSupport!==false && !activeGemNames.has(norm(nameOf(row)))));
-    const primary=sockets.findIndex(g=>g?.isSupport!==true && norm(nameOf(g))===norm(label));
+    // The parser can select a later enabled copy as the main skill. Remove
+    // that same socket, leaving disabled or differently levelled copies intact.
+    const sameName=g=>g?.isSupport!==true && norm(nameOf(g))===norm(label);
+    const sameLevel=g=>sameName(g) && g?.level===main?.level;
+    let primary=sockets.findIndex(g=>sameLevel(g) && (g?.enabled!==false)===(main?.enabled!==false));
+    if (primary<0) primary=sockets.findIndex(sameLevel);
+    if (primary<0) primary=sockets.findIndex(sameName);
     const otherGems=merge(triggers,sockets.filter((g,i)=>g?.isSupport!==true && i!==primary),
       array(group.otherActiveGems));
     // Normalize each build separately. Set III alone is unavailable without
@@ -1020,4 +1039,9 @@ function diffBuildsForCoach(activeBuild, savedBuild, savedName) {
     text:summary+(spare>0?'\n'+fit(optional,spare):'')};
 }
 
-module.exports = { refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+function localOnlyResponse() {
+  const answer='Kept local. Nothing was sent off your PC.';
+  return {ok:true,localOnly:true,submitted:false,answer,reply:answer,modelLabel:'Local only',simRequests:[]};
+}
+
+module.exports = { refusesOffPcData, localOnlyResponse, refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
