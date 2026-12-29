@@ -775,6 +775,31 @@ test('RC4-04 a favorable same-name ring receipt never masks a worse variant',asy
   }
 });
 
+test('Rejected and incomplete same-name what-ifs cannot lend a favorable ring proof to another item',async t=>{
+  const good=positiveRingProof(), answer=ringPlan.answer+' This is a straight upgrade.';
+  const cheaper={...ringRequest,label:'Cheaper ring',itemText:ringRequest.itemText.replace('+60','+6')};
+  const unread={...good,label:cheaper.label,after:{...good.after,life:good.before.life+6,energyShield:250},
+    unrecognizedMods:['Unread ring modifier']};
+  assert.equal(good.after.energyShield,500);
+  for (const [request,other] of [[cheaper,unread],[cheaper,{...unread,unrecognizedMods:[],after:good.after}],
+    [{...cheaper,itemText:ringRequest.itemText},{...unread,after:good.after}],
+    [cheaper,{kind:'whatif',label:cheaper.label,ok:false,error:'Calculation failed'}],
+    [cheaper,{...unread,unrecognizedMods:[],skills:null}]]) {
+    for (const reverse of [false,true]) {
+      const pairs=[[ringRequest,good],[request,other]];
+      if (reverse) pairs.reverse();
+      const {result}=await askWithSims(t,{...ringPlan,answer,simRequests:pairs.map(p=>p[0]),simulationResults:pairs.map(p=>p[1])});
+      assert.equal(result.recommendationBlocked,true,JSON.stringify(result.verificationWarnings));
+      assert.ok(codesOf(result).includes('gear_unverified'));
+      assert.doesNotMatch(result.answer,/This is a straight upgrade/i);
+    }
+  }
+  const same={...good,label:cheaper.label};
+  const {result}=await askWithSims(t,{...ringPlan,answer,simRequests:[ringRequest,{...ringRequest,label:cheaper.label}],
+    simulationResults:[good,same]});
+  assert.equal(result.recommendationBlocked,false);
+});
+
 test('RC4-05 contextual Build Ask respects a refusal and warns on unaffordable gem advice',async t=>{
   const hub=await makeHub(t,{extraSettings:{geminiSearchGrounding:true},response:{answer:'Raise Elemental Weakness to level 18.'}});
   const endpoint='/api/build/ask';
@@ -5415,6 +5440,37 @@ test('RC30 numeric XML passive differences identify bundled notables on both sid
   assert.match(diff.text,/Notables found only in the saved details: Growing Peril.*Short Temper/);
 });
 
+test('Standalone save privacy decisions veto even a named comparison',()=>{
+  const {refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const compare='Compare my saved build Storm with my current character. ';
+  const find=clause=>findMentionedSavedBuilds(compare+clause,['Storm','Flame']);
+  for (const clause of ['Keep all saves private.','Do not share any of my saves with the AI.',
+    'Keep our backups offline.','Do not send those snapshots.','Keep this save private.']) {
+    assert.ok(refusesAllSavedBuilds(compare+clause),clause);
+    assert.deepEqual(find(clause),[],clause);
+  }
+  assert.deepEqual(find('Do not share my saves or their contents.'),[]);
+  assert.deepEqual(find('Keep my other saves private.'),['Storm']);
+  assert.deepEqual(find('Do not share the save named Flame.'),['Storm']);
+});
+
+test('Explicit save targets never fall back to other clauses or independent subjects',()=>{
+  const {findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
+  const find=(question,extra=[])=>findMentionedSavedBuilds(question,
+    ['Storm','Flame','Arc','Life','Mana','Bossing',...extra],{currentBuildNames:['Arc']});
+  for (const extra of [[],['Frost_Mage','Frost-Mage']]) {
+    for (const question of ['Compare my current build to my saved build Frost. How is my life for bossing?',
+      'Compare my current build with my saved build Frost. How much Life and Mana do I lose?',
+      'Compare my current build to my saved build Frost Mage. How much Life do I lose?',
+      'Compare my current build to the character titled Frost. What about Mana?'])
+      assert.deepEqual(find(question,extra),[],question);
+  }
+  const start='Compare my current build with my saved build Storm';
+  for (const tail of [', and Arc is my current skill.',' and Arc deals damage.',', and Arc for damage.',
+    ' and Mana costs too much.',', and Flame would help.']) assert.deepEqual(find(start+tail),['Storm'],tail);
+  assert.deepEqual(find('Compare my current build with my saved builds Storm and Flame.'),['Storm','Flame']);
+});
+
 test('Only named saves and their coordinated lists can authorize reads',()=>{
   const {refusesAllSavedBuilds,findMentionedSavedBuilds}=require('../hub/coach-saved-diff');
   const names=['Storm','Flame','Ice','Arc','Bossing','Life','Mana'];
@@ -5532,6 +5588,12 @@ test('RC31 requests for future permission do not enable a search',async t=>{
     'Search the web for Spark once you’ve gotten my permission.',
     'Search the web for Spark after you have received my approval.',
     'Search the web for Spark after you have obtained our consent.',
+    'Search the web for Spark once I have agreed',
+    'Search the web for Spark as soon as I give you permission.',
+    'Search the web for Spark when we’ve confirmed.',
+    "Search the web for Spark once I've said yes.",
+    'Search the web for Spark as soon as you have asked me.',
+    'Search the web for Spark once I have given my consent.',
   ]) {
     assert.equal(require('../hub/ai').coachWebConsent(question,true),false,question);
     await hub.ask({question,webSearch:false});
@@ -5567,7 +5629,11 @@ test('RC31 unselected replies cannot reassign the written recommendation to a di
   const answer='Upgrade Elemental Weakness to level 18.';
   const quickReplies=['Keep both sets','Restrict Elemental Weakness to Weapon Set 1'];
   const question='What should I change?';
-  for (const response of [{answer,quickReplies},{answer,clarifyingQuestions:[{question:'Which set?',quickReplies}]},
+  const upgrade='Upgrade Elemental Weakness to level 18. Keep it on both weapon sets.';
+  const limit='Restrict Elemental Weakness to Weapon Set 1.';
+  for (const response of [{answer:limit,recommendationSummary:upgrade},{answer:limit,tldr:upgrade},
+    {answer:limit,recommendationSummary:upgrade,tldr:upgrade},{answer:'Keep the gear.',recommendationSummary:limit,tldr:upgrade},
+    {answer,quickReplies},{answer,clarifyingQuestions:[{question:'Which set?',quickReplies}]},
     {answer:'Keep the gear.',clarifyingQuestions:[{question:answer,quickReplies}]},
     {answer:'Keep the gear.',quickReplies:[answer,...quickReplies,answer]}]) {
     const hub=await makeHub(t,{response:call=>call===1?{answer:'',simRequests}:response});

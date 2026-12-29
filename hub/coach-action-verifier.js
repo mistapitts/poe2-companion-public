@@ -1533,7 +1533,22 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
     weaponSet:[1,2,3].includes(proof.measuredWeaponSet)?proof.measuredWeaponSet:null};
 }
 
-function verifyCoachRecommendations({build,lookups,answer,summaries,changes,whatIfResults,labAttributes,coachingWeaponSet}={}) {
+// Restrictions and other instructions apply only to the text that contains them.
+// Retain the main plan's measurements, but report risks from every visible choice.
+function verifyCoachRecommendations(options={}) {
+  const result=verifyPlan(options);
+  const {answer,summaries,alternatives}=options;
+  const other=new Set([answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives)].flat());
+  const warnings=new Map(result.warnings.map(w=>[w.code+':'+w.message,w]));
+  for (const text of other) {
+    if (typeof text!=='string' || !text.trim()) continue;
+    const extra=verifyPlan({...options,answer:text,changes:[]});
+    for (const w of extra.warnings) warnings.set(w.code+':'+w.message,w);
+  }
+  return {...result,ok:!warnings.size,blockRecommendations:warnings.size>0,warnings:[...warnings.values()]};
+}
+
+function verifyPlan({build,lookups,answer,changes,whatIfResults,labAttributes,coachingWeaponSet}) {
   const data=object(build)?build:{};
   const owner=buildName(data);
   const savedSet=coachActiveWeaponSet(data);
@@ -1562,18 +1577,8 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   const warn=(code,message,extras={})=>warnings.push({code,message,...extras});
   if ((supplied!==undefined&&!Array.isArray(supplied))||list.length>50||known.some(row=>!row)) warn('unstructured_advice','Some proposed changes could not be checked. Ask the Coach to list the exact changes.');
   const structure=known.filter(Boolean);
-  const inspected=[answer,...new Set(array(summaries).slice(0,3).filter(value=>typeof value==='string' && value.trim() && value!==answer))];
-  const scans=inspected.map(text=>suggestedInText(text,gems,worn,structure,data,activeSet));
-  // A short summary is checked for advice, but cannot narrow the full plan.
-  const gemSetEdits=scans[0]?.gemSetEdits || [];
-  const prose=scans.reduce((out,row)=>({
-    actions:out.actions.concat(row.actions),needsReview:out.needsReview.concat(row.needsReview),
-    unresolvedSlots:new Set([...out.unresolvedSlots,...row.unresolvedSlots]),
-    gearProofConflictSlots:new Set([...out.gearProofConflictSlots,...row.gearProofConflictSlots]),
-    displacedSlots:new Set([...out.displacedSlots,...row.displacedSlots]),
-    structuralSets:new Set([...out.structuralSets,...row.structuralSets]),unverifiedPassives:out.unverifiedPassives||row.unverifiedPassives,
-    inspectionIncomplete:out.inspectionIncomplete||row.inspectionIncomplete,
-  }));
+  const prose=suggestedInText(answer,gems,worn,structure,data,activeSet);
+  const {gemSetEdits}=prose;
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
   for (const kind of [...new Set(prose.needsReview)]) warn('unstructured_advice',
     kind==='gear'?'This proposed replacement is not identified in a measured item comparison.':kind==='passive'?
@@ -1669,15 +1674,24 @@ function verifyCoachRecommendations({build,lookups,answer,summaries,changes,what
   // Only exact, complete PoB2 receipts already verified by the caller belong
   // here. Text or model-provided numbers never establish proof.
   const proofSet=prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet;
+  const fromGear=structural.filter(row=>row.kind==='gear_swap');
+  let rejectedItem=false;
   const matches = structural.length&&!conflict&&prose.structuralSets.size<=1&&!prose.unresolvedSlots.size&&!prose.unverifiedPassives&&!prose.needsReview.includes('gear')
     ? receipts.filter(row=>{
       const set=(row?.data || row)?.measuredWeaponSet;
       return set===proofSet || set===undefined && proofSet===savedSet;
     })
-      .map(row=>measures(row,structural,owner,baselineForSet(proofSet),worn,gems,data.measurementKey,characterLevel,proofSet)).filter(Boolean) : [];
-  const ambiguous = matches.some(row=>row.outcome!==matches[0].outcome);
+      .map(row=>{
+        const result=measures(row,structural,owner,baselineForSet(proofSet),worn,gems,data.measurementKey,characterLevel,proofSet);
+        // A receipt can also fail the final coverage and baseline checks here.
+        const changes=array((row?.data || row)?.changes);
+        if (!result && (row?.itemConflict || changes.length===structural.length) && changes.some(change=>
+          change?.kind==='gear_swap' && fromGear.some(gear=>gear.slot===normalizeSlot(change.slot,proofSet) &&
+            key(gear.itemName)===key(change.itemName || change.toItemName)))) rejectedItem=true;
+        return result;
+      }).filter(Boolean) : [];
+  const ambiguous = rejectedItem || matches.some(row=>row.outcome!==matches[0].outcome);
   const measurement = ambiguous ? null : matches[0] || null;
-  const fromGear=structural.filter(row=>row.kind==='gear_swap');
   if (prose.unverifiedPassives && !structural.some(row=>row.kind.startsWith('passive_'))) warn('passives_unverified',
     'Check the exact passive changes in Path of Building before presenting them as an upgrade.');
   if (structural.length&&!measurement) {

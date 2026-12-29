@@ -918,7 +918,16 @@ const WEB_WITHDRAWAL_RE = /(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|then
 const INDIRECT_WEB_RE = /\b(?:tell\s+me|let\s+me\s+know|advise\s+me|explain)\b[^.!?;\r\n]{0,65}\b(?:if|whether|when|why|how)\b[^.!?;\r\n]{0,70}\b(?:search|browse|google|look\s+up|check|verify)\b[^.!?;\r\n]{0,70}\b(?:web|internet|online|patch\s+notes)\b|\b(?:before|after|until|once|while|when)\s+(?:i|we|he|she|they|(?:my|our|your|his|her|their|a|the)\s+(?:[\p{L}'’-]+\s+){0,3}[\p{L}'’-]+)\s+(?:(?:will|can|could|would|might|may)\s+)?(?:search(?:es|ed|ing)?|checks?|checked|verif(?:y|ies|ied)|looks?\s+up|browses?|reads?)\b[^.!?;\r\n]{0,65}\b(?:web|internet|online|patch\s+notes)\b/iu;
 // Decide permission on the whole turn before parsing any affirmative lookup.
 // Asking whether the feature exists does not exercise it.
-const WEB_DEFERRED_PERMISSION=/\b(?:before|after|until|unless|once|if|when)\s+(?:i|we)\s+(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:say|tell|ask|confirm|approve|agree|authorize|permit|allow|(?:want|need)\s+you\s+to|give\s+(?:(?:you|the\s+coach)\b|(?:my|our|the)\s+(?:consent|approval|permission|go[\s-]*ahead|green\s+light))|opt[\s-]+in|grant\s+(?:you\s+)?(?:access|permission)|let\s+you\s+know)\b/i;
+const WEB_DEFERRED_PERMISSION=new RegExp(
+  String.raw`\b(?:only\s+)?(?:after|once|when|if|until|unless|before|as\s+soon\s+as)\s+(?:` +
+  String.raw`(?:i|we|you|the\s+(?:coach|assistant|app|model))(?:['’]?ve|\s+have)?\s+` +
+  String.raw`(?:(?:first|later|explicitly|actually|personally|eventually|finally)\s+){0,4}(?:` +
+  String.raw`click(?:ed)?|press(?:ed)?|tap(?:ped)?|select(?:ed)?|hit|say|said|tell|told|let|repl(?:y|ied)|respond(?:ed)?|` +
+  String.raw`confirm(?:ed)?|approved?|agreed?|authori[sz]ed?|permit(?:ted)?|allow(?:ed)?|enabled?|(?:want|need)\s+you\s+to|` +
+  String.raw`check(?:ed)?(?!\s+(?:my|our|the)\s+(?:gear|equipment|build|skills?|items?|stats?)\b)|tick(?:ed)?|toggled?|` +
+  String.raw`turn(?:ed)?|switch(?:ed)?|given?|grant(?:ed)?|consent(?:ed)?|opt(?:ed)?|ask(?:ed)?|` +
+  String.raw`(?:get|got(?:ten)?|receiv(?:e|ed)|obtain(?:ed)?)\s+(?:my|our))|` +
+  String.raw`(?:asking|checking\s+with|confirming\s+with)\s+(?:me|us)|getting\s+(?:my|our))\b`,'i');
 const WEB_RETRACTION=/\bon\s+(?:a\s+)?second\s+thought\b|(?:^|[.!?;,:—–]\s*|[\r\n][ \t]*|\b(?:and|but|actually|then)\s+)(?:(?:please|actually|just|sorry)\s*[:,]?\s+)*(?:(?:(?:(?:i|we)(?:'ve)?\s+(?:(?:have|just)\s+)*)?chang(?:e|ed|ing)\s+(?:my|our)\s+mind|disregard(?:\s+(?:it|that|this|the\s+(?:lookup|search|request)|what\s+i\s+(?:said|asked)))?|kidding)\b|(?:do\s+not|hold\s+on|wait|never\s*mind|forget\s+(?:it|that))\s*(?=$|[.!?;,:]|\r?\n))/i;
 const LOCAL_CHECK_ABOUT_WEB=/^\s*(?:(?:can|could|would|will|may)\s+you\s+)?(?:please\s+)?(?:check|verify|confirm|determine|find\s+out|look\s+up)\s+(?:if|whether|how|why|when|what|where)\b[^.!?;]{0,100}\b(?:web|internet|online)\b/i;
 const POLITE_WEB_SUBJECT=/\b(?:can|could|would|will|may)\s+you\b/i;
@@ -987,7 +996,6 @@ function defersCoachLookup(text) {
   const futureYear=[...text.matchAll(/\b(?:in|by|after|until|starting(?:\s+in)?|during)\s+(20\d{2})\b/gi)]
     .some(match=>Number(match[1])>year);
   if (/\b(?:on|in|for|during)\s+(?:my|our|the)\s+next\s+(?:message|question|turn|prompt|reply|chat|ask|follow[\s-]?up|one)\b|\bnext\s+(?:time|turn|message|question|prompt)\b/i.test(text) ||
-      /\b(?:only\s+)?(?:after|once|when|if|until|unless|before)\s+(?:(?:i|we)\s+(?:(?:first|later|explicitly|actually)\s+){0,3}(?:click|press|tap|select|hit|say|reply|respond|confirm|approve|agree|allow|enable|check(?!\s+(?:my|our|the)\s+(?:gear|equipment|build|skills?|items?|stats?)\b)|tick|toggle|turn|switch|give|grant|opt)|(?:you|the\s+(?:coach|assistant|app|model))(?:['’]?ve|\s+have)?\s+(?:(?:first|later|explicitly|actually)\s+){0,2}(?:ask(?:ed)?|check(?:ed)?\s+with|confirm(?:ed)?\s+with|(?:get|got(?:ten)?|receiv(?:e|ed)|obtain(?:ed)?)\s+(?:my|our))|(?:asking|checking\s+with|confirming\s+with)\s+(?:me|us)|getting\s+(?:my|our))\b/i.test(text) ||
       LOOKUP_CALENDAR_TAIL.test(text) || LOOKUP_CALENDAR_PREFIX.test(text) ||
       LOOKUP_CONDITION_GATE.test(text) || LOOKUP_PRICE_GATE.test(billingText) || SEARCH_APPROVAL_GATE.test(text) ||
       SEARCH_BILLING_GATE.test(billingText) || SEARCH_CONDITION_CLAUSE.test(text) || LOOKUP_SCHEDULED_DATE.test(text) ||

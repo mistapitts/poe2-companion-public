@@ -227,8 +227,8 @@
       return SAVE_NEGATIVE.test(decision);
     }
 
-    const OTHER_SAVES=/\bother\s+(?:saved|archived|backup)\s+(?:builds?|characters?|saves?)\b/i;
-    const SAVE_CATEGORY=/\b(?:saved|archived|backup)\s+(?:builds?|characters?|saves?)\b/i;
+    const SAVE_CATEGORY=/\b(?:(?:saved|archived|backup|snapshot)\s+(?:builds?|characters?|saves?)|saves?|backups?|snapshots?)\b/i;
+    const OTHER_SAVES=new RegExp('\\bother\\s+'+SAVE_CATEGORY.source,'i');
     // Stop before a name. In particular, "saved build data" is a category, while
     // "saved build called Data" is a specific label.
     const GENERIC_SAVE_TAIL=/^(?:data|metadata|info|information|details?|files?|exports?|gear|items?|stats?|skills?|trees?|passives?|snapshots?|diffs?|comparisons?|summar(?:y|ies)|context|entries|records?|notes?|with|to|for|at|in|on|from|by|via|under|is|are|was|were|must|should|can|being|shared|sent|loaded|accessed|read|local|offline|out|alone|off)\b/i;
@@ -418,6 +418,7 @@
       const parts=savedComparisonParts(asked);
       const masked=maskCurrentPhrases(asked);
       const explicit=SAVE_QUALIFIER.test(asked);
+      const explicitTarget=/\b(?:(?:saved|archived|backup|snapshot)\s+(?:builds?|characters?|saves?)|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled))\s+["'‘“\[]?[\p{L}\p{N}]/iu.test(asked);
       const namedTargets=new Set();
       let savedEnd=-1, plural=false;
       // Rank each occurrence after resolving overlapping labels. A later explicit
@@ -433,8 +434,11 @@
         const prefix=asked.slice(part?.start ?? 0,index);
         const direct=/\b(?:(?:saved|previous|older|old|earlier|prior|backup|snapshot|archived?|other|another)\s+(?:(?:builds?|characters?|saves?)\s+)?(?:(?:called|named|titled|labelled|labeled)\s+)?|(?:builds?|characters?|saves?)\s+(?:called|named|titled|labelled|labeled)\s+)["'‘“\[]?$/i.test(prefix);
         const joiner=savedEnd<0 ? '' : asked.slice(savedEnd,index).replace(/^["'’”\]]|["'‘“\[]$/g,'').trim();
-        const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner) || plural && /^(?:with|to|against|vs\.?|versus)$/.test(joiner);
         const end=index+name.length;
+        const listed=/^(?:,|,?\s*(?:and|or|&))$/.test(joiner) || plural && /^(?:with|to|against|vs\.?|versus)$/.test(joiner);
+        // A new subject can follow the same conjunction as a list of saves.
+        if (listed && !direct && ((!plural && local && /^,\s*and$/.test(joiner)) ||
+            /^["'’”\]]?\s+(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|deals?|hits?|uses?|gives?|loses?|costs?|requires?)\b/i.test(asked.slice(end)))) return;
         if (!direct && !/\b(?:saved|build|character|called|named)\s+$/i.test(prefix) &&
             /^\s+(?:gem|skill|support|aura|curse|flask|charm|ring|amulet|weapon|wand|staff|bow|shield|helmet|boots|gloves|belt|jewel|passive|node|notable|keystone)\b/i.test(asked.slice(end))) return;
         if (direct || listed) {
@@ -448,8 +452,8 @@
         const qualified=part && index>=part.targetStart;
         tiers[qualified ? 0 : local ? 2 : 1].add(name);
       });
-      // Even a vetoed explicit target cannot authorize unrelated matches.
-      return savedEnd>=0 ? [...namedTargets] : [...new Set(tiers.flatMap(tier=>[...tier]))];
+      // Missing, ambiguous and vetoed targets cannot authorize unrelated matches.
+      return explicitTarget || savedEnd>=0 ? [...namedTargets] : [...new Set(tiers.flatMap(tier=>[...tier]))];
     }
 
     function matchSavedBuildNames(q, savedBuildNames, excludeAmbiguous=false, visit=null) {

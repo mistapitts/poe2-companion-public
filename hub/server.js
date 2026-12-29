@@ -3548,26 +3548,46 @@ function createLocalHubServer({
     const isRecord=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
     const norm=value=>String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
     const listed=value=>(Array.isArray(value)?value:[]).map(norm).filter(Boolean);
-    const itemRows=used.flatMap((row,index)=>{
-      const request=requests[index];
-      const slot=normalizeSlot(row?.slot), itemName=norm(row?.itemName || row?.item?.name);
-      return request?.kind==='item' && row?.kind==='item' && row.ok===true && row.notRun!==true &&
-        row.label===String(request.label || request.queryType || 'item').slice(0,80) &&
-        (!row.characterName || norm(row.characterName)===norm(build.characterName)) &&
-        slot && (!request.slot || normalizeSlot(request.slot)===slot) && itemName ? [{row,request,slot,itemName}] : [];
-    });
     const textOf=item=>typeof item?.itemText==='string' ? item.itemText.trim().replace(/\r\n?/g,'\n') : '';
-    // The item worker appends the base type to the title used by whole-item proofs.
-    function sameItemName(a,b) {
-      const title=a.split(',')[0].trim();
-      return a===b || a.startsWith(b+',') || b.startsWith(a+',') || Boolean(title && title===b.split(',')[0].trim());
+    const itemsOf=request=>[...(Array.isArray(request?.items)?request.items:[]),...(request?.itemText || request?.listingId ? [request] : [])];
+    // A failed simulation may only have a name in its request. Index it before
+    // checking proof quality. The item worker sometimes appends ", Base Type".
+    const itemKey=(slot,name)=>JSON.stringify([slot,norm(name).split(',')[0].trim()]);
+    const itemRows=new Map(), accepted=new Set();
+    for (const [index,row] of used.entries()) {
+      const request=requests[index], kind=String(request?.kind || 'whatif').toLowerCase();
+      if (kind!=='item' && kind!=='whatif') continue;
+      const items=kind==='item' ? [request] : itemsOf(request);
+      // Include a reported swap even when it was outside the requested plan.
+      if (kind==='whatif' && Array.isArray(row?.changes)) {
+        for (const change of row.changes) if (change?.kind==='gear_swap' &&
+            !items.some(item=>normalizeSlot(item?.slot)===normalizeSlot(change.slot))) items.push({slot:change.slot});
+      }
+      for (const item of items) {
+        const slot=normalizeSlot(item?.slot || row?.slot);
+        if (!slot) continue;
+        const change=Array.isArray(row?.changes) && row.changes.find(c=>c?.kind==='gear_swap' && normalizeSlot(c.slot)===slot);
+        const reported=change?.itemName || change?.toItemName || row?.itemName || row?.item?.name;
+        const names=new Set([reported]);
+        if ((kind==='whatif' || !reported) && item?.itemText) {
+          try {
+            const parsed=parsePoe2Item(textOf(item));
+            names.add(parsed?.name || parsed?.baseType);
+          } catch { /* A reported title can still identify the item. */ }
+        }
+        for (const name of names) if (name) {
+          const id=itemKey(slot,name);
+          if (!itemRows.has(id)) itemRows.set(id,[]);
+          itemRows.get(id).push({index,kind,row,request:item});
+        }
+      }
     }
     function sameRequestedItem(a,b) {
       const left=textOf(a), right=textOf(b);
       if (left && right) return left===right;
       return Boolean(a?.listingId && a.listingId===b?.listingId);
     }
-    return used.flatMap((row,index)=>{
+    const candidates=used.flatMap((row,index)=>{
       const request=requests[index];
       if (String(request?.kind || 'whatif').toLowerCase()!=='whatif' || row?.kind!=='whatif' || row.ok!==true || row.notRun===true ||
           row.label!==String(request.label || request.queryType || 'whatif').slice(0,80) ||
@@ -3577,7 +3597,7 @@ function createLocalHubServer({
           ![row.anointments,row.skills].every(part=>Array.isArray(part?.before)&&Array.isArray(part?.after))) return [];
       if (request.gemChanges?.length || Object.keys(request.configOverrides || {}).length ||
           ['anointNotable','addSupportName','removeSupportName'].some(key=>norm(request[key]))) return [];
-      const items=[...(Array.isArray(request.items)?request.items:[]),...(request.itemText || request.listingId ? [request] : [])];
+      const items=itemsOf(request);
       const expected=[...listed(request.addNodeNames).map(name=>'passive_add:'+name),...listed(request.removeNodeNames).map(name=>'passive_remove:'+name),
         ...items.map(item=>'gear_swap:'+normalizeSlot(item?.slot))].sort();
       const measured=row.changes.map(change=>change?.kind==='gear_swap' ? 'gear_swap:'+normalizeSlot(change.slot)
@@ -3649,22 +3669,24 @@ function createLocalHubServer({
         return ['passive_add','passive_remove'].includes(change.kind) && nodeName ? {kind:change.kind,nodeName} : null;
       });
       if (!changes.every(Boolean)) return [];
-      // An ordinary item check is not whole-plan proof, but it can show that
-      // the same displayed name and slot referred to two different items.
-      const conflicts=changes.some(change=>change.kind==='gear_swap' && itemRows.some(other=>{
-        if (other.slot!==change.slot || !sameItemName(other.itemName,norm(change.itemName))) return false;
-        const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
-        if (!sameRequestedItem(requested,other.request)) return true;
-        return [['before','Before'],['after','After']].some(([field,phase])=>{
-          // Only a one-item plan has the same outcome as the standalone check.
-          if (!isRecord(other.row[field]) || (field==='after' && changes.length!==1)) return false;
-          const itemSet=snapshotSet(other.row[field]) ?? other.row.measuredWeaponSet ?? other.row.weaponSet ?? other.request.weaponSet;
-          if (beforeSet && itemSet && itemSet!==beforeSet) return false;
-          const proved=readStats(row[field],phase), checked=readStats(other.row[field],phase,other.row);
-          return Object.keys(checked).some(key=>Object.hasOwn(proved,key) && checked[key]!==proved[key]);
-        });
-      }));
-      if (conflicts) return [];
+      accepted.add(index);
+      // Defer this check until every row has had the same proof validation.
+      const conflicts=()=>changes.some(change=>change.kind==='gear_swap' &&
+        (itemRows.get(itemKey(change.slot,change.itemName)) || []).some(other=>{
+          if (other.index===index) return false;
+          const requested=items.find(entry=>normalizeSlot(entry?.slot)===change.slot);
+          if (!sameRequestedItem(requested,other.request) || other.kind==='whatif' && !accepted.has(other.index)) return true;
+          if (!other.row || other.row.ok!==true || other.row.notApplied || other.row.partiallyApplied ||
+              other.row.unrecognizedMods?.length || other.row.unappliedReasons?.length) return true;
+          return [['before','Before'],['after','After']].some(([field,phase])=>{
+            // Only a one-item plan has the same outcome as the standalone check.
+            if (!isRecord(other.row[field]) || field==='after' && (changes.length!==1 || other.row.changes?.length>1)) return false;
+            const itemSet=snapshotSet(other.row[field]) ?? other.row.measuredWeaponSet ?? other.row.weaponSet ?? other.request.weaponSet;
+            if (beforeSet && itemSet && itemSet!==beforeSet) return false;
+            const proved=readStats(row[field],phase), checked=readStats(other.row[field],phase,other.row);
+            return Object.keys(checked).some(key=>Object.hasOwn(proved,key) && checked[key]!==proved[key]);
+          });
+        }));
       const delta = Object.fromEntries(['freeBefore','freeAfter','freeChange'].flatMap(key=>
         Number.isFinite(row.spiritDelta?.[key]) ? [[key,row.spiritDelta[key]]] : []));
       // Retain bounded in-context worker warnings; never carry paths, links, or secrets even if embedded in an item name.
@@ -3680,7 +3702,7 @@ function createLocalHubServer({
         return [clean];
       });
       const flaggedLoss = key=>Array.isArray(row[key]) && row[key].slice(0,24).some(value=>typeof value==='string' && value.trim());
-      return [{tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
+      return [{conflicts,tool:'run_pob_whatif',ok:true,data:{characterName:build.characterName,
         changes,anointments,skills,
         before:{...readStats(row.before,'Before'),...(beforeSet===undefined?{}:{weaponSet:beforeSet})},
         after:{...readStats(row.after,'After'),...(afterSet===undefined?{}:{weaponSet:afterSet})},
@@ -3692,6 +3714,9 @@ function createLocalHubServer({
         ...(flaggedLoss('lostSkills') ? {lostSkills:['A dependent skill was lost.']} : {}),
         ...(flaggedLoss('lostTriggers') ? {lostTriggers:['A trigger link was lost.']} : {})}}];
     });
+    return candidates.map(({conflicts,...proof})=>conflicts()
+      ? {tool:proof.tool,ok:false,itemConflict:true,data:{changes:proof.data.changes}}
+      : proof);
   }
 
   // A set-scoped stats receipt is shown only after matching its issued request below.
@@ -4283,20 +4308,15 @@ Return STRICT JSON ONLY (no markdown fences):
         : [];
       const summaries=[parsed?.recommendationSummary,parsed?.tldr].filter(value=>typeof value==='string').map(value=>value.trim().slice(0,300));
       const evidence={build:verificationBuild,lookups:gemLookups,whatIfResults:wholePlanProofs,labAttributes,coachingWeaponSet:activeCoachSet};
-      const verification=verifyCoachRecommendations({...evidence,answer:writtenAnswer,summaries,changes:parsed?.changes});
-      // Unselected choices can introduce risks, but cannot change this plan or each other.
-      const alternatives=new Set([...safeClarifying.flatMap(c=>[c.question,...c.quickReplies]),...replyLabels(parsed?.quickReplies)]);
-      const warnings=new Map(verification.warnings.map(w=>[w.code+':'+w.message,w]));
-      for (const answer of alternatives) {
-        const extra=verifyCoachRecommendations({...evidence,answer,changes:[]});
-        for (const w of extra.warnings) warnings.set(w.code+':'+w.message,w);
-        verification.blockRecommendations ||= extra.blockRecommendations;
-        verification.ok &&= extra.ok;
+      const alternatives=[...safeClarifying.flatMap(c=>[c.question,...c.quickReplies]),...replyLabels(parsed?.quickReplies)];
+      const verification=verifyCoachRecommendations({...evidence,answer:writtenAnswer,summaries,alternatives,changes:parsed?.changes});
+      const tradeEvidence={question,build:{...build,selectedMainSkills:selectedPrimary,coreProfile:characterMemory?.coreProfile},
+        lookups:checkedCoachComparisons(simulationResults,verifiedRequests,build,verifiedSkips)};
+      let proof=checkCoachTradeOff({...tradeEvidence,answer:writtenAnswer,changes:parsed?.changes});
+      for (const answer of summaries) {
+        if (proof.blocked) break;
+        if (answer && answer!==writtenAnswer) proof=checkCoachTradeOff({...tradeEvidence,answer});
       }
-      verification.warnings=[...warnings.values()];
-      const proof = checkCoachTradeOff({ answer: [writtenAnswer,...summaries].filter(Boolean).join('\n'), question, changes: parsed?.changes,
-        build: { ...build, selectedMainSkills:selectedPrimary, coreProfile: characterMemory?.coreProfile },
-        lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
       const warningText=writtenAnswer ? formatVerificationWarnings(verification) : '';
       const checkedAnswer=proof.blocked || verification.blockRecommendations
         ? writtenAnswer.replace(/\b(?:this(?: change| swap| replacement)?|it) is a straight upgrade\b/gi,
@@ -4323,7 +4343,7 @@ Return STRICT JSON ONLY (no markdown fences):
       ])].slice(0, 20);
       const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedPrimary);
-      const showWarnings=Boolean(writtenAnswer || alternatives.size);
+      const showWarnings=Boolean(writtenAnswer || summaries.some(Boolean) || alternatives.length);
       let nextSimFollowupToken = '';
       if (rawSims.length > 0 && canRequestMoreSims) {
         pruneCoachSimTurnBindings();
