@@ -226,6 +226,7 @@ const slotLabel = v => v ? v[0].toUpperCase()+v.slice(1) : '';
 function structured(raw,weaponSet=1) {
   const kind=raw?.kind || raw?.type;
   if (!KINDS.has(kind) || !validCoachWeaponSet(raw.weaponSet)) return null;
+  const sets=actionSets(raw);
   if (kind==='gem_level') {
     const name=named(raw.gemName || raw.skillName || raw.gem);
     const level=raw.targetLevel ?? raw.toLevel ?? raw.level;
@@ -234,20 +235,19 @@ function structured(raw,weaponSet=1) {
     const restricted=raw.restrictToWeaponSets;
     if (restricted!==undefined && (!Array.isArray(restricted) || restricted.length<1 || restricted.length>3 ||
         !restricted.every(set=>[1,2,3,'1','2','3'].includes(set)))) return null;
-    return {kind,name,level,groupIndex,...(raw.weaponSet?{requestedSets:[Number(raw.weaponSet)]}:{}),...(restricted?{restrictedSets:[...new Set(restricted.map(Number))].sort()}: {})};
+    return {kind,name,level,groupIndex,...(sets.length?{requestedSets:sets}:{}),...(restricted?{restrictedSets:[...new Set(restricted.map(Number))].sort()}: {})};
   }
   if (kind==='gear_swap') {
-    const slot=normalizeSlot(raw.slot,raw.weaponSet || weaponSet);
+    const slot=normalizeSlot(raw.slot,sets.length===1 ? sets[0] : weaponSet);
     const itemName=named(raw.itemName || raw.toItemName || raw.replaceWith || raw.item);
     const fromName=named(raw.fromItemName || raw.fromName);
     if (!slot||(!itemName&&raw.remove!==true)) return null;
-    const incoming=object(raw.item) ? raw.item : object(raw.incomingItem) ? raw.incomingItem : raw;
-    return {kind,slot,itemName,fromName,incoming,...(raw.weaponSet?{weaponSet:Number(raw.weaponSet)}:{}),remove:raw.remove===true};
+    return {kind,slot,itemName,fromName,weaponSets:sets,remove:raw.remove===true};
   }
   const nodeName=named(raw.nodeName || raw.passiveName || raw.node);
   const id=raw.nodeId==null?'':String(raw.nodeId);
   if (!nodeName&&!/^\d{1,16}$/.test(id)) return null;
-  return {kind,nodeName,weaponSets:raw.weaponSets ?? raw.weaponSet,nodeId:/^\d{1,16}$/.test(id)?id:''};
+  return {kind,nodeName,weaponSets:sets,nodeId:/^\d{1,16}$/.test(id)?id:''};
 }
 // A passive plan is shared unless every edit belongs to the same single set.
 // The set a calculation ran on does not restrict the nodes it measured.
@@ -283,7 +283,7 @@ const signature = action => {
   }
 };
 // Set-specific changes must match the set on the measurement envelope.
-const actionSets=row=>[...new Set([].concat(row.weaponSets ?? row.weaponSet ?? [])
+const actionSets=row=>[...new Set([].concat(row.weaponSets, row.weapon_sets, row.weaponSet)
   .filter(set=>[1,2,3,'1','2','3'].includes(set)).map(Number))].sort();
 const requestedSets=rows=>new Set(rows.flatMap(actionSets));
 // A set tag requests a measurement. It cannot move a shared item off another set.
@@ -293,8 +293,9 @@ const sharedSlot=row=>row.kind==='gear_swap' && !coachWeaponSet(row.slot) && !co
 // to every possible set. Empty alternate hands do not imply an unused set.
 function assignedWeaponSets(build) {
   const found=new Set();
+  const maxSet=hasThirdWeaponSet(build) ? 3 : 2;
   const include=value=>{
-    for (const set of [].concat(value)) if ([1,2,3,'1','2','3'].includes(set)) found.add(Number(set));
+    for (const set of [].concat(value)) if ([1,2,3,'1','2','3'].includes(set) && Number(set)<=maxSet) found.add(Number(set));
   };
   for (const part of [build,build.passives]) {
     for (const sets of Object.values(part?.passiveWeaponSets || {})) include(sets);
@@ -1497,11 +1498,9 @@ function equippedGemRules(worn,set,removed,changes,measurement) {
   for (const row of changes) {
     const bound=coachWeaponSet(row.slot);
     if (row.kind!=='gear_swap' || row.remove || !appliesToSet(row,set) || bound && bound!==set) continue;
-    // The proof and the recommendation may describe the very same roll.
-    // Prefer the measured item, then supplied item text, then fixed unique mods.
+    // Only the verified receipt and the shipped unique catalog establish incoming rolls.
     const measured=measurement?.incoming.find(item=>item.slot===row.slot);
     let rolls=rollsOf(measured?.incoming);
-    if (!rolls.length) rolls=rollsOf(row.incoming);
     if (!rolls.length) {
       const unique=array(require('../overlay/coach/catalog-1_0.json').uniques).find(([name,base,type])=>
         key(type)===key(row.slot) && [key(name),key(name+' '+base)].includes(key(row.itemName)));
@@ -1730,7 +1729,12 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
     [...skillsAfter.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>[id,row.enabled,row.value,row.metric]),
     [...uniqueLoss].sort(), [...uniqueGain].sort(),
   ]);
-  return {after,incoming:measured.filter(row=>row.kind==='gear_swap'),regressions:uniqueLoss,gains:uniqueGain,outcome,
+  const incoming=measured.flatMap((row,index)=>{
+    if (row.kind!=='gear_swap') return [];
+    const change=proof.changes[index];
+    return [{slot:row.slot,incoming:object(change.item) ? change.item : object(change.incomingItem) ? change.incomingItem : change}];
+  });
+  return {after,incoming,regressions:uniqueLoss,gains:uniqueGain,outcome,
     weaponSet:[1,2,3].includes(proof.measuredWeaponSet)?proof.measuredWeaponSet:null};
 }
 
@@ -1846,8 +1850,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
   const mapped=new Map();
   for (const row of [...structure,...prose.actions]) {
     const id=actionKey(row), previous=mapped.get(id);
-    // The written name can repeat a tagged edit. Keep its full item text and
-    // all requested measurements without applying the item twice.
+    // Keep all requested measurements without applying a repeated item twice.
     if (previous && sharedSlot(row)) {
       previous.weaponSets=[...requestedSets([previous,row])];
       continue;
@@ -1926,17 +1929,19 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
   const assigned=assignedWeaponSets(data);
   const requestedFor=rows=>{
     const requested=requestedSets(rows);
-    if (!rows.some(sharedSlot)) return requested;
+    const sharedPassive=rows.some(row=>row.kind.startsWith('passive_') && !passivePlanSet([row],data));
+    if (!sharedPassive && !rows.some(sharedSlot)) return requested;
     const acrossSets=[...fields.keys()].some(text=>/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(text));
     // A partial export can omit weaponSetCount. Use the actual sets in the
     // character and Lab evidence as well as any explicit all-sets claim.
     const knownSet=set=>assigned.has(set) || data.weaponSetCount>=set || activeSet===set || requested.has(set) || data.statsByWeaponSet?.[set] ||
       bySet.has(set) || labAttributes?.statsByWeaponSet?.[set] ||
       Object.keys(worn).some(slot=>coachWeaponSet(slot)===set);
-    if (acrossSets || assigned.has(2) || knownSet(1) && knownSet(2) || knownSet(3)) {
+    const third=hasThirdWeaponSet(data) && knownSet(3);
+    if (acrossSets || assigned.has(2) || knownSet(1) && knownSet(2) || third) {
       requested.add(1);
       requested.add(2);
-      if (knownSet(3)) requested.add(3);
+      if (third) requested.add(3);
     }
     return requested;
   };
@@ -2084,8 +2089,12 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
       const {values,needsExact}=assigned.length ? attributesAfter(matched,set,proof) : post;
       // An import can show a shortfall on its own set, but cannot verify an
       // explicitly set-specific upgrade without that set's current measurement.
-      const importedLimit=assigned.length && !proof && set===savedSet
-        ? attributesAfter(baselineForSet(set),set,null).values : {};
+      const imported=data.statsByWeaponSet?.[set];
+      const importForSet=set===savedSet ? baselineForSet(set) :
+        imported && (declaredSet(imported)===undefined || declaredSet(imported)===set)
+          ? Object.fromEntries(ATTR.map(attr=>[attr,attribute(imported,attr)])) : null;
+      const importedLimit=assigned.length && !proof && importForSet
+        ? attributesAfter(importForSet,set,null).values : {};
       const where=assigned.length?' on Weapon Set '+set:'';
       if (!requirementRules.has(set)) {
         const edits=planForSet(structural,set);

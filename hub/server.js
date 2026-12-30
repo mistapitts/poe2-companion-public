@@ -17,7 +17,7 @@ const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_
 const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence,
   councilNeedsNuance, coachWebConsent } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch, detectStaleCharacterGoal, buildRedactedCoachBugBundle } = require('./coach-memory');
-const { currentCoachBuildNames, refusesAllSavedBuilds, refusesOffPcData, localOnlyResponse, needsSavedBuildCatalog, findMentionedSavedBuilds, comparesTwoSaves, diffBuildsForCoach } = require('./coach-saved-diff');
+const { currentCoachBuildNames, refusesAllSavedBuilds, refusesOffPcData, localOnlyResponse, needsSavedBuildCatalog, findMentionedSavedBuilds, missingSavedTarget, comparesTwoSaves, diffBuildsForCoach } = require('./coach-saved-diff');
 const { recoveryStats } = require('./coach-recovery');
 const { normalizeSlot, verifyCoachRecommendations, formatVerificationWarnings, formatVerificationPreview, isEquipmentRequirementWarning, isSpiritShortageWarning, isEquipmentLimitWarning } = require('./coach-action-verifier');
 const { captureCoachVerification } = require('./coach-agent-verification');
@@ -3496,6 +3496,8 @@ function createLocalHubServer({
     const known=names.map(row=>typeof row==='string'?row:row?.characterName).filter(name=>typeof name==='string');
     const isActive=name=>name.normalize('NFKC').toLowerCase()===activeKey;
     const matchingNames=active && !known.some(isActive) ? [...known,active] : known;
+    const missing=missingSavedTarget(question,known);
+    if (missing) return {missing};
     const matched=findMentionedSavedBuilds(question,matchingNames,matchOptions);
     const direct=comparesTwoSaves(question,matched,active) && matched.every(name=>known.includes(name));
     const matches=direct ? matched : matched.filter(name=>!isActive(name));
@@ -3837,8 +3839,17 @@ function createLocalHubServer({
     const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
+      const body=req.body || {};
+      const {build:submittedBuild=null,question='',savedBuildNames=[],simRound=0,isSimFollowup=false,simFollowupToken=''}=body;
+      const coachAdmissionSettingsRevision=settingsRevision;
+      // Resolve the catalog before checking the active import. A direct pair
+      // takes both operands from disk, even if the active name matches one.
+      const comparison=question && !isSimFollowup && !simFollowupToken && !Number(simRound)
+        ? await savedCoachComparison(req,question,submittedBuild,savedBuildNames) : null;
+      if (comparison?.missing) return res.json({ok:true,edition:'public',modelLabel:'Saved builds',
+        answer:comparison.missing+' was not found in saved builds. Check the saved name and try again.',simRequests:[]});
+      const pairComparison=comparison?.direct;
       const {
-        build: submittedBuild = null,
         pobLab: unfilteredPobLab = null,
         shopperPlan = null,
         bundleSimB = null,
@@ -3850,13 +3861,8 @@ function createLocalHubServer({
         attachments = [],
         screenshots = [],
         history = [],
-        question = '',
         simulationResults = [],
-        simRound = 0,
-        isSimFollowup = false,
-        simFollowupToken = '',
         allowLengthContinuation = false,
-        pobEngineAvailable = true,
         focusTick = 4,
         budget = '1-5 div',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
@@ -3865,18 +3871,17 @@ function createLocalHubServer({
         councilArbiterSlotIndex = null,
         councilSlots = null,
         webSearch = false,
-        savedBuildNames = [],
-      } = req.body || {};
-      const coachAdmissionSettingsRevision=settingsRevision;
-      // Resolve the catalog before checking the active import. A direct pair
-      // takes both operands from disk, even if the active name matches one.
-      const comparison=question && !isSimFollowup && !simFollowupToken && !Number(simRound)
-        ? await savedCoachComparison(req,question,submittedBuild,savedBuildNames) : null;
-      const pairComparison=comparison?.direct;
+      } = pairComparison ? {
+        attachments:body.attachments, screenshots:body.screenshots, league:body.league, budget:body.budget,
+        webSearch:body.webSearch, useCouncil:body.useCouncil, councilSlots:body.councilSlots,
+        councilSlotCount:body.councilSlotCount, councilArbiterSlotIndex:body.councilArbiterSlotIndex,
+      } : body;
       if ((!submittedBuild && !pairComparison) || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
       const build = pairComparison ? {} : submittedBuild;
+      const pobEngineAvailable = Boolean(String(build.characterName || '').trim()) &&
+        (body.pobEngineAvailable === undefined || Boolean(body.pobEngineAvailable));
       const issue = pendingSkillsIssue(build);
       if (issue) return res.json(issue);
       const nuanceDetected=councilNeedsNuance(question);
@@ -3910,7 +3915,7 @@ function createLocalHubServer({
         selectedMainSkills:selectedPrimary,
         selectedSkillGroups:coachPlaystyle.selectedSkillGroups,
       });
-      const snapshot = pairComparison ? 'Compare only the two requested saves.' : summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
+      const snapshot = pairComparison ? 'Compare only the two requested saves. No active character is available. Answer from these snapshots and leave simRequests empty.' : summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
         analysis, coachPlaystyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory
         ? {...characterMemory,playstyle:{...characterMemory.playstyle,primarySkills:selectedPrimary,
@@ -4046,7 +4051,7 @@ function createLocalHubServer({
       );
       const localToolsAvailable = Boolean(pobService) && pobEngineAvailable !== false;
       const agentBase = agentInbox.apiBaseUrl || 'http://127.0.0.1:4829';
-      const localCoachHarnessBlock = !hasKey
+      const localCoachHarnessBlock = !hasKey && !pairComparison
         ? [
             '[LOCAL BUILD COACH HARNESS — LIVE PoB2 & TRADE TOOLS]',
             localToolsAvailable
@@ -4407,7 +4412,11 @@ Return STRICT JSON ONLY (no markdown fences):
           .replace(/\bis a straight upgrade\b/gi,'still needs a measured comparison')
         : writtenAnswer;
       const baseAnswer=proof.blocked ? [checkedAnswer,proof.caveat].filter(Boolean).join('\n\n') : checkedAnswer;
-      const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n');
+      const answer=[baseAnswer,warningText].filter(Boolean).join('\n\n') ||
+        (!pobEngineAvailable && !safeClarifying.length && parsed?.allSimRequests?.length
+          ? pairComparison ? 'Local PoB2 cannot simulate a saved-build comparison. Ask for a comparison using the saved stats.'
+            : 'Local PoB2 is unavailable. I could not run the requested calculation.'
+          : '');
       const actualExecutionMode = !writtenAnswer ? 'pending_checks' :
         councilMeta?.councilUsed===true ? 'council' : councilMeta ? 'solo_council_fallback' :
           nuanceDetected && useCouncil!==true ? 'solo_auto_council_off' : 'solo';
@@ -4415,14 +4424,14 @@ Return STRICT JSON ONLY (no markdown fences):
         build,verification,lookups:[...failedCoachLookupReports(simulationResults,verifiedRequests,verifiedSkips,build),...gemLookups,...wholePlanProofs],changes:parsed?.changes,
         actualExecutionMode:actualExecutionMode.startsWith('solo')?'solo':actualExecutionMode,
       }) : null;
-      const canRequestMoreSims = safeRound < 2;
+      const canRequestMoreSims = pobEngineAvailable && safeRound < 2;
       const askedSims = parsed?.allSimRequests || [];
       const { run: rawSims, notRun: notRunSims, dropped = [] } = planSimPass(canRequestMoreSims ? askedSims : []);
       const simulationNotes = [...new Set([
         ...earlierNotes,
         // The page lists notRunSims itself, and sends them back with the results.
         ...dropped.map(({ label, reason }) => `${label || 'PoB2 Check'}: ${reason || 'Not calculated.'}`),
-        ...(canRequestMoreSims ? [] : askedSims.map((sim) => `${oneLine(sim?.label || sim?.queryType, 80) || 'PoB2 Check'}: Not calculated, because one question gets at most two rounds of calculations.`)),
+        ...(canRequestMoreSims || !pobEngineAvailable ? [] : askedSims.map((sim) => `${oneLine(sim?.label || sim?.queryType, 80) || 'PoB2 Check'}: Not calculated, because one question gets at most two rounds of calculations.`)),
       ])].slice(0, 20);
       const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedPrimary);
@@ -4449,7 +4458,7 @@ Return STRICT JSON ONLY (no markdown fences):
         throw new Error('Build Coach sent neither an answer nor a calculation the app can run. Please ask again.');
       }
       let safePlaystylePatch = null;
-      if (parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
+      if (!pairComparison && parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
         const p = {};
         if (['balanced', 'mapping', 'bossing'].includes(parsed.playstylePatch.farmingGoal)) p.farmingGoal = parsed.playstylePatch.farmingGoal;
         if (['chill', 'medium', 'combo'].includes(parsed.playstylePatch.buttonComfort)) p.buttonComfort = parsed.playstylePatch.buttonComfort;
@@ -4475,16 +4484,18 @@ Return STRICT JSON ONLY (no markdown fences):
         arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
         skippedSlots: councilMeta?.skippedSlots || [],
         failedStages: councilMeta?.failedStages || [],
-        answer,
+        answer: answer || safeClarifying[0]?.question || 'Local PoB2 is calculating the requested stats.',
+        ...(!answer && !safeClarifying.length ? {pendingSimulation:true} : {}),
+        ...(pairComparison ? {savedPairQuestion:question} : {}),
         clarifyingQuestions: safeClarifying,
         simRequests: rawSims,
         notRunSims,
         simulationNotes,
         simRound: safeRound,
         ...(nextSimFollowupToken ? { simFollowupToken: nextSimFollowupToken } : {}),
-        recommendedMainSkills: normalizedMainSkills,
+        recommendedMainSkills: pairComparison ? null : normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
-        coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
+        coreProfilePatch: pairComparison ? null : sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
         recommendationBlocked: proof.blocked===true || verification.blockRecommendations,
         // A general recommendation cannot describe which loadout failed. Keep the full warning in verificationPreview.
         recommendationSummary: verification.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.weaponSet) ? ''

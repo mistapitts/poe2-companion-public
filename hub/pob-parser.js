@@ -3700,11 +3700,20 @@ async function parseTargetBuildInput(rawInput = '', { signal = null } = {}) {
 
 function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
   if (!currentBuild || !targetBuild) return '';
-  const damageOf = ({ stats }) => (stats?.combinedDps > 0 ? `DPS ${stats.combinedDps}` : `DPS unknown${stats?.averageHit > 0 ? ` (average hit ${stats.averageHit})` : ''}`);
+  const reported = value => value != null && Number.isFinite(Number(value));
+  const stat = value => reported(value) ? Number(value) : '—';
+  const pool = stats => reported(stats?.life) && reported(stats?.energyShield)
+    ? Number(stats.life) + Number(stats.energyShield) : '—';
+  const damageOf = ({ stats }) => reported(stats?.combinedDps) && stats.combinedDps > 0
+    ? `DPS ${stat(stats.combinedDps)}`
+    : `DPS unknown${reported(stats?.averageHit) && stats.averageHit > 0 ? ` (average hit ${stat(stats.averageHit)})` : ''}`;
   const lines = [
     `=== EXACT DIFF: CURRENT CHARACTER vs TARGET PoB2 BUILD ===`,
     `Target Build: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} | Main Skill: ${targetBuild.mainSkillName}`,
-    `Stats Comparison: ${damageOf(currentBuild)} -> Target ${damageOf(targetBuild)} | EHP ${currentBuild.stats?.totalEhp || 0} -> Target ${targetBuild.stats?.totalEhp || 0} | Life+ES ${(currentBuild.stats?.life || 0) + (currentBuild.stats?.energyShield || 0)} -> Target ${(targetBuild.stats?.life || 0) + (targetBuild.stats?.energyShield || 0)} | Spirit ${currentBuild.stats?.spirit || 0} -> Target ${targetBuild.stats?.spirit || 0}`,
+    `Stats Comparison: ${damageOf(currentBuild)} -> Target ${damageOf(targetBuild)}` +
+      ` | EHP ${stat(currentBuild.stats?.totalEhp)} -> Target ${stat(targetBuild.stats?.totalEhp)}` +
+      ` | Life+ES ${pool(currentBuild.stats)} -> Target ${pool(targetBuild.stats)}` +
+      ` | Spirit ${stat(currentBuild.stats?.spirit)} -> Target ${stat(targetBuild.stats?.spirit)}`,
   ];
 
   // Missing Uniques & Slot-by-Slot Comparison

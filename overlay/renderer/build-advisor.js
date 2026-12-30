@@ -27,9 +27,7 @@
   }
 
   function fmtNum(n) {
-    const num = Number(n || 0);
-    if (!Number.isFinite(num)) return '0';
-    return Math.round(num).toLocaleString();
+    return n != null && Number.isFinite(Number(n)) ? Math.round(Number(n)).toLocaleString() : '—';
   }
 
   function fmtDelta(val, suffix = '%') {
@@ -551,6 +549,15 @@
       return pair.length===2 ? pair : null;
     }
 
+    // Questions can put the metric before the two operands or after them.
+    function savedQuestionPair(text) {
+      const named=/\bwhich\s+of\s+(?:(?:my|our|the)\s+)?saved\s+(?:builds|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
+      if (named) return named.slice(1).map(name=>name.trim());
+      const either=/^\s*is\s+([^,?!;:\u0000]+?)\s+or\s+([^,?!;:\u0000]+?)\s+(?:stronger|better)\b/i.exec(text);
+      if (!either || either.slice(1).some(name=>coachSkillNames.has(coachComparisonName(name)) || GAME_TERM.test(name))) return null;
+      return either.slice(1);
+    }
+
     function wholeSavedLabels(slot,names) {
       const key=normalizeSavedBuildKey(slot);
       return matchSavedBuildNames(slot,names).filter(name=>normalizeSavedBuildKey(name)===key);
@@ -662,7 +669,7 @@
       const scoped=withoutCombatMatchup(comparisonText(text,savedBuildNames));
       if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
       // A named exclusion clarifies a comparison; it never initiates a read by itself.
-      return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]);
+      return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped));
     }
 
     // Defer a possible named exclusion until the desktop can check its catalog.
@@ -692,7 +699,7 @@
     const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|‘(?:[^’\r\n]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}]))/gu;
     // Resolve list boundaries before consulting the catalog. A missing entry
     // consumes its entire slot and cannot lend its prefix to another mention.
-    function pluralSavedTargets(text,savedBuildNames) {
+    function pluralSavedTargets(text,savedBuildNames,slots) {
       const masked=maskSavedLabels(text,savedBuildNames);
       const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
       if (!markers.length) {
@@ -721,6 +728,7 @@
           const quoted=/^["'‘“]/.test(slot);
           const exact=candidates.filter(label=>literalLabel(label)===(quoted ? slot.slice(1,-1).trim() : slot));
           const resolved=quoted || exact.length ? exact : candidates;
+          if (slot) slots?.push({slot,resolved});
           if (resolved.length===1) found.add(resolved[0]);
           if (!end.groups.join) break;
           start=end.index+end[0].length;
@@ -735,6 +743,8 @@
       const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
       const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
       const asked=comparisonText(text,savedBuildNames);
+      const questionPair=savedQuestionPair(asked);
+      if (questionPair) return [...new Set(questionPair.flatMap(slot=>wholeSavedLabels(slot,savedBuildNames)))].filter(name=>!refused.has(name));
       const targets=pluralSavedTargets(asked,savedBuildNames);
       if (targets) return targets.filter(name=>!refused.has(name));
       const pair=!hasBuildMarker(asked,excluded) && metricPair(asked);
@@ -859,11 +869,11 @@
       if (names.length!==2) return false;
       const {text}=savedBuildReferences(question);
       const clause=maskSavedLabels(text,names);
-      return DIRECT_COMPARISON.test(clause) &&
+      return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text)!=null) &&
         !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
         !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
         (!active || !matchSavedBuildNames(clause,[active]).length ||
-          pluralSavedTargets(comparisonText(text,names),names)?.length===2);
+          pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text)));
     }
 
     // Slim Mode defers the full status and engine refresh until Build Advisor opens.
@@ -3426,18 +3436,22 @@
       // PoB2 exports a build with the endgame penalty unless the player set another one there.
       const penaltyShift = !bState.scenarios && !b.liveResAdjusted && Number.isFinite(b.configResistancePenalty) ? resContext.penalty - b.configResistancePenalty : 0;
       const resCell = (label, field) => {
-        const raw = Number(s[field] || 0);
-        const cap = Math.max(raw, Number(s[`${field}Max`] ?? 75));
-        const val = Math.min(cap, raw + penaltyShift + (penaltyShift < 0 ? Math.max(0, Number(s[`${field}OverCap`]) || 0) : 0));
-        const cls = val < (resContext.target < 75 ? Math.min(resContext.target, cap) : cap) ? 'warn' : 'ok';
-        return `<div class="build-res-cell ${cls}"><div style="font-size:9.5px;opacity:0.8;">${label}</div><strong>${val}%</strong></div>`;
+        const raw = s[field] == null ? NaN : Number(s[field]);
+        const chaos = field === 'chaosRes';
+        const cap = Math.max(raw, Number(s[field+'Max'] ?? 75));
+        const val = chaos ? raw : Math.min(cap, raw + penaltyShift + (penaltyShift < 0 ? Math.max(0, Number(s[field+'OverCap']) || 0) : 0));
+        const target = chaos ? (b.level >= 60 ? 20 : null) :
+          resContext.target < 75 ? Math.min(resContext.target, cap) : cap;
+        const known = Number.isFinite(val);
+        const cls = !known || target == null ? '' : val < target ? 'warn' : 'ok';
+        return `<div class="build-res-cell ${cls}"><div style="font-size:9.5px;opacity:0.8;">${label}</div><strong>${known ? Number(val) + '%' : '—'}</strong></div>`;
       };
 
       const importedAgo = b.importedAt ? localTimestamp(b.importedAt) : 'Just now';
       // An imported build without DPS has the average hit in a field of its own.
       const isHitOnly = !Number(s.combinedDps) && Number(s.averageHit) > 0;
       // PoB2 saves no damage for a Spell Totem and the like. That is no DPS of 0: the Lab can calculate it.
-      const isDamageUnknown = !bState.scenarios && !Number(s.combinedDps) && !isHitOnly;
+      const isDamageUnknown = !bState.scenarios && s.combinedDps != null && Number(s.combinedDps) === 0 && !isHitOnly;
       const unbuffedMetric = isHitOnly || s.primaryMetricLabel === 'Avg Hit' ? 'Unbuffed Avg Hit' : 'Unbuffed DPS';
       const selectedLabelsNow = getResolvedSelectedSkillLabels();
       const subtitleSkill = selectedLabelsNow.length ? selectedLabelsNow.join(', ') : (b.mainSkillName || 'Unknown');
@@ -3467,7 +3481,7 @@
           ${resCell('Fire', 'fireRes')}
           ${resCell('Cold', 'coldRes')}
           ${resCell('Light', 'lightningRes')}
-          <div class="build-res-cell ${s.chaosRes < 20 && b.level >= 60 ? 'warn' : ''}"><div style="font-size:9.5px;opacity:0.8;">Chaos</div><strong>${s.chaosRes}%</strong></div>
+          ${resCell('Chaos', 'chaosRes')}
         </div>
         <div class="muted" style="font-size:10px;display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap;">
           <span>Spirit: <strong style="color:var(--text);">${fmtNum(s.spirit)}</strong></span>
@@ -5257,7 +5271,7 @@
       if (event.isTrusted!==true || isCoachBusy() || button.disabled) return;
       const question=coachRerunQuestion(message);
       if (!question) return;
-      const savedPair=!bState.build && message.savedPairQuestion===question && savedPairNames(question).length===2;
+      const savedPair=message.savedPairQuestion===question && savedPairNames(question).length===2;
       const mismatch=!savedPair && findAnswerMismatch(message);
       if (mismatch || state.hubSettings?.aiMode!=='api') {
         showToast('Model Council',mismatch || 'Set up the Council models in AI Setup first.'); return;
@@ -5383,7 +5397,7 @@
                   <div class="small gold-text"><strong>Quick Question:</strong> ${esc(cq.question)}</div>
                   <div class="coach-quick-replies">
                     ${(cq.quickReplies?.length ? cq.quickReplies : cq.options || []).map((qr) => `
-                      <button class="btn btn-secondary btn-sm coach-qr-btn" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}" data-imported-at="${esc(m.forImportedAt || '')}">${esc(qr)}</button>
+                      <button class="btn btn-secondary btn-sm coach-qr-btn" data-msg-idx="${idx}" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}" data-imported-at="${esc(m.forImportedAt || '')}">${esc(qr)}</button>
                     `).join('')}
                   </div>
                 </div>
@@ -5469,7 +5483,13 @@
           const loadSeq = savedBuildLoadSeq;
           const reply = btn.dataset.reply || '';
           const key = btn.dataset.profileKey || '';
-          // This chat only holds the loaded character's messages.
+          const prompt=msgs[Number(btn.dataset.msgIdx)];
+          if (prompt?.savedPairQuestion) {
+            const question=savedPairClarification(prompt.savedPairQuestion,reply);
+            if (question && reply) await handleBuildCoachSend({question,answeringFor:prompt});
+            else showToast('Comparison unavailable','Check that both saved builds are still available.');
+            return;
+          }
           const answeringFor = { forChar: character, forImportedAt: btn.dataset.importedAt || '' };
           const mismatch = findAnswerMismatch(answeringFor);
           if (mismatch) {
@@ -6753,6 +6773,8 @@
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
       const turnSavedBuildNames = savedCoachNameHints(q,turnBuild);
+      let savedPair = comparesTwoSaves(q,turnSavedBuildNames,turnChar);
+      if (answeringFor?.savedPairQuestion && !savedPair) return {ok:false,stale:true,reply:STALE_COACH_TURN};
       const turnWebSearch = webSearchChoice?.checked===true;
       const turnGoalExpected = goalMemorySnapshot();
       const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
@@ -6882,24 +6904,26 @@
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
-          build: currentBuildPayload(turnBuild, turnPlaystyle),
-          pobLab: turnPobLab ? {...turnPobLab,characterName:turnChar,importedAt:turnImportedAt} : null,
-          shopperPlan: turnShopperPlan,
-          bundleSimB: turnBundleSimB,
-          selectedMainSkills: turnSelectedSkillNames,
-          playstyle: turnPlaystyle,
-          dreamNotes: turnDreamNotes,
-          characterMemory: turnCharacterMemory,
+          ...(savedPair ? {} : {
+            build: currentBuildPayload(turnBuild, turnPlaystyle),
+            pobLab: turnPobLab ? {...turnPobLab,characterName:turnChar,importedAt:turnImportedAt} : null,
+            shopperPlan: turnShopperPlan,
+            bundleSimB: turnBundleSimB,
+            selectedMainSkills: turnSelectedSkillNames,
+            playstyle: turnPlaystyle,
+            dreamNotes: turnDreamNotes,
+            characterMemory: turnCharacterMemory,
+            recommendationHistory: turnRecHistory,
+            history: outboundHistory,
+            focusTick: turnPlaystyle.focusTick,
+          }),
           ...(turnSavedBuildNames.length ? {savedBuildNames:turnSavedBuildNames} : {}),
           webSearch:turnWebSearch,
-          recommendationHistory: turnRecHistory,
           attachments: attachedNow,
           screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
-          history: outboundHistory,
           question: q,
-          pobEngineAvailable: pobAvailable,
+          pobEngineAvailable: !savedPair && pobAvailable,
           coachCapabilities: { v2Tools: true, maxSimRounds: 2 },
-          focusTick: turnPlaystyle.focusTick,
           budget: turnBudget,
           league: turnLeague,
           forceSmarter,
@@ -6925,7 +6949,10 @@
         const simSchema = window.POE2_COACH_SIM;
 
         // Run up to 2 rounds of on-demand local PoB2 simulations / lookups / archive searches (up to 6 per round)!
-        while (simRound < 2 && (res?.simRequests?.length || res?.notRunSims?.length)) {
+        savedPair ||= res?.savedPairQuestion===q;
+        // A pending status is not written advice to keep if the calculation fails.
+        if (res?.pendingSimulation) res={...res,answer:''};
+        while (!savedPair && simRound < 2 && (res?.simRequests?.length || res?.notRunSims?.length)) {
           const { run: validSims, notRun = [], dropped = [] } = simSchema.planSimPass(res.simRequests);
           const notRunSims = [...notRun, ...dropped.map(({ label, reason }) => ({ label, error: reason })), ...(res.notRunSims || [])];
           const roundStartIdx = allSimResults.length;
@@ -6973,13 +7000,14 @@
                 // A named stats request must bypass the UI selection, including
                 // when several groups share the name. Let PoB measure the exact skill.
                 const statsName = qType === 'stats' && typeof sr.query === 'string' ? sr.query.trim() : '';
-                const explicitName = typeof sr.exactSkill === 'string' && !isCompositeSkillLabel(sr.exactSkill)
+                const explicitName = typeof sr.exactSkill === 'string' && (qType==='stats' || !isCompositeSkillLabel(sr.exactSkill))
                   ? sr.exactSkill.trim() : '';
                 const requestedName = explicitName || (qType==='stats' && typeof sr.skill==='string' && sr.skill.trim());
                 const statsTarget = qType==='stats' && (requestedName || statsName) &&
                   window.POE2_ASK_ROUTING.skillQueryTarget(turnBuild.skills,requestedName || statsName);
                 if (statsTarget?.disabled) throw new Error('The requested skill is disabled on this build.');
-                const explicitExact = requestedName || (statsTarget?.count ? statsName : '');
+                if (statsTarget?.missing) throw new Error('The requested skill is not equipped on this build.');
+                const explicitExact = statsTarget?.count ? statsTarget.selector : requestedName;
                 const hasExplicitNumericGroup = (Number.isInteger(Number(sr.skillGroupIndex)) && Number(sr.skillGroupIndex) >= 1) ||
                   (Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
                     if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
@@ -7163,7 +7191,7 @@
           setStatus('🧠 Synthesizing answer with your verified local PoB2 numbers...');
           const previous = res;
           try {
-            const next = await fetchForLoadedBuild('/api/build/chat', {
+            let next = await fetchForLoadedBuild('/api/build/chat', {
               method: 'POST',
               body: JSON.stringify({
                 ...basePayload,
@@ -7174,6 +7202,7 @@
                 simFollowupToken: previous.simFollowupToken || '',
               }),
             });
+            if (next?.pendingSimulation) next={...next,answer:''};
             const nextHasAnswer=typeof next?.answer==='string' && Boolean(next.answer.trim());
             const clarification=Array.isArray(next?.clarifyingQuestions) && next.clarifyingQuestions.length>0;
             if (next?.ok===false || !next || !nextHasAnswer && !clarification &&
@@ -7271,6 +7300,7 @@
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,
+          ...(savedPair ? {coachQuestion:q,savedPairQuestion:q} : {}),
           edition: res.edition || '',
           modelLabel: res.actualModelLabel || res.modelLabel || 'Build Coach',
           ...(!pendingQid && ['solo','solo_auto_council_off','solo_council_fallback','council'].includes(res.actualExecutionMode)
@@ -7324,7 +7354,7 @@
           return { chatMessages: freshMsgs, localFeedbackLog };
         }
 
-        const mayApply = coachChatClearGen === turnClearGen;
+        const mayApply = !savedPair && coachChatClearGen === turnClearGen;
         const pendingGoalUpdate = mayApply && coreProfilePatch
           ? { goalUpdate: { coreProfilePatch, expected: turnGoalExpected, source: 'coach' } } : {};
         const legacyStillCurrent = JSON.stringify(bState.memory?.playstyle || {}) === JSON.stringify(turnGoalExpected.playstyle);
@@ -7380,7 +7410,7 @@
         }
         renderCoachIntake();
 
-        if (res.recommendationSummary && res.recommendationBlocked!==true && !verificationWarnings.length) {
+        if (!savedPair && res.recommendationSummary && res.recommendationBlocked!==true && !verificationWarnings.length) {
           await addRecommendationHistory({
             kind: res.escalated ? 'Coach (Deep)' : 'Coach',
             summary: res.recommendationSummary,
@@ -7423,7 +7453,7 @@
           nuanceDetected:assistantEntry.nuanceDetected,
           councilRan:assistantEntry.councilRan,
           coachQuestion:assistantEntry.coachQuestion,
-          shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
+          shouldAutoDream: !savedPair && !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
         if (err?.name === 'AbortError') return endStaleTurn();
@@ -8649,9 +8679,8 @@
         return { type: 'Copied Item', label, detail, itemText: text, calcRev: detail ? turnRev : undefined };
       },
       askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null, useCouncilOverride = false }) => {
-        // Without a character, Ask owns the reply. Do not attach or update
-        // another character's history, memory, Lab results or simulations.
-        if (!bState.build && (!answeringFor || answeringFor.savedPairQuestion)) {
+        // Ask owns saved comparisons even when another character is loaded.
+        if (answeringFor?.savedPairQuestion || !answeringFor && savedPairNames(message).length===2) {
           const original=answeringFor?.savedPairQuestion;
           const question=original && !useCouncilOverride ? savedPairClarification(original,message) : message;
           const savedBuildNames=savedPairNames(question);
@@ -8662,7 +8691,7 @@
           const res = await fetchForLoadedBuild('/api/build/chat', { method:'POST',
             body:JSON.stringify({question,savedBuildNames,pobEngineAvailable:false,webSearch:false,
               attachments:extraChips,screenshots,useCouncil:useCouncilOverride===true}) });
-          if (generation!==savedBuildLoadSeq || bState.build) return {ok:false,stale:true,error:STALE_COACH_TURN};
+          if (generation!==savedBuildLoadSeq) return {ok:false,stale:true,error:STALE_COACH_TURN};
           return {...res,reply:res.answer || res.error,coachQuestion:question,savedPairQuestion:question};
         }
         const res = await executeCoachTurn({

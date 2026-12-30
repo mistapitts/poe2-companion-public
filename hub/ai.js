@@ -776,8 +776,9 @@ function parseStructuredCoachJson(rawText = '') {
   if (reply.clarifyingQuestions) {
     reply.clarifyingQuestions = [reply.clarifyingQuestions].flat().map((entry) => (typeof entry === 'string' ? { question: entry } : entry));
   }
-  if (reply.simRequests && typeof reply.simRequests === 'object') {
-    reply.allSimRequests = [reply.simRequests].flat();
+  const requestedSims = reply.simRequests ?? reply.simulationRequests;
+  if (requestedSims && typeof requestedSims === 'object') {
+    reply.allSimRequests = [requestedSims].flat();
     reply.simRequests = reply.allSimRequests.filter(isValidCoachSimRequest);
   }
   return hasText(reply.answer) || hasCoachQuestion(reply) || reply.allSimRequests?.some(isValidCoachSimRequest) ? reply : null;

@@ -833,7 +833,7 @@ test('RC16 in the endgame the Snapshot measures a resistance against its own cap
 
 test('RC16 the Snapshot of a character immune to Chaos damage does not show a Chaos hit of 0', async (t) => {
   const page = await openHero(t, { builds: [savedBuild('Hero', { build: { stats: statsOf({ physMaxHit: 2783, chaosMaxHit: 0, chaosImmune: true }) } })] });
-  assert.match(page.text('build-char-summary'), /Max Hit P\/F\/C\/L\/Ch: 2,783\/0\/0\/0\/Immune/);
+  assert.match(page.text('build-char-summary'), /Max Hit P\/F\/C\/L\/Ch: 2,783\/—\/—\/—\/Immune/);
 });
 
 test('RC16 a tested item says in which slot it was better, and says nothing twice', async (t) => {

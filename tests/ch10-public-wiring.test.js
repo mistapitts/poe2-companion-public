@@ -6540,3 +6540,86 @@ test('A swap in the summary or a question invalidates the gem waiver in the main
       JSON.stringify({response,warnings:result.verificationWarnings}));
   }
 });
+
+test('Direct saved comparisons ignore active simulations, and a missing save never selects the active character',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const question='Which of my saved builds has more DPS, ArdenVale or NoraVale?';
+  const simRequests=[{kind:'query',queryType:'stats',label:'Check damage'}];
+  const hub=await makeHub(t,{catalog,response:{answer:'Compare the saved damage.',simRequests},
+    savedSnapshot:characterName=>({...build,characterName,stats:{combinedDps:characterName===catalog[0]?21111:9111}})});
+  for (const q of [question,'Compare my saved builds ArdenVale and NoraVale','Is ArdenVale or NoraVale stronger?']) {
+    const res=await hub.ask({question:q,build:{...build,characterName:'Hero',stats:{combinedDps:99999}},pobEngineAvailable:true,
+      history:[{role:'user',text:'private Hero data'}],simulationResults:[{kind:'query',queryType:'stats',ok:true,stats:{combinedDps:99999}}]});
+    assert.deepEqual(res.simRequests,[]);
+    assert.ok(!res.simFollowupToken);
+    const prompt=promptOf(hub.calls.at(-1));
+    assert.match(prompt,/\[Saved Build Comparison\][\s\S]*ArdenVale vs NoraVale/);
+    assert.doesNotMatch(prompt,/99999|private Hero data|Local PoB2 Engine AVAILABLE/);
+  }
+  const missing=await hub.ask({question:'Compare my saved builds ArdenVale and NoraVal'});
+  assert.match(missing.answer,/NoraVal was not found in saved builds/);
+  assert.equal(hub.calls.length,3);
+  assert.equal(hub.lookedUp.length,6);
+});
+
+test('A simulation-only answer with no engine or no active character has a visible fallback',async t=>{
+  for (const key of ['simRequests','simulationRequests']) {
+    const hub=await makeHub(t,{catalog:['ArdenVale','NoraVale'],response:{[key]:[{kind:'query',queryType:'stats',label:'Check stats'}]}});
+    for (const body of [{question:'Compare my saved builds ArdenVale and NoraVale',build:null},
+      {question:'How much life?',pobEngineAvailable:false}]) {
+      const response=await hub.ask(body);
+      assert.deepEqual(response.simRequests,[]);
+      assert.ok(!response.simFollowupToken);
+      assert.match(response.answer,/Local PoB2/);
+    }
+  }
+});
+
+test('The Bossing quick reply on a saved comparison keeps both saves and leaves Hero balanced',async t=>{
+  const names=['ArdenVale','NoraVale'];
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero',...names].map(n=>savedBuild(n)),
+    answers:{'POST /api/build/chat':{...reply('Which content?'),
+      simRequests:[{kind:'query',queryType:'stats',label:'Damage'}],playstylePatch:{farmingGoal:'bossing'},
+      clarifyingQuestions:[{question:'Focus?',profileKey:'farmingGoal',quickReplies:['Bossing']}]}}});
+  await ask(page,'Compare my saved builds ArdenVale and NoraVale');
+  await trusted(page,page.el('build-coach-thread').querySelector('.coach-qr-btn'));
+  const requests=page.sent('POST /api/build/chat');
+  assert.equal(requests.length,2);
+  assert.match(requests[1].question,/ArdenVale vs\. NoraVale[\s\S]*Bossing/);
+  for (const request of requests) {
+    assert.deepEqual(request.savedBuildNames,names);
+    assert.equal(request.pobEngineAvailable,false);
+    assert.ok(!request.build && !request.characterMemory);
+  }
+  assert.equal(page.app.pobBridge.loadCharacterMemory('Hero').playstyle.farmingGoal,'balanced');
+  assert.deepEqual(page.sent('pob:engine-query'),[]);
+  assert.doesNotMatch(page.text('build-coach-thread'),/Verified in local PoB2/);
+});
+
+test('A missing query cannot return Spark, and an enabled duplicate Comet is measured in either order',async t=>{
+  for (const copies of [[],[true,false],[false,true]]) {
+    const skills=[{index:1,activeSkill:{name:'Spark'}}];
+    if (copies.length) skills.push({index:2,activeSkill:{name:'Cast on Critical'},triggeredSkills:['Comet'],
+      gems:copies.map(enabled=>({name:'Comet',enabled}))});
+    const query=copies.length?'Cast on Critical → Comet':'Arc';
+    const replies=[{...reply('Checking.'),simRequests:[{kind:'query',queryType:'stats',label:'Damage',query}]},reply('Measured.')];
+    const calls=[];
+    const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{skills}})],answers:{
+      'POST /api/build/chat':()=>replies.shift(),'pob:engine-query':request=>{
+        calls.push(request.exactSkill);
+        return {ok:true,queryType:'stats',measuredSkill:'Comet (CoC)',stats:{combinedDps:22222}};
+      }}});
+    await ask(page,'Check damage.');
+    assert.deepEqual(calls,copies.length?[query]:[]);
+    assert.equal(page.sent('POST /api/build/chat').length,copies.length?2:1);
+  }
+});
+
+test('Partial import shows missing character card stats as dashes and real zero resistance',async t=>{
+  const stats={life:2500,fireRes:0,coldRes:null,lightningRes:null,chaosRes:null,totalEhp:null,spirit:null,combinedDps:null};
+  const page=await openHero(t,{builds:[savedBuild('Hero',{build:{stats,liveResAdjusted:true}})]});
+  const card=page.el('build-char-summary').textContent;
+  for (const field of ['Cold','Light','Chaos','Effective HP','Spirit:','Unbuffed DPS'])
+    assert.match(card,new RegExp(field+'\\s*—'),card);
+  assert.match(card,/Fire\s*0%/);
+});

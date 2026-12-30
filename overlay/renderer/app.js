@@ -4623,7 +4623,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     if (!usingOverride && (draftId!==state.askDraftId || question!==$('ask-input').value.trim())) return;
     // A direct comparison of two saves also has everything it needs.
     const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
-    const savedPair = !hasBuild && window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(pairQuestion);
+    const savedPair = window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(pairQuestion);
     if (!hasBuild && !savedPair && forceCoachMode) {
       setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
       return;

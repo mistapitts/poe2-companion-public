@@ -838,7 +838,7 @@ test('Separate structured passive edits keep the losing set in both orders',()=>
   }
 });
 
-test('Combined replacements use one incoming gem modifier from the proof, item text or unique name',()=>{
+test('Combined replacements use one incoming gem modifier only from the proof or unique name',()=>{
   const {verifyCoachRecommendations}=require('../hub/coach-action-verifier');
   const gemName='Elemental Weakness', level={kind:'gem_level',gemName,targetLevel:18};
   const activeSkill={name:gemName,enabled:true,isSupport:false,level:9,
@@ -853,9 +853,10 @@ test('Combined replacements use one incoming gem modifier from the proof, item t
       const result=verifyCoachRecommendations({build,answer:'Review both changes.',
         changes:[source==='item'?{...change,itemText:'Fixture Mask\n'+mod}:change,level],
         whatIfResults:[measuredPlan(int,[source==='proof'?{...change,explicitMods:[mod]}:change])]});
+      const required=source==='item'?137:mod===increase?171:0;
       assert.deepEqual(result.warnings.map(w=>[w.code,w.required,w.available]),
-        mod===increase?[['gem_attribute_shortfall',171,150]]:[],itemName+' / '+source+' '+JSON.stringify(result.warnings));
-      assert.equal(result.blockRecommendations,mod===increase);
+        int<required?[['gem_attribute_shortfall',required,int]]:[],itemName+' / '+source+' '+JSON.stringify(result.warnings));
+      assert.equal(result.blockRecommendations,int<required);
     }
   }
 });
@@ -1221,4 +1222,119 @@ test('Read-only legacy XML upgrades never restore placeholder defenses',async t=
     assert.doesNotMatch(text,/EHP 0|ES 0|Spirit 0|-60%|Chaos res 0%/);
     assert.equal(fs.readFileSync(file,'utf8'),before);
   }
+});
+
+test('Unverified item text and mods cannot waive the measured Better Band shortfall',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const swap={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band',fromName:'Old Band'};
+  const gemName='Elemental Weakness', level={kind:'gem_level',gemName,targetLevel:18};
+  const activeSkill={name:gemName,level:9,requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqStr:0,reqDex:0}]};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{int:90,str:80,dex:100},
+    equipped:{'Ring 1':{name:'Old Band'}},skills:[{socketGroupIndex:1,activeSkill}]};
+  const waiver='Skill Gems have no Attribute Requirements';
+  for (const extra of [{itemText:waiver},{mods:[waiver]},{item:{mods:[waiver]}},{incomingItem:{itemText:waiver}}]) {
+    const check=itemText=>verify({build,changes:[{...swap,...extra},level],answer:'Review the plan.',
+      whatIfResults:[measuredPlan(90,[{...swap,itemText}])]});
+    const result=check('Better Band\n+100 to maximum Life');
+    assert.equal(result.blockRecommendations,true);
+    assert.deepEqual(result.warnings.map(w=>[w.code,w.required,w.available]),[['gem_attribute_shortfall',137,90]]);
+    assert.deepEqual(check('Better Band\n'+waiver).warnings,[]);
+  }
+});
+
+test('Shared passive upgrades need a measurement on each active set',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const edit={kind:'passive_add',nodeName:'Avatar of Fire'};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,weaponSetCount:2,stats:{int:100,str:80,dex:100}};
+  const check=(sets,changes,answer)=>verify({build,changes,answer,whatIfResults:sets.map(n=>measuredPlan(100,[edit],{},n))});
+  for (const answer of ['Allocate Avatar of Fire. This is a straight upgrade on both weapon sets.','Allocate Avatar of Fire.']) {
+    for (const changes of [[],[edit]]) {
+      const result=check([1],changes,answer);
+      assert.equal(result.blockRecommendations,true);
+      assert.ok(result.warnings.some(w=>w.code==='passives_unverified'));
+      assert.deepEqual(check([1,2],changes,answer).warnings,[]);
+    }
+  }
+  for (const prop of ['weaponSets','weapon_sets']) {
+    assert.deepEqual(check([2],[{...edit,[prop]:[2]}],'Review the plan.').warnings,[]);
+    assert.equal(check([1],[{...edit,[prop]:[2]}],'Review the plan.').blockRecommendations,true);
+  }
+});
+
+test('Structured gem levels verify every requested weapon set regardless of spelling',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const gemName='Elemental Weakness';
+  const statsByWeaponSet={1:{int:170,str:80,dex:100},2:{int:90,str:80,dex:100}};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,weaponSetCount:2,stats:statsByWeaponSet[1],statsByWeaponSet,
+    skills:[{socketGroupIndex:1,activeSkill:{name:gemName,level:9,requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqStr:0,reqDex:0}]}}]};
+  for (const scope of [{weaponSet:2},{weaponSets:[1,2]},{weapon_sets:[2]},{weaponSet:1,weapon_sets:['2']}]) {
+    for (const labAttributes of [undefined,{statsByWeaponSet}]) {
+      const result=verify({build,labAttributes,answer:'Review the proposed gem level.',
+        changes:[{kind:'gem_level',gemName,targetLevel:18,...scope}]});
+      assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.available===90),JSON.stringify(result));
+    }
+  }
+});
+
+test('An imported Set 3 gem does not unlock a third set for shared gear',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const swap={kind:'gear_swap',slot:'Ring 1',itemName:'Better Band',fromName:'Old Band'};
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,weaponSetCount:2,stats:{int:100,str:80,dex:100},
+    equipped:{'Ring 1':{name:'Old Band'}},skills:[{socketGroupIndex:2,weaponSets:[3],activeSkill:{name:'Arc'}}]};
+  const check=(build,scope={})=>verify({build,answer:'Review this ring.',changes:[{...swap,...scope}],
+    whatIfResults:[1,2].map(n=>measuredPlan(100,[swap],{},n))});
+  assert.deepEqual(check(build).warnings,[]);
+  assert.equal(check({...build,passiveNodes:[50042]}).blockRecommendations,true);
+  for (const scope of [{weaponSets:[1,2]},{weapon_sets:[2]}]) {
+    const partial={...build,weaponSetCount:undefined,skills:[]};
+    assert.equal(verify({build:partial,changes:[{...swap,...scope}],whatIfResults:[measuredPlan(100,[swap])]}).blockRecommendations,true);
+  }
+});
+
+test('Trigger aliases match the same enabled payload in either duplicate order',()=>{
+  const {skillQueryTarget:target}=require('../overlay/renderer/ask-routing');
+  for (const [name,short] of [['Cast on Critical','CoC'],['Cast on Freeze','CoF'],['Cast on Shock','CoS'],
+    ['Cast on Ignite','CoI'],['Cast on Dodge','CoD'],['Cast when Stunned','CwS'],['Cast on Minion Death','CoMD'],
+    ['Cast on Elemental Ailment','CoEA']]) {
+    const labels=[name+' → Comet',name+' -> Comet','Comet ('+short+')','Comet ('+name+')'];
+    for (const copies of [[false,true],[true,false],[false,false]]) {
+      const skills=[{activeSkill:{name},displayLabel:labels[0],triggeredSkills:['Comet'],gems:copies.map(enabled=>({name:'Comet',enabled}))}];
+      for (const query of [...labels,'Comet']) {
+        const choice=target(skills,query);
+        assert.equal(choice.disabled,!copies.includes(true),query);
+        assert.equal(choice.count,Number(copies.includes(true)),query);
+        if (choice.count) for (const measuredSkill of labels) assert.ok(choice.matches({measuredSkill}),query+' / '+measuredSkill);
+        assert.ok(!choice.matches({measuredSkill:'Spark'}));
+      }
+    }
+  }
+  assert.equal(target([{activeSkill:{name:'Spark'}}],'Arc').missing,true);
+});
+
+test('Explicit playstyle memory sends the preference and the full reason',()=>{
+  const {operationFromExplicitText}=require('../hub/coach-habit-command');
+  const {formatMandatoryMemoryBlock,applyCoachHabitCorrection}=require('../hub/coach-memory');
+  const action=operationFromExplicitText('Remember I keep playstyle no dodge rolling because of wrist pain');
+  const memory=applyCoachHabitCorrection({characterName:'Hero'},action,{characterId:'Hero',playerConfirmed:true});
+  assert.match(formatMandatoryMemoryBlock(memory),/no dodge rolling because of wrist pain/);
+});
+
+test('Question-style comparisons keep the two exact saves and never match two skill names',()=>{
+  const pair=['ArdenVale','NoraVale'];
+  for (const q of ['Which of my saved builds has more DPS, ArdenVale or NoraVale?',
+    'Is ArdenVale or NoraVale stronger?', 'Is ArdenVale or NoraVale better for bosses?']) {
+    for (const reader of [matcher,ui]) assert.deepEqual(reader.findMentionedSavedBuilds(q,['Hero','DPS',...pair]),pair);
+    assert.ok(matcher.comparesTwoSaves(q,pair,'Hero'));
+  }
+  assert.deepEqual(matcher.findMentionedSavedBuilds('Is Spark or Arc stronger?',['Spark','Arc']),[]);
+  assert.equal(matcher.missingSavedTarget('Compare my saved builds ArdenVale and NoraVal',pair),'NoraVal');
+});
+
+test('Target comparison preserves reported zeroes and does not invent missing XML stats',()=>{
+  const {diffCurrentVsTargetBuild,parsePobXml}=require('../hub/pob-parser');
+  const partial=parsePobXml('<PathOfBuilding2><Build level="82" className="Monk"><PlayerStat stat="Life" value="2500"/></Build></PathOfBuilding2>');
+  const known={...partial,stats:{life:2450,energyShield:0,totalEhp:3000,spirit:0,combinedDps:999}};
+  const line=diffCurrentVsTargetBuild(partial,known);
+  assert.match(line,/DPS (?:—|unknown) -> Target DPS 999.*EHP — -> Target 3000.*Life\+ES — -> Target 2450.*Spirit — -> Target 0/);
+  assert.doesNotMatch(diffCurrentVsTargetBuild(known,partial),/Target (?:DPS )?0\b|null%/);
 });

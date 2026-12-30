@@ -51,40 +51,80 @@
 
   const supportsSnapshot = question => needsCharacterMath(question) && SNAPSHOT_STAT.test(question) &&
     !/\b(?:swaps?|if i|equip|unallocate|remove|would|change|replace|ward|leech|regen\w*|enough)\b/i.test(question);
-  // The socketed gem and its PoB granted effect can have different names.
-  // Keep aliases scoped to the matching gem, never an unrelated group member.
+  const triggerNames=new Map([
+    ['cast on critical','coc'],['cast on critical strike','coc'],['cast on freeze','cof'],
+    ['cast on shock','cos'],['cast on ignite','coi'],['cast on dodge','cod'],
+    ['cast on elemental ailment','coea'],['cast on minion death','comd'],
+    ['cast when stunned','cws'],['cast when damage taken','cwdt'],['cast while channelling','cwc'],
+  ]);
+  const triggerCodes=new Map([...triggerNames].map(([name,code])=>[code,name]));
+  const triggerKey=name=>triggerNames.get(name) || name;
+  const skillKey=value=>typeof value==='string' ? value.normalize('NFKC').trim().toLowerCase()
+    .replace(/[’‘']/g,'').replace(/\s+/g,' ').replace(/\s*\(\s*group\s+\d+\s*\)$/,'')
+    .replace(/^(?:re)?load /,'').replace(/ (?:minion|totem|trap)$/,'') : '';
+  function skillLabel(value) {
+    const name=skillKey(value);
+    const arrow=name.split(/\s*(?:->|→)\s*/);
+    if (arrow.length===2) return triggerKey(arrow[0])+' → '+arrow[1];
+    const suffix=/^(.+?)\s*\(([^()]+)\)$/.exec(name);
+    return suffix && (triggerNames.has(suffix[2]) || triggerCodes.has(suffix[2]))
+      ? triggerKey(suffix[2])+' → '+suffix[1] : name;
+  }
+
+  // A group label is a fallback for missing detail. It cannot re-enable a
+  // disabled socket, or let an unrelated skill in the same trigger answer.
   function skillQueryTarget(skills, requested) {
-    const key=value=>typeof value==='string' ? value.normalize('NFKC').trim().toLowerCase()
-      .replace(/[’‘']/g,'').replace(/\s+/g,' ').replace(/\s*\(\s*group\s+\d+\s*\)$/,'')
-      .replace(/^(?:re)?load /,'').replace(/ (?:minion|totem|trap)$/,'') : '';
-    const target=key(requested);
+    const target=skillLabel(requested);
+    const [trigger,payload]=target.split(' → ');
     const index=/\(\s*group\s+(\d+)\s*\)\s*$/i.exec(requested || '')?.[1];
     const aliases=new Set([target]);
+    const wanted=payload ? payload.split(/\s*,\s*/) : [target];
+    // PoB accepts an arrow selector for long trigger names and triggers
+    // without a built-in abbreviation.
+    const suffix=payload && /^(.+?)\s*\(([^()]+)\)$/.exec(skillKey(requested));
+    const fullName=suffix && (triggerNames.has(suffix[2]) ? suffix[2] :
+      ['cws','cwdt','cwc'].includes(trigger) ? triggerCodes.get(trigger) : '');
+    const selector=fullName ? fullName+' → '+payload+(index?' (Group '+index+')':'') : requested;
+    const namesOf=gem=>[gem,gem?.name,gem?.displayName,gem?.grantedEffect?.name,gem?.grantedEffect].map(skillLabel).filter(Boolean);
+    const unavailable=gem=>gem?.enabled===false || Array.isArray(gem?.weaponSets) && !gem.weaponSets.length;
     let disabled=false, count=0;
     for (const group of Array.isArray(skills) ? skills : []) {
       if (!group || group.pendingNoteOnly || index && Number(group.index ?? group.socketGroupIndex)!==Number(index)) continue;
-      let enabled=false, disabledMatch=false;
-      const matches=(gem,labels=[])=>{
-        // A duplicate display or trigger label cannot re-enable a disabled socket.
-        if (gem?.isSupport || disabledMatch) return;
-        const names=[gem,gem?.name,gem?.displayName,gem?.grantedEffect?.name,gem?.grantedEffect,...labels].map(key).filter(Boolean);
-        if (!names.includes(target)) return;
-        if (group.enabled===false || gem?.enabled===false || Array.isArray(gem?.weaponSets) && !gem.weaponSets.length ||
-            Array.isArray(group.weaponSets) && !group.weaponSets.length) { disabledMatch=true; disabled=true; return; }
-        enabled=true;
-        for (const name of names) aliases.add(name);
-      };
-      const rows=[group.activeSkill,...[group.gems,group.otherActiveGems,group.triggeredSkills].flatMap(list=>Array.isArray(list)?list:[])];
-      for (const gem of rows) if (gem && typeof gem==='object') matches(gem);
-      if (!enabled) {
-        matches(group.activeSkill,[group.displayLabel,group.displayName,group.name]);
-        for (const gem of rows) if (typeof gem==='string') matches(gem);
+      const labels=[group.displayLabel,group.displayName,group.name].map(skillLabel).filter(Boolean);
+      const rows=[group.activeSkill,...[group.gems,group.otherActiveGems,group.triggeredSkills].flatMap(list=>Array.isArray(list)?list:[])]
+        .filter(gem=>gem && !gem.isSupport);
+      const heads=namesOf(group.activeSkill).map(triggerKey);
+      const composite=[...labels,...heads].find(label=>label.startsWith(trigger+' → '));
+      if (payload && !heads.includes(trigger) && !composite) continue;
+      const listed=new Set([...labels,...rows.filter(gem=>typeof gem==='string').map(skillLabel),
+        ...(composite ? composite.split(' → ')[1].split(/\s*,\s*/) : [])]);
+      const sockets=rows.filter(gem=>typeof gem==='object').map(gem=>({gem,names:namesOf(gem)}));
+      const matches=wanted.map(name=>sockets.filter(row=>row.names.includes(name)));
+      if (wanted.some((name,i)=>!matches[i].length && !listed.has(name))) continue;
+      const needsHead=payload && heads.includes(trigger) || !matches[0].length && labels.includes(target);
+      if (unavailable(group) || needsHead && unavailable(group.activeSkill) ||
+          Array.isArray(group.activeSkill?.weaponSets) && !group.activeSkill.weaponSets.length ||
+          matches.some(copies=>copies.length && copies.every(row=>unavailable(row.gem)))) {
+        disabled=true;
+        continue;
       }
-      if (enabled) count++;
+      count++;
+      if (wanted.length===1) {
+        aliases.add(wanted[0]);
+        for (const {gem,names} of matches[0]) {
+          if (!unavailable(gem)) for (const name of names) aliases.add(name);
+        }
+        if (!payload && heads.length && triggerNames.has(skillKey(group.activeSkill?.name || group.activeSkill)))
+          aliases.add(heads[0]+' → '+target);
+      }
     }
-    return {count,disabled:disabled && !count,matches(result) {
-      const measured=key(result?.measuredSkill);
-      return Boolean(target && measured) && (aliases.has(measured) || key(result.matchedTrigger)===target);
+    // Stats also accepts generic character/stat searches. Everything else
+    // names a skill and must never fall back to the current selection.
+    const generic=/^(?:(?:current|character|player|build|all|my|total|base|full|general|first|second|defensive|offensive)\s+)*(?:stats?|sample|defen[cs]es?|offen[cs]e|attributes?|str|dex|int|strength|dexterity|intelligence|life|mana|spirit|es|ehp|energy\s*shield|armou?r|evasion|fire|cold|lightning|chaos|elemental|(?:fire|cold|lightning|chaos|elemental)?\s*res(?:ist(?:ances?)?)?|dps|combined\s*dps|damage|average\s*hit|crit(?:ical)?\s*(?:strike\s*)?chance|speed|block|accuracy|level)$/i;
+    return {count,selector,disabled:disabled && !count,missing:!count && Boolean(target) && !generic.test(target),matches(result) {
+      const measured=skillLabel(result?.measuredSkill);
+      return Boolean(count && target && measured) && (aliases.has(measured) || !payload && skillLabel(result.matchedTrigger)===target ||
+        wanted.length>1 && skillLabel(result.matchedTrigger)===target && wanted.includes(measured));
     }};
   }
 

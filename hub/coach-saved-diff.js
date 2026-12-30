@@ -344,6 +344,15 @@ function metricPair(text) {
   return pair.length===2 ? pair : null;
 }
 
+// Questions can put the metric before the two operands or after them.
+function savedQuestionPair(text) {
+  const named=/\bwhich\s+of\s+(?:(?:my|our|the)\s+)?saved\s+(?:builds|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
+  if (named) return named.slice(1).map(name=>name.trim());
+  const either=/^\s*is\s+([^,?!;:\u0000]+?)\s+or\s+([^,?!;:\u0000]+?)\s+(?:stronger|better)\b/i.exec(text);
+  if (!either || either.slice(1).some(name=>coachSkillNames.has(coachComparisonName(name)) || GAME_TERM.test(name))) return null;
+  return either.slice(1);
+}
+
 function wholeSavedLabels(slot,names) {
   const key=normalizeSavedBuildKey(slot);
   return matchSavedBuildNames(slot,names).filter(name=>normalizeSavedBuildKey(name)===key);
@@ -435,7 +444,7 @@ function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuild
   const scoped=withoutCombatMatchup(comparisonText(text,savedBuildNames));
   if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
   // A named exclusion clarifies a comparison; it never initiates a read by itself.
-  return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]);
+  return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped));
 }
 
 // Defer a possible named exclusion until the desktop can check its catalog.
@@ -465,7 +474,7 @@ function savedNameCatalog(savedBuildNames) {
 const LABEL_QUOTES=/(?<![\p{L}\p{N}])(?:"[^"\r\n]*"|“[^”\r\n]*”|'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])|‘(?:[^’\r\n]|’(?=[\p{L}\p{N}]))*’(?![\p{L}\p{N}]))/gu;
 // Resolve list boundaries before consulting the catalog. A missing entry
 // consumes its entire slot and cannot lend its prefix to another mention.
-function pluralSavedTargets(text,savedBuildNames) {
+function pluralSavedTargets(text,savedBuildNames,slots) {
   const masked=maskSavedLabels(text,savedBuildNames);
   const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
   if (!markers.length) {
@@ -494,6 +503,7 @@ function pluralSavedTargets(text,savedBuildNames) {
       const quoted=/^["'‘“]/.test(slot);
       const exact=candidates.filter(label=>literalLabel(label)===(quoted ? slot.slice(1,-1).trim() : slot));
       const resolved=quoted || exact.length ? exact : candidates;
+      if (slot) slots?.push({slot,resolved});
       if (resolved.length===1) found.add(resolved[0]);
       if (!end.groups.join) break;
       start=end.index+end[0].length;
@@ -502,12 +512,38 @@ function pluralSavedTargets(text,savedBuildNames) {
   return [...found];
 }
 
+// Keep an unresolved, explicitly requested second save distinct from a
+// one-save comparison against the current character.
+function missingSavedTarget(question,names) {
+  const {text,excluded}=savedBuildReferences(question);
+  if (excluded.length || !hasSavedBuildReferenceIntent(question,{savedBuildNames:names})) return '';
+  const asked=comparisonText(text,names);
+  const questionPair=savedQuestionPair(asked);
+  const slots=[];
+  if (questionPair) {
+    for (const slot of questionPair) slots.push({slot,resolved:wholeSavedLabels(slot,names)});
+    if (!EXPLICIT_SAVE.test(asked) && !slots.some(row=>row.resolved.length)) return '';
+  } else {
+    if (!DIRECT_COMPARISON.test(asked) ||
+        savedComparisonParts(asked).some(part=>Number.isFinite(part.subjectStart))) return '';
+    pluralSavedTargets(asked,names,slots);
+  }
+  if (slots.length!==2) return '';
+  const missing=slots.find(row=>!row.resolved.length)?.slot;
+  if (!missing) return '';
+  const original=question.normalize('NFKC');
+  const at=original.toLowerCase().indexOf(missing);
+  return at<0 ? missing : original.slice(at,at+missing.length);
+}
+
 function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
   if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
   const {text,excluded}=savedBuildReferences(question);
   const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
   const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
   const asked=comparisonText(text,savedBuildNames);
+  const questionPair=savedQuestionPair(asked);
+  if (questionPair) return [...new Set(questionPair.flatMap(slot=>wholeSavedLabels(slot,savedBuildNames)))].filter(name=>!refused.has(name));
   const targets=pluralSavedTargets(asked,savedBuildNames);
   if (targets) return targets.filter(name=>!refused.has(name));
   const pair=!hasBuildMarker(asked,excluded) && metricPair(asked);
@@ -1023,11 +1059,11 @@ function comparesTwoSaves(question,names,active) {
   if (names.length!==2) return false;
   const {text}=savedBuildReferences(question);
   const clause=maskSavedLabels(text,names);
-  return DIRECT_COMPARISON.test(clause) &&
+  return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text)!=null) &&
     !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
     !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
     (!active || !matchSavedBuildNames(clause,[active]).length ||
-      pluralSavedTargets(comparisonText(text,names),names)?.length===2);
+      pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text)));
 }
 
 function savedStatsLine(name,build) {
@@ -1133,4 +1169,4 @@ function localOnlyResponse() {
   return {ok:true,localOnly:true,submitted:false,answer,reply:answer,modelLabel:'Local only',simRequests:[]};
 }
 
-module.exports = { refusesOffPcData, localOnlyResponse, refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, comparesTwoSaves, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };
+module.exports = { missingSavedTarget, refusesOffPcData, localOnlyResponse, refusesAllSavedBuilds, needsSavedBuildCatalog, currentCoachBuildNames, excludedSavedBuilds, hasSavedBuildReferenceIntent, normalizeSavedBuildKey, normalizeCoachSavedIdentity, findMentionedSavedBuilds, comparesTwoSaves, diffBuildsForCoach, normalizeCoachWeaponSetNodes, normalizeCoachSavedSlot };

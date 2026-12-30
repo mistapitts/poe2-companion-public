@@ -548,9 +548,10 @@ function formatHabitBlock(memory, limit=1200) {
   let remaining=max-heading.length;
   const seen=new Set();
   for (const row of rows) {
-    // Playstyle prose already names the habit. Its generated label exists for local edits,
-    // not for the model, and often repeats much of the note.
-    const label=row.entityKind==='playstyle'?'':row.entityName+': ';
+    // Generated labels repeat the prose. Explicit kept picks carry a separate reason.
+    const name=row.entityName.replace(/ #[0-9a-z]{8,16}$/,'').trim();
+    const label=row.entityKind!=='playstyle' ? row.entityName+': ' :
+      noteKey(row.rationale).startsWith(noteKey(name)) ? '' : name+' because ';
     const body=label+row.rationale;
     if (seen.has(body)) continue;
     seen.add(body);
