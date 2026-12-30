@@ -141,3 +141,9 @@ local arrows = scanner.gemMetadata({name="Ice-Tipped Arrows",tags={Trigger=true}
   grantedEffect={description="This Skill's cooldown can be bypassed by expending a Frenzy Charge."}},1)
 assert(arrows.frenzyChargeSpender==true)
 print("Synthetic self-use and linked trigger checks passed")
+
+local quake = {gemData={name="Earthquake",tags={Attack=true,Melee=true},grantedEffect={}}}
+local totem = {gemData={name="Ancestral Warrior Totem",tags={Totem=true,Meta=true,Attack=true,Melee=true},grantedEffect={}}}
+assert(meleeSource(quake,1,totem).sourceName==nil)
+assert(meleeSource(totem,1,quake).sourceName==nil)
+assert(meleeSource(quake,1).sourceName=="Earthquake")

@@ -5,7 +5,7 @@ const { redactText } = require('./privacy-sanitizer');
 const { normalizeQueryType } = require('./coach-sim-schema');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 21;
+const POB_PARSER_VERSION = 22;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -738,9 +738,9 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
   const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
   const wantsEs = isCiBuild || Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
   const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
-  const uncappedEle = ['fire', 'cold', 'lightning'].some((element) => eff && eff[`${element}Res`] < (eff[element]?.target ?? eff.target));
-  const lowChaosRes = !isCiBuild && level >= 55 && Number(s.chaosRes || 0) < 35;
-  const tightSpirit = Number(s.spirit || 0) > 0 && Number(s.spirit || 0) < 120;
+  const uncappedEle = ['fire', 'cold', 'lightning'].some((element) => eff && Number.isFinite(eff[element+'Res']) && eff[`${element}Res`] < (eff[element]?.target ?? eff.target));
+  const lowChaosRes = !isCiBuild && level >= 55 && Number.isFinite(s.chaosRes) && s.chaosRes < 35;
+  const tightSpirit = s.spirit > 0 && s.spirit < 120;
 
   const scored = [];
   for (const rune of EXPEDITION_SPECIAL_RUNES) {
@@ -791,7 +791,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
     if (rune.tags?.includes('mana') && wantsMana) { score += 20; reasons.push('Supports heavy Mana / MoM builds'); }
     if (rune.tags?.includes('life') && !wantsEs && !isCiBuild) { score += (focusTick >= 4 ? 18 : 14); reasons.push('Adds +5% Max Life (Body Armour) & Life on Kill'); }
     if (rune.tags?.includes('ele_res') && uncappedEle) { score += 26; reasons.push('Helps cap Elemental Resistances'); }
-    if (rune.tags?.includes('chaos_res') && lowChaosRes) { score += 28; reasons.push(`Fixes low Chaos Res (${s.chaosRes || 0}%)`); }
+    if (rune.tags?.includes('chaos_res') && lowChaosRes) { score += 28; reasons.push(`Fixes low Chaos Res (${s.chaosRes}%)`); }
     if (rune.tags?.includes('spirit') && tightSpirit) { score += 18; reasons.push('Adds extra Spirit for Auras/Meta skills'); }
 
     // Drop completely irrelevant off-element martial runes when the build clearly uses a different element
@@ -1414,7 +1414,7 @@ function getEffectiveActResistances(build, overrideStats = null) {
     : Math.max(75, Number(xmlStats[field]) || 0);
   const adj = (field) => {
     const v = xmlStats[field];
-    if (!isNumber(v)) return NaN;
+    if (!isNumber(v)) return null;
     return shouldAdjust ? Math.min(Math.max(xmlCap(field), Number(v)), Number(v) + Math.max(0, Number(xmlStats[`${field}OverCap`]) || 0) + offset) : Number(v);
   };
   const perElement = (field, value) => {
@@ -1790,18 +1790,12 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const offense = playerOffense.value > 0 ? playerOffense : readSavedOffense(minionStats);
   const combinedDps = offense.usesAverage ? 0 : offense.rate;
   const averageHit = offense.average;
-  const totalEhp = Number(stats.TotalEHP || 0);
-  const life = Number(stats.Life || 0);
-  const es = Number(stats.EnergyShield || 0);
-  const mana = Number(stats.Mana || 0);
-  const spirit = Number(stats.Spirit || 0);
-  const armour = Number(stats.Armour || 0);
-  const evasion = Number(stats.Evasion || 0);
-  const blockChance = Number(stats.EffectiveBlockChance ?? stats.BlockChance ?? 0);
-  const fireRes = Number(stats.FireResist ?? -60);
-  const coldRes = Number(stats.ColdResist ?? -60);
-  const lightningRes = Number(stats.LightningResist ?? -60);
-  const chaosRes = Number(stats.ChaosResist ?? 0);
+  // A partial XML sheet reports each field independently. An explicit zero
+  // is a measurement, whereas an absent field cannot establish a shortfall.
+  const rounded = value => Number.isFinite(value) ? Math.round(value) : null;
+  const precise = (value, digits) => Number.isFinite(value) ? Number(value.toFixed(digits)) : null;
+  const hasDamage = [stats,minionStats].some(sheet=>['CombinedDPS','CombinedAvg','AverageDamage','AverageHit',
+    'TotalDotDPS','IgniteDPS','TotalDPS','FullDPS'].some(field=>Number.isFinite(sheet[field])));
   const savedWeaponSet = Number(slotSource?.attrs.weaponSet ?? itemsNode?.attrs.weaponSet);
   const legacySwap = slotSource?.attrs.useSecondWeaponSet ?? itemsNode?.attrs.useSecondWeaponSet;
   const activeWeaponSet = [1, 2, 3].includes(savedWeaponSet) ? savedWeaponSet : legacySwap === 'true' ? 2 : 1;
@@ -1894,15 +1888,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     if (Number.isFinite(value) && value > 75) return modCap && modCap > value ? modCap : Math.round(value);
     return modCap;
   };
-  const physMaxHit = Number(stats.PhysicalMaximumHitTaken || 0);
-  const fireMaxHit = Number(stats.FireMaximumHitTaken || 0);
-  const coldMaxHit = Number(stats.ColdMaximumHitTaken || 0);
-  const lightningMaxHit = Number(stats.LightningMaximumHitTaken || 0);
   // PoB2 writes "inf" for somebody whom Chaos damage cannot hurt.
   const chaosImmune = stats.ChaosMaximumHitTaken === 'inf';
-  const chaosMaxHit = chaosImmune ? 0 : Number(stats.ChaosMaximumHitTaken || 0);
-  const moveSpeedMod = Number(stats.EffectiveMovementSpeedMod || 1);
-  const moveSpeedPct = Math.round((moveSpeedMod - 1) * 100);
+  const moveSpeedPct = Number.isFinite(stats.EffectiveMovementSpeedMod)
+    ? Math.round((stats.EffectiveMovementSpeedMod - 1) * 100) : null;
 
   const explicitXmlCharName = explicitCharacterName(root);
   const pobCharacterHash = importedCharacterHash(root);
@@ -1937,37 +1926,37 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     passiveNodes: passiveNodes.slice(0, 260),
     ...(weaponSetsComplete ? {weaponSetNodes} : {}),
     stats: {
-      combinedDps: Math.round(combinedDps),
-      totalDps: Math.round(Number(stats.TotalDPS || combinedDps)),
-      averageDamage: Math.round(Number(stats.AverageDamage || 0)),
-      averageHit: Math.round(averageHit),
-      speed: Number(Number(stats.Speed || 0).toFixed(2)),
-      critChance: Number(Number(stats.CritChance || 0).toFixed(1)),
-      critMulti: Number(Number(stats.CritMultiplier || 0).toFixed(2)),
-      hitChance: Number(Number(stats.HitChance || 100).toFixed(1)),
-      totalEhp: Math.round(totalEhp),
-      life: Math.round(life),
-      energyShield: Math.round(es),
-      mana: Math.round(mana),
-      spirit: Math.round(spirit),
-      armour: Math.round(armour),
-      evasion: Math.round(evasion),
-      blockChance: Math.round(blockChance),
-      fireRes: Math.round(fireRes),
-      coldRes: Math.round(coldRes),
-      lightningRes: Math.round(lightningRes),
-      chaosRes: Math.round(chaosRes),
-      fireResOverCap: Number(stats.FireResistOverCap || 0),
-      coldResOverCap: Number(stats.ColdResistOverCap || 0),
-      lightningResOverCap: Number(stats.LightningResistOverCap || 0),
+      combinedDps: hasDamage ? Math.round(combinedDps) : null,
+      totalDps: hasDamage ? Math.round(stats.TotalDPS || combinedDps) : null,
+      averageDamage: rounded(stats.AverageDamage),
+      averageHit: hasDamage ? Math.round(averageHit) : null,
+      speed: precise(stats.Speed, 2),
+      critChance: precise(stats.CritChance, 1),
+      critMulti: precise(stats.CritMultiplier, 2),
+      hitChance: precise(stats.HitChance, 1),
+      totalEhp: rounded(stats.TotalEHP),
+      life: rounded(stats.Life),
+      energyShield: rounded(stats.EnergyShield),
+      mana: rounded(stats.Mana),
+      spirit: rounded(stats.Spirit),
+      armour: rounded(stats.Armour),
+      evasion: rounded(stats.Evasion),
+      blockChance: rounded(stats.EffectiveBlockChance ?? stats.BlockChance),
+      fireRes: rounded(stats.FireResist),
+      coldRes: rounded(stats.ColdResist),
+      lightningRes: rounded(stats.LightningResist),
+      chaosRes: rounded(stats.ChaosResist),
+      fireResOverCap: rounded(stats.FireResistOverCap),
+      coldResOverCap: rounded(stats.ColdResistOverCap),
+      lightningResOverCap: rounded(stats.LightningResistOverCap),
       fireResMax: resistanceCap('Fire'),
       coldResMax: resistanceCap('Cold'),
       lightningResMax: resistanceCap('Lightning'),
-      physMaxHit: Math.round(physMaxHit),
-      fireMaxHit: Math.round(fireMaxHit),
-      coldMaxHit: Math.round(coldMaxHit),
-      lightningMaxHit: Math.round(lightningMaxHit),
-      chaosMaxHit: Math.round(chaosMaxHit),
+      physMaxHit: rounded(stats.PhysicalMaximumHitTaken),
+      fireMaxHit: rounded(stats.FireMaximumHitTaken),
+      coldMaxHit: rounded(stats.ColdMaximumHitTaken),
+      lightningMaxHit: rounded(stats.LightningMaximumHitTaken),
+      chaosMaxHit: chaosImmune ? 0 : rounded(stats.ChaosMaximumHitTaken),
       chaosImmune,
       moveSpeedPct,
       str: Number.isFinite(stats.Str) && stats.Str>=0 ? Math.round(stats.Str) : null,
@@ -1983,15 +1972,6 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     emptyJewelSockets,
     rawXml: xmlText,
   };
-  // Without a player snapshot, calculation defaults are not saved measurements.
-  if (!Object.keys(stats).length) {
-    const hasMinionStats = Object.keys(minionStats).length > 0;
-    const minionFields = new Set(['combinedDps', 'totalDps', 'averageHit', 'averageDamage', 'speed', 'critChance', 'critMulti', 'hitChance']);
-    for (const key of Object.keys(parsed.stats)) {
-      if (hasMinionStats && minionFields.has(key)) continue;
-      if (typeof parsed.stats[key] === 'number') parsed.stats[key] = null;
-    }
-  }
   return parsed;
 }
 
@@ -2895,8 +2875,8 @@ function buildEffectiveBuildStats(build, pobLab = null) {
   };
   const stats = {
     ...xmlStats,
-    combinedDps: pick('combinedDps', hasNum(labStats?.combinedDps) ? labStats.combinedDps : labStats?.dps, hasNum(xmlStats.combinedDps) ? xmlStats.combinedDps : xmlStats.dps),
-    totalEhp: pick('totalEhp', hasNum(labStats?.totalEhp) ? labStats.totalEhp : labStats?.ehp, hasNum(xmlStats.totalEhp) ? xmlStats.totalEhp : xmlStats.ehp),
+    combinedDps: pick('combinedDps', hasNum(labStats?.combinedDps) ? labStats.combinedDps : labStats?.dps, hasNum(xmlStats.combinedDps) ? xmlStats.combinedDps : xmlStats.dps ?? null),
+    totalEhp: pick('totalEhp', hasNum(labStats?.totalEhp) ? labStats.totalEhp : labStats?.ehp, hasNum(xmlStats.totalEhp) ? xmlStats.totalEhp : xmlStats.ehp ?? null),
     life: pick('life', labStats?.life, xmlStats.life),
     energyShield: pick('energyShield', labStats?.energyShield, xmlStats.energyShield),
     mana: pick('mana', labStats?.mana, xmlStats.mana),
@@ -2993,7 +2973,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     });
   }
   const isCi = Boolean(isCiOverride === true || effSnapshot.isCi);
-  const effectiveChaosRes = Number.isFinite(Number(s.chaosRes)) ? Number(s.chaosRes) : undefined;
+  const effectiveChaosRes = s.chaosRes;
   if (!isCi && level >= 60 && Number.isFinite(effectiveChaosRes) && effectiveChaosRes < 35) {
     bottlenecks.push({
       severity: effectiveChaosRes < 0 ? 'high' : 'medium',
@@ -3025,7 +3005,8 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   // 3. Life + ES pool check (Energy Shield only for Chaos Inoculation builds!)
-  const pool = isCi ? (s.energyShield || 0) : ((s.life || 0) + (s.energyShield || 0));
+  const pool = isCi ? s.energyShield : Number.isFinite(s.life) && Number.isFinite(s.energyShield)
+    ? s.life + s.energyShield : null;
   const expectedPool = level >= 70 ? 2800 : level >= 45 ? 1400 : level * 25;
   if (pool > 0 && pool < expectedPool) {
     bottlenecks.push({
@@ -3146,11 +3127,11 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     }
   }
   const expectedMinBaseSpirit = (level >= 60 ? 100 : level >= 42 ? 60 : level >= 18 ? 30 : 0) * (restrictions.noSpirit ? 0 : restrictions.halfSpirit ? 0.5 : 1);
-  if (expectedMinBaseSpirit > 0 && (s.spirit || 0) < expectedMinBaseSpirit) {
+  if (expectedMinBaseSpirit > 0 && Number.isFinite(s.spirit) && s.spirit < expectedMinBaseSpirit) {
     bottlenecks.push({
       severity: 'high',
       category: 'utility',
-      title: `Missing Free Campaign Permanent Spirit (${s.spirit || 0} total — expected at least ${expectedMinBaseSpirit}+)`,
+      title: `Missing Free Campaign Permanent Spirit (${s.spirit} total — expected at least ${expectedMinBaseSpirit}+)`,
       detail: 'PoE 2 grants +100 permanent Spirit across the campaign: Act 1 King in the Mists (+30), Act 3 Ignagduk (+30), and Act 5 Blighted Crypt (+40). Grab any you skipped!',
     });
   }
@@ -3363,18 +3344,18 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     return `${name} ${Number.isFinite(value) ? `${value}%` : 'unknown'}${notes ? ` (${notes})` : ''}`;
   };
 
+  const percent = value => Number.isFinite(value) ? value+'%' : 'unknown';
   const lines = [
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
     mainSkillLine,
     ...(isCi ? ['KEYSTONE ACTIVE — CHAOS INOCULATION (CONFIRMED): Max Life is locked to 1 and Chaos Resistance is 100% (immune to Chaos damage). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour!'] : []),
-    ...(!labStats && s.life === null ? [
+    ...(!labStats && !Object.values(s).some(Number.isFinite) ? [
       'PoB2 XML Snapshot Stats: no saved stats reported for the player',
-      ...(s.combinedDps > 0 ? ['Minion DPS=' + s.combinedDps.toLocaleString()] : []),
     ] : [
-      `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: ${damageText}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
-      `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
-      `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
-      `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
+      `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: ${damageText}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString() ?? 'unknown'} | Life=${s.life ?? 'unknown'} | ES=${s.energyShield ?? 'unknown'} | Mana=${s.mana ?? 'unknown'} | Spirit=${s.spirit ?? 'unknown'}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
+      `Defenses: Armour=${s.armour ?? 'unknown'} | Evasion=${s.evasion ?? 'unknown'} | Block=${percent(s.blockChance)} | MoveSpeed=${Number.isFinite(s.moveSpeedPct) && s.moveSpeedPct >= 0 ? '+' : ''}${percent(s.moveSpeedPct)}${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
+      `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${percent(s.chaosRes)}${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
+      `Max Hit Taken: Phys ${s.physMaxHit ?? 'unknown'} | Fire ${s.fireMaxHit ?? 'unknown'} | Cold ${s.coldMaxHit ?? 'unknown'} | Lightning ${s.lightningMaxHit ?? 'unknown'} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit ?? 'unknown'}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
     ]),
     `Attributes: Str ${s.str ?? 'unknown'} / Dex ${s.dex ?? 'unknown'} / Int ${s.int ?? 'unknown'} | Passive Points Spent (with ascendancy): ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
   ];

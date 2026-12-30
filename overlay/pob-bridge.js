@@ -249,6 +249,12 @@ function coachComparisonBuild(saved,label) {
     if (!parsed || parsed.characterName!==label || parsed.parserVersion!==POB_PARSER_VERSION) return saved;
     const edits=applyPendingQuickEdits(parsed,{gear:pendingQuickGear(saved,parsed),skills:pendingQuickSkills(saved)});
     const stats={...parsed.stats,...saved.stats};
+    // Older parsers filled omitted XML fields with numeric defaults.
+    for (const [field,value] of Object.entries(saved.stats || {})) {
+      if (value==null || (value===0 || value===-60) && parsed.stats[field]==null) {
+        stats[field]=parsed.stats[field] ?? null;
+      }
+    }
     // Preserve measurements, but let the XML resolve legacy zero placeholders.
     if (Number(saved.parserRevision ?? version)<19) for (const field of ['str','dex','int']) {
       if (saved.stats?.[field]===0) stats[field]=parsed.stats[field];
@@ -416,8 +422,7 @@ function projectCoachSavedSnapshot(saved,label) {
     'fireRes','coldRes','lightningRes','chaosRes','fireResMax','coldResMax','lightningResMax','chaosResMax',
     'fireResOverCap','coldResOverCap','lightningResOverCap','chaosResOverCap','str','dex','int','strength','dexterity','intelligence',
     'physMaxHit','fireMaxHit','coldMaxHit','lightningMaxHit','chaosMaxHit','critChance','critMulti','hitChance','speed','moveSpeedPct',
-  ].flatMap(key=>Number.isFinite(saved.stats?.[key])?[[key,saved.stats[key]]]:[]));
-  for (const field of ['str','dex','int']) if (saved.stats?.[field]===null) stats[field]=null;
+  ].flatMap(key=>Number.isFinite(saved.stats?.[key]) || saved.stats?.[key]===null ? [[key,saved.stats[key]]] : []));
   if (saved.stats?.primaryMetricLabel==='Avg Hit') stats.primaryMetricLabel='Avg Hit';
   if (typeof saved.stats?.chaosImmune==='boolean') stats.chaosImmune=saved.stats.chaosImmune;
   const snapshot={characterName:label,stats,equipped,...ownLists,equipmentComplete:gearComplete,skills:{skills,headlessSkillsTruncated:!skillsComplete},

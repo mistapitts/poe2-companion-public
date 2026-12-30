@@ -287,7 +287,33 @@ const actionSets=row=>[...new Set([].concat(row.weaponSets ?? row.weaponSet ?? [
   .filter(set=>[1,2,3,'1','2','3'].includes(set)).map(Number))].sort();
 const requestedSets=rows=>new Set(rows.flatMap(actionSets));
 // A set tag requests a measurement. It cannot move a shared item off another set.
-const sharedSlot=row=>row.kind==='gear_swap' && /^(?:ring(?: [123])?|amulet|helmet|body armour|gloves|boots|belt)$/.test(row.slot);
+const sharedSlot=row=>row.kind==='gear_swap' && !coachWeaponSet(row.slot) && !coachWeaponSlot(row.slot);
+
+// Read original assignments before unrestricted duplicate gems are expanded
+// to every possible set. Empty alternate hands do not imply an unused set.
+function assignedWeaponSets(build) {
+  const found=new Set();
+  const include=value=>{
+    for (const set of [].concat(value)) if ([1,2,3,'1','2','3'].includes(set)) found.add(Number(set));
+  };
+  for (const part of [build,build.passives]) {
+    for (const sets of Object.values(part?.passiveWeaponSets || {})) include(sets);
+    for (const [set,nodes] of Object.entries(part?.weaponSetNodes || {})) if (array(nodes).length) include(set);
+    for (const node of [...array(part?.allocatedPassives),...array(part?.passiveNodes)]) {
+      if (node?.allocated!==false) include(node?.weaponSets ?? node?.weaponSet);
+    }
+  }
+  for (const part of [build,build.skills]) for (const field of ['skills','skillGroups','headlessSkills']) {
+    for (const group of array(part?.[field])) {
+      if (!group || group.pendingNoteOnly || group.enabled===false) continue;
+      for (const gem of [group,group.activeSkill,...array(group.gems),...array(group.otherActiveGems),
+        ...array(group.supports),...array(group.triggeredSkills)]) {
+        if (gem?.enabled!==false) include(gem?.weaponSets ?? gem?.weaponSet);
+      }
+    }
+  }
+  return found;
+}
 const actionKey=row=>row.kind==='gem_level' || sharedSlot(row) ? signature(row) : JSON.stringify([signature(row),actionSets(row)]);
 const appliesToSet=(row,set)=>{
   const sets=actionSets(row);
@@ -1714,21 +1740,17 @@ function verifyCoachRecommendations(options={}) {
   const {answer,summaries,alternatives}=options;
   const written=typeof answer==='string' ? answer : answer?.answer ?? answer?.text;
   const changes=options.changes ?? answer?.changes;
-  const questions=array(answer?.clarifyingQuestions).flatMap(row=>typeof row==='string' ? [row] : [row?.question,...array(row?.quickReplies)]);
-  const visible=new Set([written,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives),...questions].flat());
+  const questions=array(options.clarifyingQuestions ?? answer?.clarifyingQuestions).flatMap(row=>typeof row==='string' ? [row] : [row?.question,...array(row?.quickReplies)]);
+  const visible=new Set([written,options.recommendationSummary,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives),...questions].flat());
   const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
   const edits=array(changes).filter(row=>['gear_swap','passive_remove','passive_add'].includes(row?.kind || row?.type));
-  // Resolve the written replacements once. Keep each field's socket and set
-  // instructions independent, but evaluate them against the same equipment,
-  // passives and exact per-set measurements, including any displaced items.
-  const main=verifyPlan({...options,answer:written,changes:edits});
-  const checks=[main];
-  const context={...options,baseProse:main.prose,swapScope:main.swapScope};
+  // Parse each displayed field independently so headings, socket selections
+  // and gem assignments stay local. All checks share the same structural plan.
+  const fields=new Map([[written,null]]);
+  for (const text of visible) if (typeof text==='string' && text.trim()) fields.set(text,null);
+  const context={...options,fields};
+  const checks=Array.from(fields.keys(),answer=>verifyPlan({...context,answer,changes:edits}));
   if (hasChanges) checks.unshift(verifyPlan({...context,answer:written,changes,assignmentsOnly:true}));
-  for (const text of visible) {
-    if (typeof text!=='string' || !text.trim() || text===written) continue;
-    checks.push(verifyPlan({...context,answer:text,changes:edits}));
-  }
   const warnings=new Map();
   for (const check of checks) for (const w of check.warnings) {
     // Keep a single warning per slot with all reasons the item is unverified.
@@ -1739,11 +1761,11 @@ function verifyCoachRecommendations(options={}) {
     else if (!previous.message.includes(w.message)) warnings.set(id,{...w,message:previous.message+' '+w.message});
   }
   const blocked=checks.some(check=>check.blockRecommendations);
-  const {prose,swapScope,...result}=checks[0];
+  const result=checks[0];
   return {...result,ok:!blocked,blockRecommendations:blocked,warnings:[...warnings.values()]};
 }
 
-function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swapScope,whatIfResults,labAttributes,coachingWeaponSet}) {
+function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfResults,labAttributes,coachingWeaponSet}) {
   const data=object(build)?build:{};
   const owner=buildName(data);
   const savedSet=coachActiveWeaponSet(data);
@@ -1785,7 +1807,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swap
   // Resolve item and passive names in prose against the local PoB results.
   // Candidate names alone prove nothing. The exact plan still has to pass measures().
   const candidates=new Map();
-  if (answer) for (const receipt of receipts) {
+  if (fields.size>1 || answer) for (const receipt of receipts) {
     if (!verifiedReceipt(receipt,owner)) continue;
     const proof=receipt.data || receipt;
     if (proof.source!=='pob2') continue;
@@ -1794,15 +1816,23 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swap
       if (action && action.kind!=='gem_level') candidates.set(signature(action),action);
     }
   }
-  if (!assignmentsOnly) addRequirementCandidates(candidates,worn,answer);
   const structure=known.filter(Boolean);
-  const prose=suggestedInText(answer,gems,worn,[...candidates.values()],data,activeSet,assignmentsOnly);
-  if (baseProse) {
-    prose.actions.unshift(...baseProse.actions.filter(row=>row.kind!=='gem_level'));
-    for (const slot of baseProse.displacedSlots) prose.displacedSlots.add(slot);
-    for (const set of baseProse.structuralSets) prose.structuralSets.add(set);
-    prose.unverifiedPassives ||= baseProse.unverifiedPassives || baseProse.needsReview.includes('passive');
-  }
+  const parse=(text,assignmentsOnly=false)=>{
+    const items=new Map(candidates);
+    if (!assignmentsOnly) addRequirementCandidates(items,worn,text);
+    return suggestedInText(text,gems,worn,[...items.values()],data,activeSet,assignmentsOnly);
+  };
+  for (const [text,parsed] of fields) if (!parsed) fields.set(text,parse(text));
+  const parts=[...fields.values()];
+  const local=assignmentsOnly ? parse(answer,true) : fields.get(answer);
+  const prose={
+    ...local,
+    actions:[...parts.flatMap(p=>p.actions.filter(row=>row.kind!=='gem_level')),
+      ...local.actions.filter(row=>row.kind==='gem_level')],
+    displacedSlots:new Set(parts.flatMap(p=>[...p.displacedSlots])),
+    structuralSets:new Set(parts.flatMap(p=>[...p.structuralSets])),
+    unverifiedPassives:parts.some(p=>p.unverifiedPassives || p!==local && p.needsReview.includes('passive')),
+  };
   const {gemSetEdits}=prose;
   if (prose.inspectionIncomplete) warn('unstructured_advice','The answer was too long to verify in full. Ask the Coach for the exact changes in a shorter answer.');
   for (const kind of [...new Set(prose.needsReview)]) warn('unstructured_advice',
@@ -1893,18 +1923,17 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swap
   const fromGear=structural.filter(row=>row.kind==='gear_swap');
   const passiveSet=passivePlanSet(structural,data);
   const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
-  const swapId=shared ? JSON.stringify(structural.map(signature).sort()) : null;
-  if (shared && fromGear.length && prose.structuralSets.size===1) swapScope={id:swapId,set:[...prose.structuralSets][0]};
+  const assigned=assignedWeaponSets(data);
   const requestedFor=rows=>{
     const requested=requestedSets(rows);
     if (!rows.some(sharedSlot)) return requested;
-    const acrossSets=/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(answer);
+    const acrossSets=[...fields.keys()].some(text=>/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(text));
     // A partial export can omit weaponSetCount. Use the actual sets in the
     // character and Lab evidence as well as any explicit all-sets claim.
-    const knownSet=set=>data.weaponSetCount>=set || activeSet===set || requested.has(set) || data.statsByWeaponSet?.[set] ||
+    const knownSet=set=>assigned.has(set) || data.weaponSetCount>=set || activeSet===set || requested.has(set) || data.statsByWeaponSet?.[set] ||
       bySet.has(set) || labAttributes?.statsByWeaponSet?.[set] ||
       Object.keys(worn).some(slot=>coachWeaponSet(slot)===set);
-    if (acrossSets || knownSet(1) && knownSet(2) || knownSet(3)) {
+    if (acrossSets || assigned.has(2) || knownSet(1) && knownSet(2) || knownSet(3)) {
       requested.add(1);
       requested.add(2);
       if (knownSet(3)) requested.add(3);
@@ -1913,11 +1942,10 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swap
   };
   const requested=requestedFor(structural);
   const scoped=requested.size===1 ? [...requested][0] :
-    !requested.size && shared && swapScope?.id===swapId ? swapScope.set : null;
+    !requested.size && shared && fromGear.length && prose.structuralSets.size===1 ? [...prose.structuralSets][0] : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   // A passive restricted to one set cannot narrow a shared replacement.
-  const sharedGear=fromGear.some(row=>!coachWeaponSet(row.slot) && !actionSets(row).length);
-  const allSets=fromGear.some(sharedSlot) || (requested.size ? sharedGear : shared && !scoped);
+  const allSets=fromGear.some(sharedSlot) || shared && !requested.size && !scoped;
   const multiSet=requested.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.
@@ -2101,12 +2129,12 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,baseProse,swap
         }
       }
       // An unidentified replacement can cost attributes just as a known one can.
-      if (planForSet(structural,set).length&&!proof || baseProse?.unresolvedSlots.size || baseProse?.needsReview.includes('gear') || prose.unresolvedSlots.size || prose.unverifiedPassives || prose.needsReview.some(kind=>kind!=='gem')) warn('gem_plan_unverified',
+      if (planForSet(structural,set).length&&!proof || prose.unverifiedPassives || parts.some(p=>p.unresolvedSlots.size || p.needsReview.some(kind=>kind!=='gem'))) warn('gem_plan_unverified',
         'Recheck '+action.name+where+' after the planned gear or passive changes. The remaining attribute total is not verified.',{targetLevel:action.level});
     }
   }
   const distinct=[...new Map(warnings.map(w=>[w.code+':'+w.message,w])).values()];
-  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length, prose,swapScope,
+  return {ok:distinct.length===0, blockRecommendations:distinct.length>0, checkedCount:actions.length,
     characterBaseline:{level:characterLevel,...(evaluatedGemSets.size===1?baselineForSet([...evaluatedGemSets][0]):current)},
     postChangeAttributes:post.values,
     attributesMeasured:!!measurement, warnings:distinct};

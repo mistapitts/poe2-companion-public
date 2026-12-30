@@ -1901,7 +1901,9 @@ test('RC11-03 the Hub verifies equipment on the selected coaching set instead of
   const wrong=await run(1,55);
   assert.ok(codesOf(wrong.result).includes('gear_unverified'));
   assert.doesNotMatch(wrong.result.answer,/This is a straight upgrade/i);
-  const correct=await run(2,87);
+  const onlySelected=await run(2,87);
+  assert.ok(codesOf(onlySelected.result).includes('gear_unverified'));
+  const correct=await askWithSims(t,{...ringPlan,own,answer,...ringMeasurements()});
   assert.deepEqual(codesOf(correct.result),[]);
   assert.match(correct.result.answer,/This is a straight upgrade/);
 });
@@ -2865,6 +2867,20 @@ test('R10-PARITY-03 gem upgrade tables use the target level, not unrelated numer
   assert.deepEqual((await hub.ask({build:own,question:'What are the costs?'})).verificationWarnings,[]);
 });
 
+// The ring is shared. Give the alternate set its own complete evidence so
+// the checks below isolate whether Set 1 also has to measure Arc.
+function ringMeasurements(arcGroupIndex) {
+  const simRequests=[1,2].map(weaponSet=>({...ringRequest,weaponSet,label:'Ring on set '+weaponSet}));
+  const simulationResults=simRequests.map(({weaponSet,label})=>{
+    const proof=positiveRingProof();
+    const skills=[...proof.skills.before];
+    if (weaponSet===2 && arcGroupIndex) skills.push({name:'Arc',enabled:true,socketGroupIndex:arcGroupIndex,metric:'DPS',value:100});
+    return {...proof,label,measuredWeaponSet:weaponSet,before:{...proof.before,weaponSet},after:{...proof.after,weaponSet},
+      skills:{before:skills,after:skills}};
+  });
+  return {simRequests,simulationResults};
+}
+
 test('R10-PARITY-04 inactive Arc does not invalidate a complete Set 1 ring measurement, but active Arc does',async t=>{
   const arcGroup=(attrs='',gemAttrs='')=>{
     const xml='<PathOfBuilding2><Build level="90" className="Witch" mainSocketGroup="1"/><Tree><Spec nodes="9928"/></Tree>'+
@@ -2880,12 +2896,11 @@ test('R10-PARITY-04 inactive Arc does not invalidate a complete Set 1 ring measu
   const duplicate=arcGroup();
   const legacyReceipt={...duplicate,weaponSets:[1,2],activeSkill:{...duplicate.activeSkill,weaponSets:[]}};
   assert.equal(legacyReceipt.gems[0].weaponSets,undefined,'An untagged duplicate must not revive the disabled primary');
-  const receipt=positiveRingProof();
-  const simulationResults=[{...receipt,measuredWeaponSet:1,before:{...receipt.before,weaponSet:1},after:{...receipt.after,weaponSet:1}}];
-  const simRequests=[{...ringRequest,weaponSet:1}];
   for (const [arc,expected] of [[null,false],[disabledGroup,false],[disabledGem,false],[legacyReceipt,false],
     [arcGroup('set1="false" set2="true" set3="false"'),false],
     [arcGroup('set1="true" set2="false" set3="false"'),true]]) {
+    const enabledOnSecond=arc?.weaponSets?.includes(2) && arc.activeSkill.weaponSets?.length!==0;
+    const {simRequests,simulationResults}=ringMeasurements(enabledOnSecond ? 5 : null);
     const own={...workerBuild,activeWeaponSet:1,skills:[...workerBuild.skills,...(arc?[arc]:[])]};
     const {result}=await askWithSims(t,{...ringPlan,own,simRequests,simulationResults});
     assert.equal(codesOf(result).includes('gear_unverified'),expected,JSON.stringify(arc));
@@ -3066,14 +3081,12 @@ test('RC16-05 saved snapshots and comparisons retain individual trigger-gem weap
 });
 
 test('RC16-06 duplicate trigger labels cannot revive an inactive gem or waive an active one',async t=>{
-  const receipt=positiveRingProof();
-  const simulationResults=[{...receipt,measuredWeaponSet:1,before:{...receipt.before,weaponSet:1},after:{...receipt.after,weaponSet:1}}];
-  const simRequests=[{...ringRequest,weaponSet:1}];
   for(const [attrs,requiresArc] of [
     ['enabled="true" set1="false" set2="true"',false],['enabled="true" set1="false" set2="false"',false],
     ['enabled="false" set1="true" set2="false"',false],['enabled="true" set1="true" set2="false"',true],
     ['enabled="true"',true],
   ]) {
+    const {simRequests,simulationResults}=ringMeasurements(attrs.includes('set2="true"') ? 3 : null);
     const src=parsePobXml(rc16TriggerXml(attrs),{overrideCharacterName:workerBuild.characterName}).skills[0];
     const group={...src,socketGroupIndex:3,triggeredSkills:[...new Set([...src.triggeredSkills,'Arc'])]};
     const own={...workerBuild,activeWeaponSet:1,skills:workerBuild.skills.map(g=>g.socketGroupIndex===3?group:g)};
@@ -3338,18 +3351,17 @@ test('RC17-05 only the target set Lab attributes can satisfy gem requirements an
 });
 
 test('RC17-06 a worker-style partial skills lookup cannot widen imported trigger restrictions',async t=>{
-  const simulated=positiveRingProof();
-  const proof={...simulated,measuredWeaponSet:1,before:{...simulated.before,weaponSet:1},after:{...simulated.after,weaponSet:1}};
   const skillRequest={kind:'query',queryType:'skills',label:'Trigger details',query:'Arc'};
   for(const [attrs,requiresArc] of [['set1="false" set2="true"',false],['set1="false" set2="false"',false],['set1="true" set2="false"',true]]) {
+    const {simRequests,simulationResults}=ringMeasurements(attrs.includes('set2="true"') ? 3 : null);
     const src=parsePobXml(rc16TriggerXml(attrs),{overrideCharacterName:workerBuild.characterName}).skills[0];
     const group={...src,socketGroupIndex:3};
     const own={...workerBuild,activeWeaponSet:1,skills:workerBuild.skills.map(x=>x.socketGroupIndex===3?group:x)};
     for (const projection of [undefined,null,[1,2]]) {
       const partial={...group,activeSkill:'Cast on Critical',gems:group.gems.map(gem=>gem.name==='Arc'?{...gem,weaponSets:projection}:gem)};
       const lookup={...skillRequest,ok:true,characterName:own.characterName,skills:[partial]};
-      const {result}=await askWithSims(t,{...ringPlan,own,simRequests:[{...ringRequest,weaponSet:1},skillRequest],
-        simulationResults:[proof,lookup]});
+      const {result}=await askWithSims(t,{...ringPlan,own,simRequests:[...simRequests,skillRequest],
+        simulationResults:[...simulationResults,lookup]});
       assert.equal(codesOf(result).includes('gear_unverified'),requiresArc,attrs+JSON.stringify(projection));
     }
   }
@@ -6430,19 +6442,101 @@ test('A measured ring raising Intelligence keeps the Spark summary, even with a 
 });
 
 test('A named stats query overrides selected Spark and rejects mislabeled damage',async t=>{
-  for (const measuredSkill of ['Arc','Spark']) {
-    const query={kind:'query',queryType:'stats',label:'Arc DPS',query:'Arc'};
+  for (const [skill,measuredSkill,enabled,accepted] of [
+    ['Arc','Arc',true,true],['Arc','Spark',true,false],['Arc','Spark',false,false],
+    ['Skeletal Sniper','Skeletal Sniper Minion',true,true],['Explosive Shot','Load Explosive Shot',true,true],
+  ]) {
+    const query={kind:'query',queryType:'stats',label:skill+' DPS',query:skill};
     const responses=[{...reply('Calculating.'),simRequests:[query]},reply('Measured Arc.')];
     const calls=[];
     const page=await openHero(t,{subTab:'coach',settings,builds:[savedBuild('Hero',{build:{
-      skills:[{index:1,enabled:true,activeSkill:{name:'Spark'}},{index:2,enabled:true,activeSkill:{name:'Arc'}}]}})],
+      skills:[{index:1,enabled:true,activeSkill:{name:'Spark'}},{index:2,enabled,activeSkill:{name:skill}}]}})],
       answers:{'POST /api/build/chat':()=>responses.shift(),'pob:engine-query':payload=>{
         calls.push(payload);
-        return {ok:true,queryType:'stats',measuredSkill,stats:{combinedDps:measuredSkill==='Arc'?25000:11000}};
+        return {ok:true,queryType:'stats',measuredSkill,stats:{combinedDps:accepted?25000:11000}};
       }}});
-    await ask(page,'How much damage does Arc deal?');
-    assert.equal(calls[0]?.exactSkill,'Arc');
-    assert.equal(page.sent('POST /api/build/chat').length,measuredSkill==='Arc'?2:1);
+    await ask(page,'How much damage does '+skill+' deal?');
+    assert.deepEqual(calls.map(call=>call.exactSkill),enabled?[skill]:[]);
+    assert.equal(page.sent('POST /api/build/chat').length,accepted?2:1);
     assert.doesNotMatch(page.text('build-coach-thread'),/11,?000/);
+  }
+});
+
+test('Repeated saved labels read both snapshots and leave the active sheet out of the prompt',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const hub=await makeHub(t,{catalog,savedSnapshot:characterName=>({...build,characterName,
+    stats:{combinedDps:characterName===catalog[0]?21000:9000}})});
+  for (const join of ['to','with','vs','versus']) for (const active of [
+    {skills:[],stats:{},equipped:{}},{stats:{combinedDps:99999}},
+  ]) {
+    const question='Compare my saved build ArdenVale '+join+' my saved build NoraVale';
+    const result=await hub.ask({question,build:{...build,characterName:catalog[0],...active}});
+    assert.notEqual(result.reason,'IMPORT_INCOMPLETE');
+    assert.deepEqual(hub.lookedUp.splice(0),catalog);
+    const prompt=promptOf(hub.calls.at(-1));
+    assert.match(prompt,/ArdenVale: DPS 21000[\s\S]*NoraVale: DPS 9000/);
+    assert.doesNotMatch(prompt,/99,?999/);
+  }
+});
+
+test('A pending Quick Skill by itself fails import preflight before dispatch',async t=>{
+  const hub=await makeHub(t);
+  for (const endpoint of ['/api/build/chat','/api/build/ask','/api/build/advise']) {
+    const response=await hub.post(endpoint,{question:'What should I improve?',build:{...build,level:82,
+      skills:[{pendingNoteOnly:true,activeSkill:{name:'Spark'}}]}});
+    assert.equal((await response.json()).reason,'IMPORT_INCOMPLETE');
+  }
+  assert.equal(hub.calls.length,0);
+});
+
+test('A saved-pair clarification drops the previous search request before provider dispatch',async t=>{
+  const catalog=['ArdenVale','NoraVale'];
+  const page=await openHero(t,{settings,builds:catalog.map(name=>savedBuild(name)),answers:{
+    'POST /api/build/chat':{...reply('Which content?'),clarifyingQuestions:[{question:'Focus?',quickReplies:['Bossing']}]},
+  }});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  await page.type('ask-input','Compare my saved builds ArdenVale and NoraVale. Search the web for Spark.');
+  await page.click('ask-send-btn');
+  await trusted(page,page.el('ask-chat-thread').querySelector('.ask-coach-qr-btn'));
+  const requests=page.sent('POST /api/build/chat');
+  assert.equal(requests.length,2);
+  assert.doesNotMatch(requests[1].question,/search the web/i);
+  assert.match(requests[1].question,/Bossing/);
+  const hub=await makeHub(t,{catalog,extraSettings:{geminiSearchGrounding:true}});
+  for (const body of requests) assert.equal((await hub.post('/api/build/chat',body)).status,200);
+  assert.ok(hub.calls[0].tools?.some(tool=>tool.google_search));
+  assert.equal(hub.calls[1].tools,undefined);
+});
+
+test('A characterless Local Agent reply replaces the pending comparison with Coach controls',async t=>{
+  const page=await openHero(t,{settings:{aiMode:'agent-inbox',checkLocalKbFirst:false,agentInboxDir:agentFolder(t)},
+    builds:['ArdenVale','NoraVale'].map(name=>savedBuild(name))});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  await page.type('ask-input','Compare my saved builds ArdenVale and NoraVale');
+  await page.click('ask-send-btn');
+  const inbox=page.app.agentInbox;
+  const [question]=inbox.listQuestions({feature:'buildCoach'});
+  assert.equal(question?.buildCard,'Saved Build Comparison');
+  assert.match(page.text('ask-chat-thread'),/Waiting for your local agent/i);
+  await agentReplies(page,()=>inbox.recordAnswer(question.id,{answer:'Check the two saves.',agentName:'Local'}));
+  const thread=page.el('ask-chat-thread');
+  assert.doesNotMatch(page.text('ask-chat-thread'),/Waiting for your local agent/i);
+  assert.equal(page.text('ask-chat-thread').split('Check the two saves.').length,2);
+  await trusted(page,thread.querySelector('.coach-correct-btn'));
+  await trusted(page,byText(page,'Flag wrong advice (save redacted report)'));
+  assert.match(page.text('ask-chat-thread'),/Copy redacted report/);
+});
+
+test('A swap in the summary or a question invalidates the gem waiver in the main response',async t=>{
+  const swap='Replace The Vertex with a rare helmet.', gem='Raise Elemental Weakness to level 18.';
+  const responses=[{answer:gem,recommendationSummary:swap},{answer:gem,clarifyingQuestions:[{question:swap.slice(0,-1)+'?'}]},
+    {answer:swap,recommendationSummary:gem},{answer:swap,clarifyingQuestions:[{question:gem}]}];
+  const hub=await makeHub(t,{response:n=>responses[n-1]});
+  const own={...build,level:82,stats:{int:110,dex:100,str:80},skills:[rc13Curse(78,137)],
+    equipped:{Helmet:{name:'The Vertex',mods:['Skill Gems have no Attribute Requirements']}}};
+  for (const response of responses) {
+    const result=await hub.ask({question:'What should I change?',build:own});
+    assert.ok(result.verificationWarnings.some(w=>w.code==='gem_attribute_shortfall' && w.required===137 && w.available===110),
+      JSON.stringify({response,warnings:result.verificationWarnings}));
   }
 });

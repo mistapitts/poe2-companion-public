@@ -997,7 +997,8 @@ test('Reading revision 18 keeps saved measurements and clears only missing attri
 
 test('A single set tag cannot hide a regression or a missing measurement for shared equipment',()=>{
   const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
-  for (const slot of ['Ring 1','Ring 2','Amulet','Helmet','Body Armour','Gloves','Boots','Belt']) {
+  for (const slot of ['Ring 1','Ring 2','Amulet','Helmet','Body Armour','Gloves','Boots','Belt',
+    'Arm 1','Arm 2','Leg 1','Leg 2','Tree Jewel 9928','Jewel 31','Charm 1','Flask 1',"Prospero's Coin 1"]) {
     const swap={kind:'gear_swap',slot,itemName:'New Piece',fromName:'Old Piece'};
     const first=measuredPlan(150,[swap]), loss=measuredPlan(150,[swap],{fireRes:35},2);
     const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:first.before,equipped:{[slot]:{name:swap.fromName}}};
@@ -1100,4 +1101,124 @@ test('Warcries and triggered spells give no melee hit, but a self-used Meta stri
   assert.equal(status('Hand of Chayula',tags),'met_by_build_source');
   assert.equal(status('Hand of Chayula',[]),'met_by_build_source');
   assert.equal(status('Hand of Chayula',tags,{triggeredBy:'Cast on Critical'}),'no_source_found');
+});
+
+test('Skills and passive assignments require measurements even with empty alternate hands',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const swap={kind:'gear_swap',slot:'Ring 1',itemName:'New Piece',fromName:'Old Piece',weaponSet:1};
+  const proof=measuredPlan(150,[swap]);
+  for (const evidence of [
+    {skills:[{activeSkill:{name:'Spark',weaponSets:[1,2]}}]},
+    {skills:[{activeSkill:{name:'Spark'},weaponSets:[1,2]}]},
+    {skillGroups:[{gems:[{name:'Spark',weaponSets:[2]}]}]},
+    {passiveWeaponSets:{9928:[2]}},{passives:{weaponSetNodes:{2:[9928]}}},
+    {allocatedPassives:[{id:9928,weaponSets:[2]}]},
+  ]) {
+    const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:proof.before,equipped:{'Ring 1':{name:swap.fromName}},...evidence};
+    const result=verify({build,changes:[swap],whatIfResults:[proof]});
+    assert.ok(result.warnings.some(w=>w.code==='gear_unverified'),JSON.stringify(evidence));
+  }
+});
+
+test('A lost attribute waiver applies to every field regardless of display order',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const build={characterName:'Hero',level:82,activeWeaponSet:1,stats:{int:110,str:80,dex:100},
+    equipped:{Helmet:{name:'The Vertex',mods:['Skill Gems have no Attribute Requirements']}},
+    skills:[{socketGroupIndex:1,activeSkill:{name:'Elemental Weakness',level:9,
+      requirementsByLevel:[{level:18,reqLevel:78,reqInt:137,reqDex:0,reqStr:0}]}}]};
+  const swap='Replace The Vertex with a rare helmet.', gem='Raise Elemental Weakness to level 18.';
+  for (const fields of [
+    {answer:swap,recommendationSummary:gem},{answer:gem,recommendationSummary:swap},
+    {answer:gem,clarifyingQuestions:[{question:swap.slice(0,-1)+'?'}]},
+    {answer:swap,clarifyingQuestions:[{question:gem}]},
+    {answer:'Review.',recommendationSummary:gem,clarifyingQuestions:[{question:swap}]},
+    {answer:'Review.',recommendationSummary:swap,changes:[{kind:'gem_level',gemName:'Elemental Weakness',targetLevel:18}]},
+  ]) for (const options of [{answer:fields},fields]) {
+    const result=verify({build,...options});
+    assert.equal(result.blockRecommendations,true);
+    assert.ok(result.warnings.some(w=>w.code==='gem_attribute_shortfall' && w.required===137 && w.available===110),
+      JSON.stringify({fields,warnings:result.warnings}));
+  }
+});
+
+test('Repeated singular catalog labels select both saves even when the first character is active',()=>{
+  const names=['ArdenVale','NoraVale'];
+  for (const join of ['to','with','vs','vs.','versus','against','and']) {
+    const q='Compare my saved build ArdenVale '+join+' my saved build NoraVale';
+    for (const reader of [matcher,ui]) assert.deepEqual(reader.findMentionedSavedBuilds(q,names),names,q);
+    assert.equal(matcher.comparesTwoSaves(q,names,names[0]),true,q);
+  }
+});
+
+test('Totems operate their socketed attacks, while an independent melee strike still counts',()=>{
+  const {buildConditionSatisfactionSummary:check}=require('../hub/coach-context');
+  const quake={name:'Earthquake',tags:['Attack','Melee']};
+  const totem={name:'Ancestral Warrior Totem',tags:['Totem','Attack','Melee','Meta']};
+  const status=skills=>check({activeWeaponSet:1,passiveNodes:[12822],skills})[0].status;
+  for (const activeSkill of [totem,quake]) {
+    const group={activeSkill,gems:[totem,quake],otherActiveGems:[quake]};
+    assert.equal(status([group]),'no_source_found');
+    assert.equal(status([group,{activeSkill:{name:'Hand of Chayula',tags:['Attack','Melee','Meta']}}]),'met_by_build_source');
+  }
+});
+
+test('Named stat queries recognize enabled PoB effects and reject disabled groups and unrelated measurements',()=>{
+  const {skillQueryTarget:target}=require('../overlay/renderer/ask-routing');
+  const skills=[{activeSkill:{name:'Spark'}},{enabled:false,activeSkill:{name:'Arc'}},{activeSkill:{name:'Arc',enabled:false}}];
+  assert.equal(target(skills,'Arc').disabled,true);
+  assert.equal(target([{activeSkill:'Arc',gems:[{name:'Arc',enabled:false}]}],'Arc').disabled,true);
+  assert.equal(target([{activeSkill:{name:'Arc',weaponSets:[]},gems:[{name:'Arc'}]}],'Arc').disabled,true);
+  assert.equal(target([...skills,{activeSkill:{name:'Arc'}}],'Arc').count,1);
+  for (const [name,measuredSkill] of [['Skeletal Sniper','Skeletal Sniper Minion'],['Explosive Shot','Load Explosive Shot'],
+    ['Explosive Shot','Reload Explosive Shot'],['Shockwave','Shockwave Totem']]) {
+    const selection=target([...skills,{activeSkill:{name}}],name);
+    assert.equal(selection.count,1);
+    assert.ok(selection.matches({measuredSkill}));
+    assert.ok(target([{activeSkill:{name:measuredSkill}}],name).matches({measuredSkill:name}));
+    assert.ok(!selection.matches({measuredSkill:'Spark'}));
+  }
+});
+
+test('Partial player stats retain measured zeroes and omit missing defenses from analysis and comparisons',()=>{
+  const {parsePobXml,analyzeBuild,summarizeBuildForAi,getEffectiveActResistances}=require('../hub/pob-parser');
+  const parse=rows=>parsePobXml('<PathOfBuilding2><Build level="82" className="Monk">'+rows+'</Build></PathOfBuilding2>');
+  const partial=parse('<PlayerStat stat="Life" value="2510"/><PlayerStat stat="FireResist" value="73"/>'+
+    '<PlayerStat stat="Spirit" value=""/><PlayerStat stat="ChaosResist"/>');
+  for (const key of ['totalEhp','energyShield','chaosRes','coldRes','lightningRes','spirit','combinedDps'])
+    assert.equal(partial.stats[key],null,key);
+  assert.equal(getEffectiveActResistances(partial).coldRes,null);
+  const empty=parse(''), analysis=analyzeBuild(partial);
+  for (const sheet of [partial,empty]) assert.doesNotMatch(JSON.stringify(analyzeBuild(sheet).bottlenecks),
+    /Low Life \+ ES Pool|Low Chaos Resistance|Missing Free Campaign Permanent Spirit|(?:Cold|Lightning) Resistance Uncapped/);
+  assert.doesNotMatch(summarizeBuildForAi(partial,analysis),/=(?:null|undefined)|-60%|EHP=0/);
+  const {text}=matcher.diffBuildsForCoach(partial,empty,'ArdenVale','NoraVale');
+  assert.match(text,/Life 2510, Fire res 73%/);
+  assert.doesNotMatch(text,/EHP 0|ES 0|Spirit 0|-60%|Chaos res 0%/);
+  const zero=parse('<PlayerStat stat="ChaosResist" value="0"/><PlayerStat stat="Spirit" value="0"/>');
+  assert.equal(zero.stats.life,null);
+  assert.match(JSON.stringify(analyzeBuild(zero).bottlenecks),/Low Chaos Resistance/);
+  assert.match(summarizeBuildForAi(zero,{}),/Chaos 0%/);
+});
+
+test('Read-only legacy XML upgrades never restore placeholder defenses',async t=>{
+  const electron=require.resolve('electron'), prior=require.cache[electron];
+  require.cache[electron]={exports:{}};
+  const {Pob2Bridge}=require('../overlay/pob-bridge');
+  if (prior) require.cache[electron]=prior; else delete require.cache[electron];
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'coach-legacy-'));
+  const bridge=new Pob2Bridge({userDataDir:dir});
+  t.after(()=>{bridge.dispose();fs.rmSync(dir,{recursive:true,force:true});});
+  for (const partial of [false,true]) {
+    const rawXml='<PathOfBuilding2><Build level="82" className="Witch">'+
+      (partial?'<PlayerStat stat="Life" value="2510"/><PlayerStat stat="FireResist" value="0"/>':'')+'</Build></PathOfBuilding2>';
+    const file=bridge.saveBuild({characterName:'ArdenVale',level:82,parserVersion:18,parserRevision:18,rawXml,
+      stats:{totalEhp:0,energyShield:0,spirit:0,fireRes:0,coldRes:-60,lightningRes:-60,chaosRes:0},skills:[],equipped:{}});
+    const before=fs.readFileSync(file,'utf8');
+    const saved=bridge.readCoachSavedBuild('ArdenVale');
+    assert.equal(saved.stats.fireRes,partial?0:null);
+    for (const field of ['totalEhp','energyShield','spirit','coldRes','lightningRes','chaosRes']) assert.equal(saved.stats[field],null,field);
+    const {text}=matcher.diffBuildsForCoach(saved,{},'Other','ArdenVale');
+    assert.doesNotMatch(text,/EHP 0|ES 0|Spirit 0|-60%|Chaos res 0%/);
+    assert.equal(fs.readFileSync(file,'utf8'),before);
+  }
 });

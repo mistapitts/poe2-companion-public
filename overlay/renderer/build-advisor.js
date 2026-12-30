@@ -702,7 +702,7 @@
         if (!single) return null;
         const start=single.index+single[0].length;
         const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
-        const join=/\s+(?:vs\.?|versus|and)\s+/i.exec(tail);
+        const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+)?/i.exec(tail);
         if (!join) return null;
         const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
         const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);
@@ -881,6 +881,15 @@
       const names=findMentionedSavedBuilds(question,bState.status?.savedBuilds || [],
         {currentBuildNames:currentCoachBuildNames(bState.build)});
       return comparesTwoSaves(question,names,bState.build?.characterName) ? names : [];
+    }
+
+    // Carry only the two catalog operands into a new turn. The original
+    // question may contain unrelated instructions or consent to a web search.
+    function savedPairClarification(original,reply) {
+      const pair=savedPairNames(original);
+      if (pair.length!==2) return '';
+      const question='Compare my saved builds '+pair.join(' vs. ')+'.\nClarification: '+reply;
+      return JSON.stringify(savedPairNames(question))===JSON.stringify(pair) ? question : '';
     }
 
     function savedCoachNameHints(question, build) {
@@ -6960,29 +6969,17 @@
               } else if (kind === 'query' && api.pobEngineQuery) {
                 const qType = simSchema.normalizeQueryType(sr.queryType);
                 const isCompositeSkillLabel = (val) => typeof val === 'string' && /→|->|,/.test(val);
-                const countMatchingEnabledGroups = (targetName) => {
-                  const tLow = targetName.toLowerCase();
-                  const skillsList = Array.isArray(turnBuild?.skills) ? turnBuild.skills : [];
-                  let count = 0;
-                  for (const grp of skillsList) {
-                    if (!grp || grp.enabled === false || grp.pendingNoteOnly) continue;
-                    const names = [
-                      ...(grp.activeSkill?.enabled === false ? [] : [grp.displayName, grp.displayLabel, grp.name]),
-                      ...[grp.activeSkill, ...(grp.gems || []), ...(grp.otherActiveGems || []), ...(grp.triggeredSkills || [])]
-                        .filter(g => g && !g.isSupport && g.enabled !== false)
-                        .flatMap(g => [g, g.name, g.displayName, g.grantedEffect?.name]),
-                    ];
-                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === tLow)) count += 1;
-                  }
-                  return count;
-                };
+                const countMatchingEnabledGroups = name => window.POE2_ASK_ROUTING.skillQueryTarget(turnBuild.skills,name).count;
                 // A named stats request must bypass the UI selection, including
                 // when several groups share the name. Let PoB measure the exact skill.
                 const statsName = qType === 'stats' && typeof sr.query === 'string' ? sr.query.trim() : '';
-                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() && !isCompositeSkillLabel(sr.exactSkill)
-                  ? sr.exactSkill.trim()
-                  : qType === 'stats' && typeof sr.skill === 'string' && sr.skill.trim() ? sr.skill.trim()
-                  : statsName && countMatchingEnabledGroups(statsName) > 0 ? statsName : '';
+                const explicitName = typeof sr.exactSkill === 'string' && !isCompositeSkillLabel(sr.exactSkill)
+                  ? sr.exactSkill.trim() : '';
+                const requestedName = explicitName || (qType==='stats' && typeof sr.skill==='string' && sr.skill.trim());
+                const statsTarget = qType==='stats' && (requestedName || statsName) &&
+                  window.POE2_ASK_ROUTING.skillQueryTarget(turnBuild.skills,requestedName || statsName);
+                if (statsTarget?.disabled) throw new Error('The requested skill is disabled on this build.');
+                const explicitExact = requestedName || (statsTarget?.count ? statsName : '');
                 const hasExplicitNumericGroup = (Number.isInteger(Number(sr.skillGroupIndex)) && Number(sr.skillGroupIndex) >= 1) ||
                   (Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
                     if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
@@ -7029,9 +7026,7 @@
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
                 if (qType==='stats' && exactSkill && qRes?.ok) {
-                  const target = exactSkill.toLowerCase().replace(/\s*\(group\s+\d+\)$/, '');
-                  const measured = String(qRes.measuredSkill || '').trim().toLowerCase().replace(/\s*\(group\s+\d+\)$/, '');
-                  if (!measured || measured !== target && qRes.matchedTrigger?.toLowerCase() !== target)
+                  if (!statsTarget.matches(qRes))
                     throw new Error('Local PoB2 did not measure the requested skill.');
                 }
                 simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query',
@@ -8658,7 +8653,7 @@
         // another character's history, memory, Lab results or simulations.
         if (!bState.build && (!answeringFor || answeringFor.savedPairQuestion)) {
           const original=answeringFor?.savedPairQuestion;
-          const question=original && !useCouncilOverride ? original+'\nClarification: '+message : message;
+          const question=original && !useCouncilOverride ? savedPairClarification(original,message) : message;
           const savedBuildNames=savedPairNames(question);
           if (savedBuildNames.length!==2 || refusesOffPcData(question) ||
               original && JSON.stringify(savedBuildNames)!==JSON.stringify(savedPairNames(original)))

@@ -51,5 +51,42 @@
 
   const supportsSnapshot = question => needsCharacterMath(question) && SNAPSHOT_STAT.test(question) &&
     !/\b(?:swaps?|if i|equip|unallocate|remove|would|change|replace|ward|leech|regen\w*|enough)\b/i.test(question);
-  return { route, isGeneralQuestion, isBuildComparison, needsCoachAdvice, needsCharacterMath, supportsSnapshot };
+  // The socketed gem and its PoB granted effect can have different names.
+  // Keep aliases scoped to the matching gem, never an unrelated group member.
+  function skillQueryTarget(skills, requested) {
+    const key=value=>typeof value==='string' ? value.normalize('NFKC').trim().toLowerCase()
+      .replace(/[’‘']/g,'').replace(/\s+/g,' ').replace(/\s*\(\s*group\s+\d+\s*\)$/,'')
+      .replace(/^(?:re)?load /,'').replace(/ (?:minion|totem|trap)$/,'') : '';
+    const target=key(requested);
+    const index=/\(\s*group\s+(\d+)\s*\)\s*$/i.exec(requested || '')?.[1];
+    const aliases=new Set([target]);
+    let disabled=false, count=0;
+    for (const group of Array.isArray(skills) ? skills : []) {
+      if (!group || group.pendingNoteOnly || index && Number(group.index ?? group.socketGroupIndex)!==Number(index)) continue;
+      let enabled=false, disabledMatch=false;
+      const matches=(gem,labels=[])=>{
+        // A duplicate display or trigger label cannot re-enable a disabled socket.
+        if (gem?.isSupport || disabledMatch) return;
+        const names=[gem,gem?.name,gem?.displayName,gem?.grantedEffect?.name,gem?.grantedEffect,...labels].map(key).filter(Boolean);
+        if (!names.includes(target)) return;
+        if (group.enabled===false || gem?.enabled===false || Array.isArray(gem?.weaponSets) && !gem.weaponSets.length ||
+            Array.isArray(group.weaponSets) && !group.weaponSets.length) { disabledMatch=true; disabled=true; return; }
+        enabled=true;
+        for (const name of names) aliases.add(name);
+      };
+      const rows=[group.activeSkill,...[group.gems,group.otherActiveGems,group.triggeredSkills].flatMap(list=>Array.isArray(list)?list:[])];
+      for (const gem of rows) if (gem && typeof gem==='object') matches(gem);
+      if (!enabled) {
+        matches(group.activeSkill,[group.displayLabel,group.displayName,group.name]);
+        for (const gem of rows) if (typeof gem==='string') matches(gem);
+      }
+      if (enabled) count++;
+    }
+    return {count,disabled:disabled && !count,matches(result) {
+      const measured=key(result?.measuredSkill);
+      return Boolean(target && measured) && (aliases.has(measured) || key(result.matchedTrigger)===target);
+    }};
+  }
+
+  return { skillQueryTarget, route, isGeneralQuestion, isBuildComparison, needsCoachAdvice, needsCharacterMath, supportsSnapshot };
 });

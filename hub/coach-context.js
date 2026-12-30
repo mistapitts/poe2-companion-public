@@ -593,13 +593,13 @@ function buildConditionSatisfactionSummary(build, gamePack = pack, verifiedScans
   // A self-used strike can itself trigger socketed effects.
   const tagsOf=gem=>new Set([...knownSkillTags(typeof gem==='string'?gem:gem?.name),...array(gem?.tags)].map(nameKey));
   const directMelee=tags=>tags.has('attack') && tags.has('melee') && !tags.has('warcry');
-  const triggerOnly=tags=>tags.has('meta') && !directMelee(tags);
+  const proxySkill=tags=>tags.has('totem') || tags.has('meta') && !directMelee(tags);
   const excludedGroup=group=>group?.pendingNoteOnly===true || group?.isMetaGroup===true ||
     group?.triggered===true || group?.triggeredBy ||
     [group?.activeSkill,...array(group?.gems),...array(group?.otherActiveGems)].some(gem=>
       gem?.enabled!==false && !gem?.isSupport && onWeaponSet(gem,weaponSet) &&
       (/^cast on\b/i.test(typeof gem==='string'?gem:gem?.name) ||
-        triggerOnly(tagsOf(gem))));
+        proxySkill(tagsOf(gem))));
   const triggeredGem=(group,gem)=>{
     const name=nameKey(typeof gem==='string'?gem:gem?.name);
     return gem?.triggeredBy || !gamePack.wordingRules.isSelfUsed(gem) ||

@@ -475,7 +475,7 @@ function pluralSavedTargets(text,savedBuildNames) {
     if (!single) return null;
     const start=single.index+single[0].length;
     const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
-    const join=/\s+(?:vs\.?|versus|and)\s+/i.exec(tail);
+    const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+)?/i.exec(tail);
     if (!join) return null;
     const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
     const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);

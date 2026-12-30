@@ -4019,10 +4019,11 @@ function removeAskChatMessageByOptimisticId(optimisticId, { wasNearBottom } = {}
 function updateAskChatMessage(isWanted, changes, { wasNearBottom } = {}) {
   const store = loadAskChatStore();
   const message = [...store.active, ...store.archived].find((m) => m && isWanted(m));
-  if (!message) return;
+  if (!message) return null;
   Object.assign(message, changes);
-  saveAskChatStore(store);
+  const saved = saveAskChatStore(store);
   renderAskChatThread({ wasNearBottom });
+  return saved;
 }
 
 // The archived answers, each with the question it belongs to as far as that is known. An answer of the player's own
@@ -4711,7 +4712,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         const verificationWarnings=verification?.verificationWarnings ||
           (res.verificationWarnings?.length ? [{code:'unstructured_advice'}] : []);
         if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId }, { wasNearBottom: coachWasNearBottom });
-        appendAskChatMessage({
+        const coachMessage = {
           role: 'assistant',
           badge: '⚔️ Build Coach',
           meta: res.modelLabel || 'Build Coach',
@@ -4738,7 +4739,11 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           sources: res.sources,
           sourceQuestionId: filedId,
           ...coachAgentAnswers.get(filedId),
-        }, { force: coachWasNearBottom, wasNearBottom: coachWasNearBottom });
+        };
+        // An immediate agent reply can arrive before the filing response.
+        const alreadyShown = filedId && coachAgentAnswers.has(filedId) &&
+          updateAskChatMessage(m=>m.role==='assistant' && m.sourceQuestionId===filedId,coachMessage)!==null;
+        if (!alreadyShown) appendAskChatMessage(coachMessage, { force: coachWasNearBottom, wasNearBottom: coachWasNearBottom });
         if (!filedId) {
           notifyAiResponseReady({
             badge: '⚔️ Build Coach Replied',
@@ -5777,13 +5782,23 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
 const coachAgentAnswers = new Map();
 
 // A Build Coach question that was asked in the Ask AI chat waits there for its answer, too.
-function showCoachAnswerInAsk(rec, { questionId, versionKey }) {
+function showCoachAnswerInAsk(rec, { questionId, versionKey, fallback = false, isReplay = false }) {
   const check=window.POE2_BUILD_COACH_BRIDGE?.verificationEvidence?.(rec);
   const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey,
+    modelLabel:rec.agentName || 'Local AI Agent',verificationPreview:check?.verificationPreview,
     verificationWarnings:check?.verificationWarnings || [], coachReply:true, pendingLocalAgent:false,
     ...(check?.coachBugBundle ? {coachBugBundle:check.coachBugBundle} : {}) };
-  coachAgentAnswers.set(questionId, answer);
-  updateAskChatMessage((m) => m.role === 'assistant' && m.sourceQuestionId === questionId, answer);
+  if (questionId) coachAgentAnswers.set(questionId, answer);
+  const saved = questionId ? updateAskChatMessage(m=>m.role==='assistant' && m.sourceQuestionId===questionId,answer) : null;
+  if (!fallback) return saved;
+  const stored = saved ?? appendAskChatMessage({
+    role:'assistant', badge:'⚔️ Build Coach', sourceQuestionId:questionId || undefined, ...answer,
+  }, { force:!isReplay });
+  if (!isReplay) notifyAiResponseReady({
+    badge:'⚔️ Build Coach Replied', meta:answer.modelLabel, targetTab:'ask',
+    preview:answer.verificationWarnings.length ? answer.verificationPreview || 'Check Build Coach before making these changes.' : rec.tldr || rec.answer,
+  });
+  return stored;
 }
 
 // Every reply from the player's own agents goes through here, whether it arrives live or is picked up later. Quick
@@ -5802,12 +5817,17 @@ async function deliverAgentAnswer(rec, { isReplay = false } = {}) {
   const isCoachReply = !isFeatureReply
     && (rec.feature === 'buildCoach' || String(rec.zone || '').trim().toLowerCase() === 'build coach');
   let isStored = false;
-  if (isCoachReply) isStored = await bridge?.receiveLocalAgentAnswer(rec, { isReplay });
-  else if (isFeatureReply && hasOwner) isStored = await bridge?.receiveFeatureAgentAnswer(rec, { isReplay });
+  if (isCoachReply) {
+    // A characterless comparison lives solely in Ask. Replace the pending
+    // Coach entry by ID before attempting any saved character chat lookup.
+    const ask=questionId && !hasOwner && loadAskChatStore();
+    const inAsk=ask && [...ask.active,...ask.archived]
+      .some(m=>m?.role==='assistant' && m.sourceQuestionId===questionId && m.savedPairQuestion);
+    const inCoach = inAsk ? null : await bridge?.receiveLocalAgentAnswer(rec,{isReplay});
+    const inThread = showCoachAnswerInAsk(rec,{questionId,versionKey,isReplay,fallback:inCoach==null});
+    isStored = inCoach ?? inThread;
+  } else if (isFeatureReply && hasOwner) isStored = await bridge?.receiveFeatureAgentAnswer(rec, { isReplay });
   else isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
-  // A coach reply that belongs to no coach chat is still shown.
-  if (isCoachReply && isStored === null) isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
-  else if (isCoachReply && questionId) showCoachAnswerInAsk(rec, { questionId, versionKey });
 
   if (!isStored) {
     if (!isReplay) {

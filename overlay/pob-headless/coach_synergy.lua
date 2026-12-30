@@ -388,8 +388,11 @@ local function equippedAppliers(build, activeSet, expired)
       local triggered = group.triggeredBy or group.triggered or group.isMetaGroup or group.pendingNoteOnly
       for _, link in ipairs(group.gemList or {}) do
         local data = link.gemData
-        if data and gemActiveOnWeaponSet(link) and
-            ((data.tags and (data.tags.meta or data.tags.Meta) and not directMelee(data.tags)) or tostring(data.name):lower():match("^cast on%s")) then
+        local tags = data and data.tags or {}
+        -- A totem performs its socketed attacks, even when the totem gem itself has melee tags.
+        if data and not (data.grantedEffect and data.grantedEffect.support) and gemActiveOnWeaponSet(link) and
+            (tags.totem or tags.Totem or ((tags.meta or tags.Meta) and not directMelee(tags)) or
+              tostring(data.name):lower():match("^cast on%s")) then
           triggered = true
           break
         end
