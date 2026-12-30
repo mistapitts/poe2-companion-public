@@ -321,8 +321,11 @@
     const KEEP_SAVES_LOCAL=new RegExp(String.raw`\bkeep\s+(?:(?:any|all|of|my|our|the|saved)\s+)*(?:saves?|builds?|characters?|snapshots?)(?:\s+data)?\s+`+LOCAL_DESTINATION,'i');
     const DENIED_TRANSFER=String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`;
     const ACTIVE_BUILD=String.raw`(?:my|our|this|the)\s+(?:(?:current|active|personal)\s+)?(?:build|character)\b`;
-    const EXTERNAL=String.raw`(?:(?:to|with)\s+(?:the\s+)?(?:ai|provider|model|cloud|server|internet|gemini|claude|openai)|externally|online|(?:off|outside)\s+`+LOCAL_DEVICE+String.raw`)\b`;
-    const NO_DATA_TRANSFER=new RegExp(DENIED_TRANSFER+'(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+String.raw`\s+`+EXTERNAL+')','i');
+    // "My build" can stand alone or precede a destination. Leave a named
+    // exclusion such as "my build Flame" to the saved-name filter.
+    const TRANSFER_SUBJECT=String.raw`(?:my|our|this|the)\s+(?:current|active|personal)\s+(?:build|character)\b`+
+      '|'+ACTIVE_BUILD+String.raw`(?=\s*(?:$|[.!?,;:]|\b(?:to|with|off|outside|externally|online|anywhere|ever|please|and|or|but)\b))`;
+    const NO_DATA_TRANSFER=new RegExp(DENIED_TRANSFER+'(?:'+PERSONAL_DATA+'|'+TRANSFER_SUBJECT+')','i');
     const PRIVATE_SUBJECT='(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+')';
     const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PRIVATE_SUBJECT+String.raw`\s+`+LOCAL_DESTINATION,'i');
     const MUST_STAY=new RegExp(String.raw`\b`+PRIVATE_SUBJECT+String.raw`\s+(?:(?:should|must|shall|will|has to|needs to)\s+)?(?:stays?|remains?|be kept)\s+`+LOCAL_DESTINATION,'i');
@@ -550,9 +553,16 @@
     }
 
     // Questions can put the metric before the two operands or after them.
-    function savedQuestionPair(text) {
-      const named=/\bwhich\s+of\s+(?:(?:my|our|the)\s+)?saved\s+(?:builds|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
+    function savedQuestionPair(text,savedBuildNames) {
+      const named=/\bwhich\s+(?:of\s+)?(?:(?:my|our|the)\s+)?saved\s+(?:builds?|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
       if (named) return named.slice(1).map(name=>name.trim());
+      // A label on each side fixes the two operands before resolution, even
+      // without a leading "compare". Quoted names may contain a connector.
+      if (/\bsaved\s+(?:build|character|save)\s+/i.test(text)) {
+        const masked=maskSavedLabels(text,savedBuildNames);
+        const repeated=/\bsaved\s+(?:build|character|save)\s+([^.!?;,\u0000]+?)\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+([^.!?;,\u0000]+)/id.exec(masked);
+        if (repeated) return repeated.indices.slice(1).map(([start,end])=>text.slice(start,end).trim());
+      }
       const either=/^\s*is\s+([^,?!;:\u0000]+?)\s+or\s+([^,?!;:\u0000]+?)\s+(?:stronger|better)\b/i.exec(text);
       if (!either || either.slice(1).some(name=>coachSkillNames.has(coachComparisonName(name)) || GAME_TERM.test(name))) return null;
       return either.slice(1);
@@ -669,7 +679,7 @@
       const scoped=withoutCombatMatchup(comparisonText(text,savedBuildNames));
       if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
       // A named exclusion clarifies a comparison; it never initiates a read by itself.
-      return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped));
+      return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped,savedBuildNames));
     }
 
     // Defer a possible named exclusion until the desktop can check its catalog.
@@ -703,13 +713,12 @@
       const masked=maskSavedLabels(text,savedBuildNames);
       const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
       if (!markers.length) {
-        // A singular label starts a pair only when BOTH operands are complete
-        // catalog names. Otherwise retain ordinary single-target matching.
+        // One label with an unqualified tail still needs two exact names.
         const single=/\bsaved\s+(?:build|character|save)\s+/i.exec(masked);
         if (!single) return null;
         const start=single.index+single[0].length;
         const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
-        const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+)?/i.exec(tail);
+        const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+/i.exec(tail);
         if (!join) return null;
         const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
         const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);
@@ -737,13 +746,37 @@
       return [...found];
     }
 
+    // Keep an unresolved, explicitly requested second save distinct from a
+    // one-save comparison against the current character.
+    function missingSavedTarget(question,names) {
+      const {text,excluded}=savedBuildReferences(question);
+      if (excluded.length || !hasSavedBuildReferenceIntent(question,{savedBuildNames:names})) return '';
+      const asked=comparisonText(text,names);
+      const questionPair=savedQuestionPair(asked,names);
+      const slots=[];
+      if (questionPair) {
+        for (const slot of questionPair) slots.push({slot,resolved:wholeSavedLabels(slot,names)});
+        if (!EXPLICIT_SAVE.test(asked) && !slots.some(row=>row.resolved.length)) return '';
+      } else {
+        if (!DIRECT_COMPARISON.test(asked) ||
+            savedComparisonParts(asked).some(part=>Number.isFinite(part.subjectStart))) return '';
+        pluralSavedTargets(asked,names,slots);
+      }
+      if (slots.length!==2) return '';
+      const missing=slots.find(row=>!row.resolved.length)?.slot;
+      if (!missing) return '';
+      const original=question.normalize('NFKC');
+      const at=original.toLowerCase().indexOf(missing);
+      return at<0 ? missing : original.slice(at,at+missing.length);
+    }
+
     function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=[]}={}) {
       if (!hasSavedBuildReferenceIntent(question,{currentBuildNames,savedBuildNames})) return [];
       const {text,excluded}=savedBuildReferences(question);
       const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
       const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
       const asked=comparisonText(text,savedBuildNames);
-      const questionPair=savedQuestionPair(asked);
+      const questionPair=savedQuestionPair(asked,savedBuildNames);
       if (questionPair) return [...new Set(questionPair.flatMap(slot=>wholeSavedLabels(slot,savedBuildNames)))].filter(name=>!refused.has(name));
       const targets=pluralSavedTargets(asked,savedBuildNames);
       if (targets) return targets.filter(name=>!refused.has(name));
@@ -869,11 +902,11 @@
       if (names.length!==2) return false;
       const {text}=savedBuildReferences(question);
       const clause=maskSavedLabels(text,names);
-      return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text)!=null) &&
+      return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text,names)!=null) &&
         !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
         !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
         (!active || !matchSavedBuildNames(clause,[active]).length ||
-          pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text)));
+          pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text,names)));
     }
 
     // Slim Mode defers the full status and engine refresh until Build Advisor opens.
@@ -891,6 +924,16 @@
       const names=findMentionedSavedBuilds(question,bState.status?.savedBuilds || [],
         {currentBuildNames:currentCoachBuildNames(bState.build)});
       return comparesTwoSaves(question,names,bState.build?.characterName) ? names : [];
+    }
+
+    // Keep unresolved names out of lookup hints. The Hub can report a
+    // missing operand without receiving an active character or its history.
+    function savedPairRequest(question) {
+      const names=savedPairNames(question);
+      if (names.length===2) return {names};
+      const catalog=bState.status?.savedBuilds || [];
+      if (!missingSavedTarget(question,catalog)) return null;
+      return {names:findMentionedSavedBuilds(question,catalog),missing:true};
     }
 
     // Carry only the two catalog operands into a new turn. The original
@@ -1025,6 +1068,16 @@
       } catch { return false; }
     }
 
+    // The open character owns the chat thread, not a comparison's habits.
+    // Recheck the catalog so a renamed or missing save cannot redirect a note.
+    function comparisonHabitTarget(message,reason) {
+      const names=savedPairNames(message.savedPairQuestion);
+      if (names.length!==2 || message.savedPairNames &&
+          JSON.stringify(message.savedPairNames)!==JSON.stringify(names)) return '';
+      const matched=matchSavedBuildNames(reason,names,true);
+      return matched.length===1 ? matched[0] : '';
+    }
+
     function showCoachCorrection(button, message) {
       if (!message || message.role!=='assistant' || message.pendingLocalAgent) return;
       const panel=button.closest('.coach-msg')?.querySelector('.coach-correction-panel');
@@ -1061,9 +1114,11 @@
           btn.classList.toggle('btn-secondary', btn !== activeBtn);
         }
       };
+      const comparison=Boolean(message.savedPairQuestion);
       const optHabit = coachChoice('Remember my playstyle (this character)',()=>{
           markActiveOption(optHabit);
           fields.textContent=''; note.textContent='';
+          if (comparison) note.textContent='Name exactly one of the two saved builds in your note.';
           const text=input('What do you do in play?', 'textarea',320);
           const tag=input('Related skill or notable (optional)', 'input',90);
           const kind=document.createElement('select');
@@ -1074,12 +1129,16 @@
           }
           fields.append(kind);
           const save=coachChoice('Save for this character',async()=>{
-            const mismatch=findAnswerMismatch(message);
-            if (mismatch || bState.build?.isReferenceBuild || isCoachBusy()) {
+            const mismatch=!comparison && findAnswerMismatch(message);
+            if (mismatch || !comparison && bState.build?.isReferenceBuild || isCoachBusy()) {
               note.textContent=mismatch || 'Wait for the current reply or open your own character.'; return;
             }
             const reason=coachText(text.value,320);
             if (reason.length<3) { note.textContent='Write a short note about what you do in play.'; return; }
+            const target=comparison && comparisonHabitTarget(message,reason);
+            if (comparison && !target) {
+              note.textContent='Nothing was saved. Name exactly one of the two compared builds and check that it is still saved.'; return;
+            }
             const linked=coachText(tag.value,90);
             const entityKind=linked?kind.value:'playstyle';
             // Sent as separate fields: the player's own words may contain "because".
@@ -1089,11 +1148,15 @@
             if (!command || (linked && entityName!==linked)) { note.textContent='Use a simple skill or notable name and a short plain-text note.'; return; }
             save.disabled=true;
             try {
-              const saved=await persistMemoryPatch({habitNoteOps:{playerNote}},message.forChar);
+              const patch={habitNoteOps:{playerNote}};
+              const saved=target && target!==bState.build?.characterName
+                ? await api.pobSaveMemory(target,patch)
+                : await persistMemoryPatch(patch,target || message.forChar);
               const applied=saved && saved.ok!==false && Array.isArray(saved.habitNotes) && saved.habitNotes.some(row=>
                 row?.entityKind===entityKind && row.entityName===entityName && row.rationale===reason && row.status==='active');
-              note.textContent=applied?'Saved for this character. Build Coach can use it next time.':'The note was not saved. Try again.';
-            } finally {save.disabled=false;}
+              note.textContent=applied?'Saved for '+(target || 'this character')+'. Build Coach can use it next time.':'The note was not saved. Try again.';
+            } catch { note.textContent='The note was not saved. Try again.'; }
+            finally {save.disabled=false;}
           });
           fields.append(save); text.focus?.();
         });
@@ -6709,6 +6772,32 @@
       return {ok:saved,reply,modelLabel:'Build Coach',localOnly:true};
     }
 
+    function liveCoachCouncil(useCouncilOverride) {
+      const useCouncilNow = useCouncilOverride===true || Boolean($('build-council-enabled-chk')?.checked);
+      const settings = state.hubSettings?.modelCouncil;
+      const arbSelectEl = $('build-council-arbiter-select');
+      const chosen = arbSelectEl && arbSelectEl.value !== '' &&
+        (useCouncilNow || state.hubSettings?.modelCouncil?.configured === true || arbSelectEl.dataset?.inlineEdited === '1');
+      if (!useCouncilNow && !chosen) return {useCouncil: useCouncilNow,councilSlotCount:null,councilSlots:null};
+      const councilSlotCount = Number($('build-council-count-select')?.value || settings?.slotCount || 2);
+      const councilArbiterSlotIndex = Number(chosen ? arbSelectEl.value : (settings?.arbiterSlotIndex ?? 0));
+      const councilSlots = typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
+        ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
+        : (Array.isArray(settings?.slots) ? settings.slots.map(slot=>({...slot})) : null);
+      return {useCouncil: useCouncilNow,councilSlotCount,councilArbiterSlotIndex,councilSlots};
+    }
+
+    function checkedCoachCouncil(override) {
+      const council=liveCoachCouncil(override);
+      const {useCouncil,councilSlots,councilSlotCount,councilArbiterSlotIndex}=council;
+      const active = useCouncil ? councilSlots?.slice(0,councilSlotCount) : [councilSlots?.[councilArbiterSlotIndex]];
+      if (state.hubSettings?.aiMode === 'api' && active?.some(slot=>slot?.provider==='ollama' && !localModelAvailable(slot.model))) {
+        throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
+          + ' Choose another Council model or refresh models in AI Setup.');
+      }
+      return council;
+    }
+
     async function executeCoachTurn({
       question = '',
       answeringFor = null,
@@ -6773,7 +6862,8 @@
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
       const turnSavedBuildNames = savedCoachNameHints(q,turnBuild);
-      let savedPair = comparesTwoSaves(q,turnSavedBuildNames,turnChar);
+      let savedPair = comparesTwoSaves(q,turnSavedBuildNames,turnChar) ||
+        Boolean(missingSavedTarget(q,bState.status?.savedBuilds || []));
       if (answeringFor?.savedPairQuestion && !savedPair) return {ok:false,stale:true,reply:STALE_COACH_TURN};
       const turnWebSearch = webSearchChoice?.checked===true;
       const turnGoalExpected = goalMemorySnapshot();
@@ -6858,48 +6948,16 @@
           ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
           : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
 
-        const useCouncilNow = useCouncilOverride===true || Boolean($('build-council-enabled-chk')?.checked);
         if (turnWebSearch) webSearchChoice.checked=false;
-        const getLiveCouncilSlots = () => (typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
-          ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
-          : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null));
-        const getCurrentProviderSnap = () => {
-          const liveUseCouncil = useCouncilOverride===true || Boolean($('build-council-enabled-chk')?.checked);
-          const liveArbEl = $('build-council-arbiter-select');
-          const hasLiveArb = Boolean(liveArbEl && liveArbEl.value !== '' &&
-            (liveUseCouncil || state.hubSettings?.modelCouncil?.configured === true || liveArbEl.dataset?.inlineEdited === '1'));
-          return JSON.stringify({
-            settingsRevision: Number(state.hubSettings?.settingsRevision || 0),
-            aiMode: state.hubSettings?.aiMode || '',
-            aiProvider: state.hubSettings?.aiProvider || '',
-            aiModel: state.hubSettings?.aiModel || '',
-            useCouncil: liveUseCouncil,
-            ...(liveUseCouncil || hasLiveArb ? {
-              councilSlotCount: Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2),
-              councilArbiter: Number(hasLiveArb ? liveArbEl.value : (state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0)),
-              councilSlots: getLiveCouncilSlots(),
-            } : {}),
-          });
-        };
-        const turnProviderSnap = getCurrentProviderSnap();
-        const arbSelectEl = $('build-council-arbiter-select');
-        const hasChosenArbiter = Boolean(arbSelectEl && arbSelectEl.value !== '' &&
-          (useCouncilNow || state.hubSettings?.modelCouncil?.configured === true || arbSelectEl.dataset?.inlineEdited === '1'));
-        const councilSlotCountNow = (useCouncilNow || hasChosenArbiter)
-          ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2)
-          : null;
-        const councilArbiterNow = (useCouncilNow || hasChosenArbiter)
-          ? Number(hasChosenArbiter ? arbSelectEl.value : (state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0))
-          : null;
-        const councilSlotsNow = (useCouncilNow || hasChosenArbiter) ? getLiveCouncilSlots() : null;
-        const activeSoloSlot = !useCouncilNow && hasChosenArbiter ? councilSlotsNow?.[councilArbiterNow] : null;
-        if (state.hubSettings?.aiMode === 'api' && (
-          (useCouncilNow && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) ||
-          (activeSoloSlot?.provider === 'ollama' && !localModelAvailable(activeSoloSlot.model))
-        )) {
-          throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
-            + ' Choose another Council model or refresh models in AI Setup.');
-        }
+        const council = checkedCoachCouncil(useCouncilOverride);
+        const getCurrentProviderSnap = (selection=liveCoachCouncil(useCouncilOverride)) => JSON.stringify({
+          settingsRevision: Number(state.hubSettings?.settingsRevision || 0),
+          aiMode: state.hubSettings?.aiMode || '',
+          aiProvider: state.hubSettings?.aiProvider || '',
+          aiModel: state.hubSettings?.aiModel || '',
+          ...selection,
+        });
+        const turnProviderSnap = getCurrentProviderSnap(council);
 
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
@@ -6927,10 +6985,7 @@
           budget: turnBudget,
           league: turnLeague,
           forceSmarter,
-          useCouncil: useCouncilNow,
-          councilSlotCount: councilSlotCountNow,
-          ...(councilArbiterNow != null ? { councilArbiterSlotIndex: councilArbiterNow } : {}),
-          councilSlots: councilSlotsNow,
+          ...council,
         };
 
         let res = await fetchForLoadedBuild('/api/build/chat', {
@@ -7300,7 +7355,7 @@
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,
-          ...(savedPair ? {coachQuestion:q,savedPairQuestion:q} : {}),
+          ...(savedPair ? {coachQuestion:q,savedPairQuestion:q,savedPairNames:turnSavedBuildNames} : {}),
           edition: res.edition || '',
           modelLabel: res.actualModelLabel || res.modelLabel || 'Build Coach',
           ...(!pendingQid && ['solo','solo_auto_council_off','solo_council_fallback','council'].includes(res.actualExecutionMode)
@@ -8592,7 +8647,7 @@
       },
     };
     window.POE2_BUILD_COACH_BRIDGE = {
-      refusesOffPcData, ensureSavedBuildNames, savedPairNames,
+      refusesOffPcData, ensureSavedBuildNames, savedPairNames, savedPairRequest,
       mentionsSavedBuild: question => {
         const names=bState.status?.savedBuilds;
         return Array.isArray(names) && names.length>0 &&
@@ -8609,7 +8664,7 @@
         };
       },
       hasBuild: () => Boolean(bState.build),
-      hasSavedPair: question => savedPairNames(question).length===2,
+      hasSavedPair: question => Boolean(savedPairRequest(question)),
       getBuildInfo: () => {
         const b = bState.build;
         if (!b) return null;
@@ -8680,19 +8735,20 @@
       },
       askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null, useCouncilOverride = false }) => {
         // Ask owns saved comparisons even when another character is loaded.
-        if (answeringFor?.savedPairQuestion || !answeringFor && savedPairNames(message).length===2) {
+        const pair = !answeringFor && savedPairRequest(message);
+        if (answeringFor?.savedPairQuestion || pair) {
           const original=answeringFor?.savedPairQuestion;
           const question=original && !useCouncilOverride ? savedPairClarification(original,message) : message;
-          const savedBuildNames=savedPairNames(question);
-          if (savedBuildNames.length!==2 || refusesOffPcData(question) ||
+          const savedBuildNames=pair ? pair.names : savedPairNames(question);
+          if ((!pair && savedBuildNames.length!==2) || refusesOffPcData(question) ||
               original && JSON.stringify(savedBuildNames)!==JSON.stringify(savedPairNames(original)))
             return {ok:false,stale:true,error:STALE_COACH_TURN};
           const generation = savedBuildLoadSeq;
           const res = await fetchForLoadedBuild('/api/build/chat', { method:'POST',
             body:JSON.stringify({question,savedBuildNames,pobEngineAvailable:false,webSearch:false,
-              attachments:extraChips,screenshots,useCouncil:useCouncilOverride===true}) });
+              attachments:extraChips,screenshots,...checkedCoachCouncil(useCouncilOverride)}) });
           if (generation!==savedBuildLoadSeq) return {ok:false,stale:true,error:STALE_COACH_TURN};
-          return {...res,reply:res.answer || res.error,coachQuestion:question,savedPairQuestion:question};
+          return {...res,reply:res.answer || res.error,coachQuestion:question,savedPairQuestion:question,savedPairNames:savedBuildNames};
         }
         const res = await executeCoachTurn({
           answeringFor,

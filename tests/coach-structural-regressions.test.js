@@ -8,7 +8,7 @@ const path=require('node:path');
 const advisor=fs.readFileSync(path.join(__dirname,'../overlay/renderer/build-advisor.js'),'utf8');
 const matcher=require('../hub/coach-saved-diff');
 const ui=new Function(advisor.slice(advisor.indexOf('    function savedBuildReferences('),
-  advisor.indexOf('    function savedCoachNameHints('))+'\nreturn {findMentionedSavedBuilds,refusesAllSavedBuilds,refusesOffPcData,hasSavedBuildReferenceIntent};')();
+  advisor.indexOf('    function savedCoachNameHints('))+'\nreturn {findMentionedSavedBuilds,refusesAllSavedBuilds,refusesOffPcData,hasSavedBuildReferenceIntent,missingSavedTarget,comparesTwoSaves};')();
 const names=['Storm','Flame','WeGoYetHereAgain','Ice','Life','Mana','Gear','Bossing','Mapping','Maps','Endgame','Please','Thanks','Campaign'];
 const start='Compare my current build with my saved build Storm. ';
 
@@ -1337,4 +1337,73 @@ test('Target comparison preserves reported zeroes and does not invent missing XM
   const line=diffCurrentVsTargetBuild(partial,known);
   assert.match(line,/DPS (?:—|unknown) -> Target DPS 999.*EHP — -> Target 3000.*Life\+ES — -> Target 2450.*Spirit — -> Target 0/);
   assert.doesNotMatch(diffCurrentVsTargetBuild(known,partial),/Target (?:DPS )?0\b|null%/);
+});
+
+test('Only the tree can limit a refund to one set, and all-set claims need both measurements',()=>{
+  const {verifyCoachRecommendations:verify}=require('../hub/coach-action-verifier');
+  const build={characterName:'Hero',activeWeaponSet:1,weaponSetCount:2,stats:{int:100,str:80,dex:100}};
+  for (const nodeName of ['Melding','Embracing Frost']) {
+    const refund={kind:'passive_remove',nodeName,nodeId:'11'};
+    const add={kind:'passive_add',nodeName:'Ingenuity'};
+    const check=(changes,edits,tree={},answer='This is a straight upgrade on both weapon sets.')=>{
+      const second=measuredPlan(100,edits,nodeName==='Melding'?{energyShield:500}:{coldRes:35},2);
+      if (nodeName==='Melding') second.before.energyShield=700;
+      const first=measuredPlan(100,edits);
+      if (edits.length>1) first.measurementType=second.measurementType='combined';
+      return verify({build:{...build,...tree},changes,answer,whatIfResults:[first,second]}).warnings;
+    };
+    for (const tag of [{},{weaponSet:1},{weaponSets:[1]},{weapon_sets:[1]}]) {
+      for (const kind of ['passive_remove','passive_refund','passive_unallocate']) {
+        for (const answer of ['Review this plan.','This is a straight upgrade on both weapon sets.']) {
+          const result=check([{...refund,...tag,kind}],[refund],{},answer);
+          assert.deepEqual(result.map(w=>w.code),['net_swap_worse']);
+          assert.match(result[0].message,/Weapon Set 2/);
+          assert.match(result[0].message,nodeName==='Melding'?/Energy Shield/:/Cold Resistance/);
+        }
+      }
+      const swap={kind:'passive_swap',fromNodeName:nodeName,toNodeName:'Ingenuity',...tag};
+      assert.deepEqual(check([swap],[refund,add]).map(w=>w.code),['net_swap_worse']);
+      assert.deepEqual(check([{...add,...tag}],[add]).map(w=>w.code),['net_swap_worse']);
+    }
+    const incomplete=verify({build,answer:'Review this plan.',changes:[{...refund,weaponSet:1}],
+      whatIfResults:[measuredPlan(100,[refund])]});
+    assert.ok(incomplete.warnings.some(w=>w.code==='passives_unverified'));
+    // A scoped addition does not hide a shared refund in a partial export.
+    const scopedAdd={...add,weaponSet:1};
+    const mixed=verify({build:{...build,weaponSetCount:undefined},answer:'Review this plan.',
+      changes:[{...refund,weaponSet:1},scopedAdd],whatIfResults:[
+        {...measuredPlan(100,[refund,scopedAdd]),measurementType:'combined'},
+        measuredPlan(100,[refund],{coldRes:35},2)]});
+    assert.deepEqual(mixed.warnings.map(w=>w.code),['net_swap_worse']);
+    for (const tree of [{passiveWeaponSets:{11:[1]}},{weaponSetNodes:{1:[11]}},
+        {allocatedPassives:[{id:11,name:nodeName,weaponSet:1}]},{passives:{passiveNodes:[{id:11,name:nodeName,weaponSets:[1]}]}}]) {
+      assert.deepEqual(check([{...refund,weaponSet:2}],[refund],tree,'Review this plan.'),[]);
+      assert.deepEqual(check([{...refund,weaponSet:1}],[refund],tree).map(w=>w.code),['net_swap_worse']);
+    }
+  }
+});
+
+test('Repeated saved labels retain missing operands and which-build questions stay on the two saves',()=>{
+  const pair=['ArdenVale','NoraVale'];
+  const questions=['to','with','and','vs','vs.','versus','against'].map(join=>
+    'Compare my saved build ArdenVale '+join+' the saved build NoraVale');
+  questions.push('My saved build ArdenVale against my saved build NoraVale');
+  for (const prefix of ['saved build','saved builds','my saved build','the saved builds','of my saved builds'])
+    questions.push('Which '+prefix+' has more DPS, ArdenVale or NoraVale?');
+  for (const rules of [matcher,ui]) {
+    for (const question of questions) {
+      assert.equal(rules.missingSavedTarget(question,pair),'',question);
+      assert.equal(rules.missingSavedTarget(question,[pair[0]]),pair[1],question);
+      assert.equal(rules.missingSavedTarget(question,[pair[1]]),pair[0],question);
+      assert.equal(rules.missingSavedTarget(question,[]),pair[0],question);
+      assert.deepEqual(rules.findMentionedSavedBuilds(question,pair),pair);
+      assert.ok(rules.comparesTwoSaves(question,pair,'Hero'),question);
+    }
+    const q='Compare my saved builds ArdenVale and NoraVale. ';
+    for (const refusal of ['Do not send my active build.',"Don’t share my active character",'Never upload my current build','Do not send my build.'])
+      assert.ok(rules.refusesOffPcData(q+refusal),refusal);
+    const only=q+'Do not send my saved build SecretSave.';
+    assert.equal(rules.refusesOffPcData(only),false);
+    assert.deepEqual(rules.findMentionedSavedBuilds(only,[...pair,'SecretSave']),pair);
+  }
 });

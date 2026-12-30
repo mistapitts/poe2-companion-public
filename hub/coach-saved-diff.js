@@ -175,8 +175,11 @@ const PERSONAL_DATA=String.raw`(?:(?:any|all)\s+(?:of\s+)?)?(?:(?:my|our|the)\s+
 const KEEP_SAVES_LOCAL=new RegExp(String.raw`\bkeep\s+(?:(?:any|all|of|my|our|the|saved)\s+)*(?:saves?|builds?|characters?|snapshots?)(?:\s+data)?\s+`+LOCAL_DESTINATION,'i');
 const DENIED_TRANSFER=String.raw`\b(?:not|don['’]?t|never|stop|avoid|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t)\s+(?:ever\s+)?(?:send(?:ing)?|shar(?:e|ing)|upload(?:ing)?|transmit(?:ting)?|export(?:ing)?|disclos(?:e|ing))\s+`;
 const ACTIVE_BUILD=String.raw`(?:my|our|this|the)\s+(?:(?:current|active|personal)\s+)?(?:build|character)\b`;
-const EXTERNAL=String.raw`(?:(?:to|with)\s+(?:the\s+)?(?:ai|provider|model|cloud|server|internet|gemini|claude|openai)|externally|online|(?:off|outside)\s+`+LOCAL_DEVICE+String.raw`)\b`;
-const NO_DATA_TRANSFER=new RegExp(DENIED_TRANSFER+'(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+String.raw`\s+`+EXTERNAL+')','i');
+// "My build" can stand alone or precede a destination. Leave a named
+// exclusion such as "my build Flame" to the saved-name filter.
+const TRANSFER_SUBJECT=String.raw`(?:my|our|this|the)\s+(?:current|active|personal)\s+(?:build|character)\b`+
+  '|'+ACTIVE_BUILD+String.raw`(?=\s*(?:$|[.!?,;:]|\b(?:to|with|off|outside|externally|online|anywhere|ever|please|and|or|but)\b))`;
+const NO_DATA_TRANSFER=new RegExp(DENIED_TRANSFER+'(?:'+PERSONAL_DATA+'|'+TRANSFER_SUBJECT+')','i');
 const PRIVATE_SUBJECT='(?:'+PERSONAL_DATA+'|'+ACTIVE_BUILD+')';
 const KEEP_DATA_LOCAL=new RegExp(String.raw`\bkeep\s+`+PRIVATE_SUBJECT+String.raw`\s+`+LOCAL_DESTINATION,'i');
 const MUST_STAY=new RegExp(String.raw`\b`+PRIVATE_SUBJECT+String.raw`\s+(?:(?:should|must|shall|will|has to|needs to)\s+)?(?:stays?|remains?|be kept)\s+`+LOCAL_DESTINATION,'i');
@@ -345,9 +348,16 @@ function metricPair(text) {
 }
 
 // Questions can put the metric before the two operands or after them.
-function savedQuestionPair(text) {
-  const named=/\bwhich\s+of\s+(?:(?:my|our|the)\s+)?saved\s+(?:builds|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
+function savedQuestionPair(text,savedBuildNames) {
+  const named=/\bwhich\s+(?:of\s+)?(?:(?:my|our|the)\s+)?saved\s+(?:builds?|characters|saves)\b[^,?!;:\u0000]*[,:]\s*([^,?!;:\u0000]+?)\s+or\s+([^,?!.;:\u0000]+)/i.exec(text);
   if (named) return named.slice(1).map(name=>name.trim());
+  // A label on each side fixes the two operands before resolution, even
+  // without a leading "compare". Quoted names may contain a connector.
+  if (/\bsaved\s+(?:build|character|save)\s+/i.test(text)) {
+    const masked=maskSavedLabels(text,savedBuildNames);
+    const repeated=/\bsaved\s+(?:build|character|save)\s+([^.!?;,\u0000]+?)\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+([^.!?;,\u0000]+)/id.exec(masked);
+    if (repeated) return repeated.indices.slice(1).map(([start,end])=>text.slice(start,end).trim());
+  }
   const either=/^\s*is\s+([^,?!;:\u0000]+?)\s+or\s+([^,?!;:\u0000]+?)\s+(?:stronger|better)\b/i.exec(text);
   if (!either || either.slice(1).some(name=>coachSkillNames.has(coachComparisonName(name)) || GAME_TERM.test(name))) return null;
   return either.slice(1);
@@ -444,7 +454,7 @@ function hasSavedBuildReferenceIntent(question, {currentBuildNames=[],savedBuild
   const scoped=withoutCombatMatchup(comparisonText(text,savedBuildNames));
   if (isAmbiguousCurrentComparison(scoped,excluded,currentBuildNames,savedBuildNames)) return false;
   // A named exclusion clarifies a comparison; it never initiates a read by itself.
-  return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped));
+  return DIRECT_COMPARISON.test(scoped) || explicitSavedComparison(scoped,[]) || Boolean(savedQuestionPair(scoped,savedBuildNames));
 }
 
 // Defer a possible named exclusion until the desktop can check its catalog.
@@ -478,13 +488,12 @@ function pluralSavedTargets(text,savedBuildNames,slots) {
   const masked=maskSavedLabels(text,savedBuildNames);
   const markers=[...masked.matchAll(/\b(?:(?:saved|archived|backup|snapshot|previous|older)\s+(?:builds|characters|saves)(?:\s+(?:called|named|titled|labelled|labeled))?|(?:builds|characters|saves)\s+(?:called|named|titled|labelled|labeled)|saved\s+(?:build|character|save)(?=\s*[:—–-]))(?:\s*[:—–-]\s*|\s+)/gi)];
   if (!markers.length) {
-    // A singular label starts a pair only when BOTH operands are complete
-    // catalog names. Otherwise retain ordinary single-target matching.
+    // One label with an unqualified tail still needs two exact names.
     const single=/\bsaved\s+(?:build|character|save)\s+/i.exec(masked);
     if (!single) return null;
     const start=single.index+single[0].length;
     const tail=masked.slice(start).split(/(?<!\bvs)[.!?:;,\u0000]/i,1)[0];
-    const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+(?:(?:(?:my|our|the)\s+)?saved\s+(?:build|character|save)\s+)?/i.exec(tail);
+    const join=/\s+(?:vs\.?|versus|and|to|with|against)\s+/i.exec(tail);
     if (!join) return null;
     const first=wholeSavedLabels(text.slice(start,start+join.index),savedBuildNames);
     const second=wholeSavedLabels(text.slice(start+join.index+join[0].length,start+tail.length),savedBuildNames);
@@ -518,7 +527,7 @@ function missingSavedTarget(question,names) {
   const {text,excluded}=savedBuildReferences(question);
   if (excluded.length || !hasSavedBuildReferenceIntent(question,{savedBuildNames:names})) return '';
   const asked=comparisonText(text,names);
-  const questionPair=savedQuestionPair(asked);
+  const questionPair=savedQuestionPair(asked,names);
   const slots=[];
   if (questionPair) {
     for (const slot of questionPair) slots.push({slot,resolved:wholeSavedLabels(slot,names)});
@@ -542,7 +551,7 @@ function findMentionedSavedBuilds(question, savedBuildNames, {currentBuildNames=
   const namedOnly=excluded.some(part=>OTHER_SAVES.test(part));
   const refused=new Set(excluded.flatMap(part=>matchSavedBuildNames(part,savedBuildNames,true)));
   const asked=comparisonText(text,savedBuildNames);
-  const questionPair=savedQuestionPair(asked);
+  const questionPair=savedQuestionPair(asked,savedBuildNames);
   if (questionPair) return [...new Set(questionPair.flatMap(slot=>wholeSavedLabels(slot,savedBuildNames)))].filter(name=>!refused.has(name));
   const targets=pluralSavedTargets(asked,savedBuildNames);
   if (targets) return targets.filter(name=>!refused.has(name));
@@ -1059,11 +1068,11 @@ function comparesTwoSaves(question,names,active) {
   if (names.length!==2) return false;
   const {text}=savedBuildReferences(question);
   const clause=maskSavedLabels(text,names);
-  return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text)!=null) &&
+  return (DIRECT_COMPARISON.test(clause) || savedQuestionPair(text,names)!=null) &&
     !savedComparisonParts(clause).some(part=>Number.isFinite(part.subjectStart)) &&
     !/\b(?:(?:my|our|this|current|active|equipped|live)\s+(?:(?:current|active|live)\s+)?(?:build|character|setup)|mine)\b/i.test(clause) &&
     (!active || !matchSavedBuildNames(clause,[active]).length ||
-      pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text)));
+      pluralSavedTargets(comparisonText(text,names),names)?.length===2 || Boolean(savedQuestionPair(text,names)));
 }
 
 function savedStatsLine(name,build) {

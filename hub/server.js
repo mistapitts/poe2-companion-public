@@ -3846,7 +3846,7 @@ function createLocalHubServer({
       // takes both operands from disk, even if the active name matches one.
       const comparison=question && !isSimFollowup && !simFollowupToken && !Number(simRound)
         ? await savedCoachComparison(req,question,submittedBuild,savedBuildNames) : null;
-      if (comparison?.missing) return res.json({ok:true,edition:'public',modelLabel:'Saved builds',
+      if (comparison?.missing) return res.json({ok:true,edition:'public',modelLabel:'Saved builds',reason:'SAVED_BUILD_NOT_FOUND',
         answer:comparison.missing+' was not found in saved builds. Check the saved name and try again.',simRequests:[]});
       const pairComparison=comparison?.direct;
       const {

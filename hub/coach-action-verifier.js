@@ -249,21 +249,39 @@ function structured(raw,weaponSet=1) {
   if (!nodeName&&!/^\d{1,16}$/.test(id)) return null;
   return {kind,nodeName,weaponSets:sets,nodeId:/^\d{1,16}$/.test(id)?id:''};
 }
+// Use the same atomic edits for a refund and the two sides of a swap.
+function passiveEdits(row) {
+  const kind=row?.kind || row?.type;
+  if (kind==='passive_refund' || kind==='passive_unallocate') return [{...row,kind:'passive_remove'}];
+  if (kind!=='passive_swap') return [row];
+  const from=row.from ?? row.remove, to=row.to ?? row.add;
+  return [
+    {...row,kind:'passive_remove',nodeName:row.fromNodeName ?? row.removeNodeName ?? from?.nodeName ?? (named(from) || row.nodeName),
+      nodeId:row.fromNodeId ?? row.removeNodeId ?? from?.nodeId ?? from?.id ?? row.nodeId},
+    {kind:'passive_add',nodeName:row.toNodeName ?? row.addNodeName ?? to?.nodeName ?? named(to),
+      nodeId:row.toNodeId ?? row.addNodeId ?? to?.nodeId ?? to?.id,weaponSets:actionSets(row)},
+  ];
+}
+
 // A passive plan is shared unless every edit belongs to the same single set.
 // The set a calculation ran on does not restrict the nodes it measured.
 function passivePlanSet(rows,build) {
   if (!rows.length || rows.some(row=>!row.kind.startsWith('passive_'))) return null;
   const nodes=[build,build.passives].flatMap(part=>[...array(part?.allocatedPassives),...array(part?.passiveNodes)]);
-  const tree=build.weaponSetNodes ?? build.passives?.weaponSetNodes;
   let only=null;
   for (const row of rows) {
-    const node=nodes.find(n=>row.nodeId ? String(n?.nodeId ?? n?.id)===row.nodeId : key(named(n))===key(row.nodeName));
-    const id=row.nodeId || String(node?.nodeId ?? node?.id ?? '');
-    const assigned=new Set();
-    for (const source of [row.weaponSets,node?.weaponSets,node?.weaponSet,build.passiveWeaponSets?.[id],build.passives?.passiveWeaponSets?.[id]]) {
-      for (const n of [].concat(source).map(Number)) if ([1,2,3].includes(n)) assigned.add(n);
+    // Only the character's tree can restrict an existing allocation.
+    const assigned=new Set(row.kind==='passive_add' ? actionSets(row) : []);
+    const matching=nodes.filter(n=>row.nodeId ? String(n?.nodeId ?? n?.id)===row.nodeId : key(named(n))===key(row.nodeName));
+    for (const node of matching.length ? matching : [null]) {
+      const id=row.nodeId || String(node?.nodeId ?? node?.id ?? '');
+      for (const source of [node?.weaponSets,node?.weaponSet,build.passiveWeaponSets?.[id],build.passives?.passiveWeaponSets?.[id]]) {
+        for (const n of [].concat(source).map(Number)) if ([1,2,3].includes(n)) assigned.add(n);
+      }
+      for (const part of [build,build.passives]) for (const set of [1,2,3]) {
+        if (id && array(part?.weaponSetNodes?.[set]).some(n=>String(n?.nodeId ?? n?.id ?? n)===id)) assigned.add(set);
+      }
     }
-    for (const set of [1,2,3]) if (id && array(tree?.[set]).some(n=>String(n?.nodeId ?? n?.id ?? n)===id)) assigned.add(set);
     if (assigned.size!==1 || only && !assigned.has(only)) return null;
     only=[...assigned][0];
   }
@@ -1743,7 +1761,8 @@ function measures(row, changes, owner, currentAttrs, worn, gems, measurementKey,
 function verifyCoachRecommendations(options={}) {
   const {answer,summaries,alternatives}=options;
   const written=typeof answer==='string' ? answer : answer?.answer ?? answer?.text;
-  const changes=options.changes ?? answer?.changes;
+  const supplied=options.changes ?? answer?.changes;
+  const changes=Array.isArray(supplied) ? supplied.slice(0,51).flatMap(passiveEdits) : supplied;
   const questions=array(options.clarifyingQuestions ?? answer?.clarifyingQuestions).flatMap(row=>typeof row==='string' ? [row] : [row?.question,...array(row?.quickReplies)]);
   const visible=new Set([written,options.recommendationSummary,answer?.recommendationSummary,answer?.tldr,...array(summaries),...array(alternatives),...questions].flat());
   const hasChanges=changes!==undefined && (!Array.isArray(changes) || changes.length>0);
@@ -1847,8 +1866,15 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
       ' is named in the advice, but no matching whole-item replacement for that slot was checked. Verify that slot before swapping.');
     else warn('unstructured_advice','This proposed replacement is not identified in a measured item comparison. Check '+slotLabel(slot)+' before swapping.');
   }
+  const acrossSets=[...fields.keys()].some(text=>/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(text));
   const mapped=new Map();
-  for (const row of [...structure,...prose.actions]) {
+  for (let row of [...structure,...prose.actions]) {
+    // Resolve scope before deduplication and per-set filtering. A claim
+    // about all sets must be checked even for a proposed single-set edit.
+    if (row.kind==='passive_remove' || acrossSets && row.kind==='passive_add') {
+      const only=acrossSets ? null : passivePlanSet([row],data);
+      row={...row,weaponSets:only ? [only] : []};
+    }
     const id=actionKey(row), previous=mapped.get(id);
     // Keep all requested measurements without applying a repeated item twice.
     if (previous && sharedSlot(row)) {
@@ -1927,11 +1953,10 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
   const passiveSet=passivePlanSet(structural,data);
   const shared=structural.length>0 && !passiveSet && fromGear.every(row=>!coachWeaponSet(row.slot));
   const assigned=assignedWeaponSets(data);
+  const sharedEdit=row=>sharedSlot(row) || row.kind.startsWith('passive_') && (acrossSets || !passivePlanSet([row],data));
   const requestedFor=rows=>{
     const requested=requestedSets(rows);
-    const sharedPassive=rows.some(row=>row.kind.startsWith('passive_') && !passivePlanSet([row],data));
-    if (!sharedPassive && !rows.some(sharedSlot)) return requested;
-    const acrossSets=[...fields.keys()].some(text=>/\b(?:both|each|every|all)\s+(?:of\s+)?(?:(?:the|your)\s+)?(?:weapon[\s-]+)?sets?\b/i.test(text));
+    if (!rows.some(sharedEdit)) return requested;
     // A partial export can omit weaponSetCount. Use the actual sets in the
     // character and Lab evidence as well as any explicit all-sets claim.
     const knownSet=set=>assigned.has(set) || data.weaponSetCount>=set || activeSet===set || requested.has(set) || data.statsByWeaponSet?.[set] ||
@@ -1950,7 +1975,7 @@ function verifyPlan({build,lookups,answer,assignmentsOnly,changes,fields,whatIfR
     !requested.size && shared && fromGear.length && prose.structuralSets.size===1 ? [...prose.structuralSets][0] : null;
   const proofSet=passiveSet ?? weaponPlanSet(structural) ?? scoped ?? (prose.structuralSets.size===1?[...prose.structuralSets][0]:activeSet);
   // A passive restricted to one set cannot narrow a shared replacement.
-  const allSets=fromGear.some(sharedSlot) || shared && !requested.size && !scoped;
+  const allSets=structural.some(sharedEdit) || shared && !requested.size && !scoped;
   const multiSet=requested.size>1;
   // Compare competing versions within a set. Different sets have independent
   // baselines and can legitimately report different outcomes for the same item.

@@ -6623,3 +6623,86 @@ test('Partial import shows missing character card stats as dashes and real zero 
     assert.match(card,new RegExp(field+'\\s*—'),card);
   assert.match(card,/Fire\s*0%/);
 });
+
+test('Missing singular saves and destination-free active refusals never reach the provider',async t=>{
+  const hub=await makeHub(t,{catalog:['ArdenVale','NoraVale']});
+  for (const question of ['Compare my saved build ArdenVale with my saved build NoraVal',
+    'Compare saved build ArdenVal against saved build NoraVale','Compare the saved build ArdenVal and the saved build NoraVal']) {
+    const result=await hub.ask({question});
+    assert.equal(result.reason,'SAVED_BUILD_NOT_FOUND');
+    assert.match(result.answer,/was not found in saved builds/);
+  }
+  const q='Compare my saved builds ArdenVale and NoraVale. Do not send my active build.';
+  assert.equal((await hub.ask({question:q})).localOnly,true);
+  assert.deepEqual(hub.lookedUp,[]);
+  assert.deepEqual(hub.calls,[]);
+  await hub.ask({question:'Which saved build has more DPS, ArdenVale or NoraVale?'});
+  assert.match(promptOf(hub.calls[0]),/ArdenVale vs NoraVale/);
+  assert.doesNotMatch(promptOf(hub.calls[0]),/Character: Hero/);
+});
+
+test('Slim Ask routes unresolved saved pairs to Coach without an active build',async t=>{
+  const page=await openPage(t,{config:{slimMode:true},settings,builds:['ArdenVale','NoraVale'].map(n=>savedBuild(n)),
+    answers:{'POST /api/build/chat':reply('NoraVal was not found in saved builds.')}});
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  for (const [question,names] of [['Compare my saved builds ArdenVale and NoraVal',['ArdenVale']],
+    ['Compare saved build ArdenVal with saved build NoraVale',['NoraVale']],
+    ['Compare my saved build ArdenVal to my saved build NoraVal',[]]]) {
+    await page.type('ask-input',question);
+    await page.click('ask-send-btn');
+    const latest=page.sent('POST /api/build/chat').at(-1);
+    assert.equal(latest?.question,question);
+    assert.deepEqual(latest.savedBuildNames,names);
+    assert.ok(!latest.build && !latest.characterMemory);
+    assert.match(page.text('ask-chat-thread'),/not found in saved builds/);
+  }
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+});
+
+test('Ask uses the same live Council selection as Coach and blocks active-build refusals',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero','ArdenVale','NoraVale'].map(n=>savedBuild(n)),
+    answers:{'POST /api/build/chat':reply('Here is the comparison.')}});
+  const q='Which saved build has more DPS, ArdenVale or NoraVale?';
+  const sent=()=>page.sent('POST /api/build/chat');
+  await ask(page,q+' Do not send my active build.');
+  assert.deepEqual(sent(),[]);
+  page.el('build-council-enabled-chk').checked=true;
+  page.el('build-council-count-select').value='2';
+  page.el('build-council-arbiter-select').value='1';
+  await ask(page,'Check my gear.');
+  await page.receive('overlay:open-drawer',{tab:'ask'});
+  await page.type('ask-input',q);
+  await page.click('ask-send-btn');
+  const [ordinary,pair]=sent();
+  assert.equal(pair?.useCouncil,true);
+  assert.equal(pair.councilSlotCount,2);
+  assert.ok(pair.councilSlots.length>=2);
+  for (const field of ['useCouncil','councilSlotCount','councilArbiterSlotIndex','councilSlots'])
+    assert.deepEqual(pair[field],ordinary[field],field);
+  assert.deepEqual(pair.savedBuildNames,['ArdenVale','NoraVale']);
+  assert.ok(!pair.build && !pair.characterMemory);
+  assert.deepEqual(page.sent('POST /api/ask'),[]);
+});
+
+test('Saved comparison corrections require exactly one named save and never change Hero habits',async t=>{
+  const page=await openHero(t,{subTab:'coach',settings,builds:['Hero','ArdenVale','NoraVale'].map(n=>savedBuild(n)),
+    answers:{'POST /api/build/chat':reply('Compare the two builds.')}});
+  await ask(page,'Compare my saved build ArdenVale with my saved build NoraVale');
+  await trusted(page,byText(page,'Correct this'));
+  await trusted(page,byText(page,'Remember my playstyle (this character)'));
+  const save=async text=>{
+    page.all('.coach-correction-fields textarea')[0].value=text;
+    await trusted(page,byText(page,'Save for this character'));
+  };
+  const habits=name=>page.app.pobBridge.loadCharacterMemory(name).habitNotes || [];
+  for (const text of ['I only play for bossing','I play ArdenVale and NoraVale']) {
+    await save(text);
+    assert.match(page.text('build-coach-thread'),/Name exactly one/);
+    for (const name of ['Hero','ArdenVale','NoraVale']) assert.deepEqual(habits(name),[]);
+  }
+  const reason='I play ArdenVale only for bossing';
+  await save(reason);
+  assert.equal(habits('ArdenVale').find(row=>row.status==='active')?.rationale,reason);
+  assert.deepEqual(habits('Hero'),[]);
+  assert.deepEqual(habits('NoraVale'),[]);
+});

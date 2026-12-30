@@ -4621,7 +4621,8 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
     const draftId=state.askDraftId;
     if (!attachments.audioBase64) await window.POE2_BUILD_COACH_BRIDGE?.ensureSavedBuildNames?.(pairQuestion);
     if (!usingOverride && (draftId!==state.askDraftId || question!==$('ask-input').value.trim())) return;
-    // A direct comparison of two saves also has everything it needs.
+    // Explicit pairs go to Coach even when a save is missing. Only the
+    // desktop catalog can confirm that, including before the first import.
     const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
     const savedPair = window.POE2_BUILD_COACH_BRIDGE?.hasSavedPair?.(pairQuestion);
     if (!hasBuild && !savedPair && forceCoachMode) {
@@ -4728,7 +4729,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           nuanceDetected:res.nuanceDetected===true,
           councilRan:res.councilRan===true,
           coachQuestion:res.coachQuestion,
-          ...(res.savedPairQuestion ? {savedPairQuestion:res.savedPairQuestion} : {}),
+          ...(res.savedPairQuestion ? {savedPairQuestion:res.savedPairQuestion,savedPairNames:res.savedPairNames} : {}),
           recommendedMainSkills: res.recommendedMainSkills || null,
           forChar: res.forChar || '',
           forImportedAt: res.forImportedAt || '',
